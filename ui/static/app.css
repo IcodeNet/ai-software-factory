@@ -263,12 +263,12 @@ td.ok, td.fail, td.warn { white-space: nowrap; }
 .cost-limit { font-weight: 600; }
 .cost-limit-reached { color: var(--fx-danger); }
 
-/* Dashboard: Delivered filter and the folded finished rows (asks 194-196). */
+/* Dashboard: Delivered filter and the folded finished rows. */
 .jobs-view { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin: 0.75rem 0; }
 .jobs-delivered[aria-pressed="true"] { outline: 2px solid var(--fx-accent); }
 .jobs-show-finished { margin-top: 0.75rem; }
 
-/* Ticket card: one chip per step of the latest run, the try count and the fault (ask 189). */
+/* Ticket card: one chip per step of the latest run, the try count and the fault. */
 .job-trail { display: flex; flex-wrap: wrap; gap: 0.35rem; list-style: none; padding: 0; margin: 0.4rem 0; }
 .job-step { font-size: 0.8125rem; padding: 0.1rem 0.55rem; border-radius: 999px; border: 1px solid var(--fx-border); background: var(--fx-surface); }
 .job-step-passed { color: var(--fx-success); border-color: var(--fx-success); background: var(--fx-success-soft); }
@@ -279,7 +279,7 @@ td.ok, td.fail, td.warn { white-space: nowrap; }
 .job-fault { margin: 0.3rem 0; overflow-wrap: anywhere; }
 .job-fault-code { color: var(--fx-danger); font-weight: 600; margin-right: 0.35rem; }
 
-/* Review scorecard per try and the review panel tiles (asks 192, 193). */
+/* Review scorecard per try and the review panel tiles. */
 .review-scorecard { list-style: none; padding: 0; margin: 0.3rem 0; font-size: 0.875rem; }
 .review-scorecard li { font-weight: 500; }
 .review-panel { display: flex; flex-wrap: wrap; gap: 0.5rem; list-style: none; padding: 0; margin: 0.4rem 0; }

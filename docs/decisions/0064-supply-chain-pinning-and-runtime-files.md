@@ -11,7 +11,7 @@ The gateway pushes code with repository tokens. A moved tag on a base image or a
 
 - Every image reference is pinned by digest with its tag kept beside it: the `node:22-slim` base, the `docker/dockerfile:1.7` syntax image, and `ollama/ollama:latest` in compose. Digests were read with `docker buildx imagetools inspect` (read-only).
 - Every `uses:` in `.github/workflows/*.yml` is pinned to a full commit SHA with a `# vX.Y.Z` comment. SHAs come only from the GitHub API (`gh api repos/<owner>/<repo>/git/ref/tags/<tag>`); annotated tags are dereferenced through `git/tags/<sha>` to the commit.
-- The runtime image copies `personas/`, `templates/`, `examples/risk/` and `examples/cost/`. `.dockerignore` drops `*.md` everywhere, so it re-includes `personas/*.md`. `examples/golden/` and `.notes/` stay out.
+- The runtime image copies `personas/`, `templates/`, `examples/risk/` and `examples/cost/`. `.dockerignore` drops `*.md` everywhere, so it re-includes `personas/*.md`. `examples/golden/` stays out.
 
 ## Consequences
 

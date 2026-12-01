@@ -22,5 +22,5 @@ The factory runs a fixed list of steps. A person could not see them in the UI or
 
 ## Not covered
 
-- Editing the agent prompts, and reordering or adding steps. See ask 108 for the plan.
+- Editing the agent prompts, and reordering or adding steps. That is planned separately.
 - A live reload of the gateway after a change.

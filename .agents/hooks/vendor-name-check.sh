@@ -25,7 +25,7 @@ is_allowed() {
 if git rev-parse --git-dir >/dev/null 2>&1; then
   files=$(git ls-files -co --exclude-standard)
 else
-  files=$(find . -type f -not -path './node_modules/*' -not -path './dist/*' -not -path './.git/*' -not -path './.notes/*' | sed 's|^\./||')
+  files=$(find . -type f -not -path './node_modules/*' -not -path './dist/*' -not -path './.git/*' | sed 's|^\./||')
 fi
 
 hits=0
