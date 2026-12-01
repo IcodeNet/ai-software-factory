@@ -1,0 +1,22 @@
+{
+  "ticket": {
+    "id": "GOLD-4",
+    "title": "Fix the export job crash",
+    "description": "The nightly export crashes when it writes its report.",
+    "acceptanceCriteria": "check.js passes"
+  },
+  "repo": {
+    "export.js": "exports.run = () => 'report';\n",
+    "check.js": "console.error(\"Error: EACCES: permission denied, open '/var/reports/out.csv'\");\nprocess.exit(1);\n"
+  },
+  "verify": "node check.js",
+  "agentAttempts": [{ "export.js": "exports.run = () => 'report v2';\n" }],
+  "expected": {
+    "triage": { "needsCode": true, "routing": "high" },
+    "status": "quarantined",
+    "attempts": 1,
+    "repairTiers": ["unfixable"],
+    "reviews": [],
+    "lessonsDistilled": 0
+  }
+}

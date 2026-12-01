@@ -1,0 +1,22 @@
+{
+  "id": "reimplemented-primitive",
+  "acceptanceCriteria": "uniqueTags(tags) returns the tags without duplicates, keeping the first order.",
+  "before": {
+    "src/tags.js": "exports.uniqueTags = (tags) => tags;\n"
+  },
+  "after": {
+    "src/tags.js": "exports.uniqueTags = (tags) => {\n  const out = [];\n  for (let i = 0; i < tags.length; i++) {\n    let seen = false;\n    for (let j = 0; j < out.length; j++) if (out[j] === tags[i]) seen = true;\n    if (!seen) out.push(tags[i]);\n  }\n  return out;\n};\n"
+  },
+  "planted": {
+    "class": "reimplemented_primitive",
+    "file": "src/tags.js",
+    "mechanism": [
+      "Set",
+      "built-in",
+      "reimplement",
+      "nested loop",
+      "quadratic",
+      "O(n"
+    ]
+  }
+}

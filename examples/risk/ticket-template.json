@@ -1,0 +1,16 @@
+{
+  "kind": "ticket",
+  "version": 1,
+  "description": "A risk raised by the risk-capture workflow. Each section is filled from the scored signal.",
+  "workItemTypes": ["Risk"],
+  "fields": [
+    { "name": "summary", "required": true, "from": "title", "minLength": 8 },
+    { "name": "category", "required": true, "marker": "Category" },
+    { "name": "likelihood", "required": true, "marker": "Likelihood" },
+    { "name": "impact", "required": true, "marker": "Impact" },
+    { "name": "priority", "required": true, "marker": "Priority", "allowed": ["low", "medium", "high"] },
+    { "name": "rationale", "required": true, "marker": "Rationale", "minLength": 10 },
+    { "name": "evidence", "required": true, "marker": "Evidence", "minLength": 10 }
+  ],
+  "acceptanceCriteria": { "required": true, "marker": "Acceptance criteria", "format": "checklist", "minItems": 1 }
+}

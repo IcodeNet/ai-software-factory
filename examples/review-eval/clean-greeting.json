@@ -1,0 +1,10 @@
+{
+  "id": "clean-greeting",
+  "acceptanceCriteria": "greet(name) returns 'Hello, <name>!'.",
+  "before": {
+    "src/greet.js": "exports.greet = () => '';\n"
+  },
+  "after": {
+    "src/greet.js": "exports.greet = (name) => `Hello, ${name}!`;\n"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "currency": "XTS",
+  "per": 1000000,
+  "models": [
+    { "provider": "fake", "model": "*", "input": 0, "output": 0 },
+    { "provider": "ollama", "model": "*", "input": 0, "output": 0 },
+    { "provider": "openai-compatible", "model": "example-large", "input": 2.5, "output": 10 },
+    { "provider": "openai-compatible", "model": "*", "input": 0.4, "output": 1.6 },
+    { "provider": "litellm", "model": "*", "input": 0.4, "output": 1.6 },
+    { "provider": "anthropic", "model": "example-large", "input": 3, "output": 15 },
+    { "provider": "anthropic", "model": "*", "input": 0.8, "output": 4 }
+  ]
+}

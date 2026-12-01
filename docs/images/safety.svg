@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="520" viewBox="0 0 1400 520" role="img" aria-label="Five safeguards between a ticket and your code: signed intake, baseline check, tests and build, review gate, and a quarantine branch for a person">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#050f2e"/>
+      <stop offset="1" stop-color="#0b1a4a"/>
+    </linearGradient>
+  </defs>
+  <rect width="1400" height="520" rx="24" fill="url(#bg)"/>
+  <text x="700" y="54" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#ffffff">Five safeguards between a ticket and your code</text>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif" text-anchor="middle">
+    <g transform="translate(35 100)">
+      <rect width="250" height="300" rx="18" fill="#0f2a6b" stroke="#38bdf8" stroke-width="2"/>
+      <circle cx="125" cy="46" r="26" fill="#38bdf8"/>
+      <text x="125" y="56" font-size="28" font-weight="700" fill="#050f2e">1</text>
+      <text x="125" y="108" font-size="22" font-weight="700" fill="#ffffff">Signed intake</text>
+      <text x="125" y="148" font-size="16" fill="#9fb4e8">Only a sender with the</text>
+      <text x="125" y="170" font-size="16" fill="#9fb4e8">shared secret can start</text>
+      <text x="125" y="192" font-size="16" fill="#9fb4e8">work. A wrong signature</text>
+      <text x="125" y="214" font-size="16" fill="#9fb4e8">gets 401 and nothing runs.</text>
+      <text x="125" y="268" font-size="15" fill="#7dd3fc">WEBHOOK_SECRET</text>
+    </g>
+    <g transform="translate(305 100)">
+      <rect width="250" height="300" rx="18" fill="#0f2a6b" stroke="#38bdf8" stroke-width="2"/>
+      <circle cx="125" cy="46" r="26" fill="#38bdf8"/>
+      <text x="125" y="56" font-size="28" font-weight="700" fill="#050f2e">2</text>
+      <text x="125" y="108" font-size="22" font-weight="700" fill="#ffffff">Baseline check</text>
+      <text x="125" y="148" font-size="16" fill="#9fb4e8">If your checks already</text>
+      <text x="125" y="170" font-size="16" fill="#9fb4e8">fail, no agent starts. The</text>
+      <text x="125" y="192" font-size="16" fill="#9fb4e8">ticket is held and the</text>
+      <text x="125" y="214" font-size="16" fill="#9fb4e8">reason names the failure.</text>
+      <text x="125" y="268" font-size="15" fill="#7dd3fc">BASELINE_CHECK</text>
+    </g>
+    <g transform="translate(575 100)">
+      <rect width="250" height="300" rx="18" fill="#3b1c8c" stroke="#a78bfa" stroke-width="2"/>
+      <circle cx="125" cy="46" r="26" fill="#a78bfa"/>
+      <text x="125" y="56" font-size="28" font-weight="700" fill="#1b0b4d">3</text>
+      <text x="125" y="108" font-size="22" font-weight="700" fill="#ffffff">Your tests and build</text>
+      <text x="125" y="148" font-size="16" fill="#cdbdfc">The change must pass the</text>
+      <text x="125" y="170" font-size="16" fill="#cdbdfc">checks you chose. A failure</text>
+      <text x="125" y="192" font-size="16" fill="#cdbdfc">is sent back for repair, up</text>
+      <text x="125" y="214" font-size="16" fill="#cdbdfc">to three tries.</text>
+      <text x="125" y="268" font-size="15" fill="#c4b5fd">VERIFY_COMMANDS</text>
+    </g>
+    <g transform="translate(845 100)">
+      <rect width="250" height="300" rx="18" fill="#3b1c8c" stroke="#a78bfa" stroke-width="2"/>
+      <circle cx="125" cy="46" r="26" fill="#a78bfa"/>
+      <text x="125" y="56" font-size="28" font-weight="700" fill="#1b0b4d">4</text>
+      <text x="125" y="108" font-size="22" font-weight="700" fill="#ffffff">Review gate</text>
+      <text x="125" y="148" font-size="16" fill="#cdbdfc">A reviewer reads the diff</text>
+      <text x="125" y="170" font-size="16" fill="#cdbdfc">against the ticket. Extra</text>
+      <text x="125" y="192" font-size="16" fill="#cdbdfc">files, a wrong edit or a</text>
+      <text x="125" y="214" font-size="16" fill="#cdbdfc">weakened test are rejected.</text>
+      <text x="125" y="268" font-size="14" fill="#c4b5fd">REVIEW THRESHOLD</text>
+    </g>
+    <g transform="translate(1115 100)">
+      <rect width="250" height="300" rx="18" fill="#451a03" stroke="#fbbf24" stroke-width="2"/>
+      <circle cx="125" cy="46" r="26" fill="#fbbf24"/>
+      <text x="125" y="56" font-size="28" font-weight="700" fill="#451a03">5</text>
+      <text x="125" y="108" font-size="22" font-weight="700" fill="#ffffff">A person decides</text>
+      <text x="125" y="148" font-size="16" fill="#fde68a">Held work is kept on a</text>
+      <text x="125" y="170" font-size="16" fill="#fde68a">quarantine branch. Nothing</text>
+      <text x="125" y="192" font-size="16" fill="#fde68a">is merged for you and</text>
+      <text x="125" y="214" font-size="16" fill="#fde68a">nothing is deleted.</text>
+      <text x="125" y="268" font-size="15" fill="#fcd34d">quarantine/&lt;ticket&gt;</text>
+    </g>
+  </g>
+  <text x="700" y="456" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="18" fill="#9fb4e8">Each step can stop a ticket. Every stop says why, with a fault code and what to do next.</text>
+  <text x="700" y="486" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#6b83c4">Secrets are masked before anything is stored or shown.</text>
+</svg>

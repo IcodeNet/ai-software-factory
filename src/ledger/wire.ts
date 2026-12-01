@@ -1,0 +1,82 @@
+import { z } from 'zod';
+import type { Logger } from '../logging/logger';
+import type { JournalMode } from '../memory/sqlite-store';
+import type { LabelledWorkEvent } from '../ports/source';
+import { workEventSchema } from '../ports/work-event';
+import type { WorkItem } from '../ports/work-item';
+import type { Job, JobRebuilder } from '../gateway/job-queue';
+import { SqliteDeliveryIdStore, type DeliveryIdStore } from './delivery-ids';
+import { SqliteJobLedger, type JobRecordInput } from './job-ledger';
+
+export const LEGACY_WEBHOOK_SOURCE = 'jira-or-ado';
+
+const workItemSchema = z.object({ id: z.string(), title: z.string(), description: z.string(), acceptanceCriteria: z.string() });
+
+const payloadSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('work-item'), item: workItemSchema }),
+  z.object({ kind: z.literal('event'), event: workEventSchema.omit({ raw: true }).extend({ labels: z.array(z.string()).optional() }) }),
+]);
+
+/** The legacy webhook route's job. The summary is the title; the ledger redacts and shortens it. */
+export function workItemRecord(item: WorkItem): JobRecordInput {
+  return { source: LEGACY_WEBHOOK_SOURCE, summary: item.title, payload: { kind: 'work-item', item } };
+}
+
+/** `raw` is the vendor payload; it is left out, so a recovered run works from the neutral fields only. */
+export function eventRecord(event: LabelledWorkEvent): JobRecordInput {
+  const { raw: _raw, ...neutral } = event;
+  return { source: event.source, summary: event.title, payload: { kind: 'event', event: neutral } };
+}
+
+export interface JobRunners {
+  runWorkItem: (item: WorkItem) => Promise<unknown>;
+  runEvent: (event: LabelledWorkEvent) => Promise<unknown>;
+}
+
+/** A row whose payload no longer parses is reported as not rebuildable and marked failed by the queue. */
+export function jobRebuilder(runners: JobRunners): JobRebuilder {
+  return (row): Job | undefined => {
+    const parsed = payloadSchema.safeParse(row.payload);
+    if (!parsed.success) return undefined;
+    const payload = parsed.data;
+    if (payload.kind === 'work-item') return () => runners.runWorkItem(payload.item);
+    return () => runners.runEvent({ ...payload.event, raw: undefined });
+  };
+}
+
+export interface IntakeDurabilitySettings {
+  SQLITE_DB_PATH: string;
+  SQLITE_JOURNAL_MODE: JournalMode;
+  JOB_LEDGER_ENABLED: boolean;
+  JOB_LEDGER_RETENTION_DAYS: number;
+  DELIVERY_ID_TTL_MINUTES: number;
+  WEBHOOK_RATE_LIMIT_PER_MINUTE: number;
+  WEBHOOK_MAX_AGE_SECONDS: number;
+}
+
+export interface IntakeDurability {
+  ledger?: SqliteJobLedger;
+  /** Passed to createApp as `intake`; every field unset keeps the webhook routes as they were. */
+  intake: { deliveryIds?: DeliveryIdStore; rateLimitPerMinute: number; maxAgeSeconds: number };
+  close: () => void;
+}
+
+/** Each part is off unless its setting is set. Old finished rows and expired delivery ids are purged once here. */
+export function wireIntakeDurability(settings: IntakeDurabilitySettings, logger: Logger): IntakeDurability {
+  const journalMode = settings.SQLITE_JOURNAL_MODE;
+  const ledger = settings.JOB_LEDGER_ENABLED ? new SqliteJobLedger(settings.SQLITE_DB_PATH, { journalMode }) : undefined;
+  if (ledger) {
+    const purged = ledger.purgeFinished(settings.JOB_LEDGER_RETENTION_DAYS);
+    if (purged > 0) logger.info({ purged, retentionDays: settings.JOB_LEDGER_RETENTION_DAYS }, 'purged finished jobs from the ledger');
+  }
+  const deliveryIds = settings.DELIVERY_ID_TTL_MINUTES > 0 ? new SqliteDeliveryIdStore(settings.SQLITE_DB_PATH, { ttlMinutes: settings.DELIVERY_ID_TTL_MINUTES, journalMode }) : undefined;
+  deliveryIds?.purgeExpired();
+  return {
+    ...(ledger === undefined ? {} : { ledger }),
+    intake: { ...(deliveryIds === undefined ? {} : { deliveryIds }), rateLimitPerMinute: settings.WEBHOOK_RATE_LIMIT_PER_MINUTE, maxAgeSeconds: settings.WEBHOOK_MAX_AGE_SECONDS },
+    close: () => {
+      ledger?.close();
+      deliveryIds?.close();
+    },
+  };
+}

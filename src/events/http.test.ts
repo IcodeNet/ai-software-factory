@@ -1,0 +1,333 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../gateway/app';
+import { SqliteJobLedger } from '../ledger/job-ledger';
+import { ScanRunStore } from '../scan/schedule';
+import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
+import { makeMockRunEventInput } from './__mocks__/makeMockRunEventInput.mock';
+import { formatSseFrame, withLastOutput } from './http';
+import { SqliteEventLog } from './sqlite-event-log';
+
+const WEBHOOK_SECRET = 'test-secret-0123456789';
+const READ_TOKEN = 'read-token-0123456789';
+
+function makeApp(log: SqliteEventLog, withEvents = true) {
+  return createApp({
+    logger: makeMockLogger(),
+    webhookSecret: WEBHOOK_SECRET,
+    bodyLimit: '1kb',
+    isReady: () => true,
+    submit: () => 'accepted',
+    events: withEvents ? { reader: log, readToken: READ_TOKEN } : undefined,
+  });
+}
+
+/** Opens the stream on a real socket and resolves with the body once `frames` events have arrived. */
+function readStream(server: http.Server, headers: Record<string, string>, frames: number, afterOpen: () => void = () => undefined): Promise<string> {
+  const { port } = server.address() as AddressInfo;
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/events', headers }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        body += chunk;
+        if ((body.match(/^id: /gm) ?? []).length >= frames) {
+          req.destroy();
+          resolve(body);
+        }
+      });
+      afterOpen();
+    });
+    req.on('error', reject);
+  });
+}
+
+describe('event routes', () => {
+  let log: SqliteEventLog;
+
+  beforeEach(() => {
+    let next = 0;
+    log = new SqliteEventLog(':memory:', makeMockLogger(), {
+      newId: () => {
+        next += 1;
+        return `evt-${next}`;
+      },
+    });
+  });
+
+  afterEach(() => {
+    log.close();
+  });
+
+  it('should answer 404 when no read token is configured', async () => {
+    const response = await request(makeApp(log, false)).get('/runs').set('Authorization', `Bearer ${READ_TOKEN}`);
+
+    expect(response.status).toBe(404);
+  });
+
+  it('should answer 401 when the bearer token is wrong', async () => {
+    const response = await request(makeApp(log)).get('/runs').set('Authorization', 'Bearer read-token-0123456780');
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({ error: 'invalid or missing read token' });
+  });
+
+  it('should answer 401 when the webhook secret is sent instead of the read token', async () => {
+    const response = await request(makeApp(log)).get('/runs').set('Authorization', `Bearer ${WEBHOOK_SECRET}`);
+
+    expect(response.status).toBe(401);
+  });
+
+  it('should answer 401 when the token is sent in the query string', async () => {
+    const response = await request(makeApp(log)).get(`/runs?token=${READ_TOKEN}`);
+
+    expect(response.status).toBe(401);
+  });
+
+  it('should list runs when the read token is correct', async () => {
+    log.emit(makeMockRunEventInput({ type: 'run.started', step: undefined }));
+
+    const response = await request(makeApp(log)).get('/runs').set('Authorization', `Bearer ${READ_TOKEN}`);
+
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body).toEqual({
+      runs: [{ runId: 'run-1', workflow: 'ticket-to-pr', status: 'running', startedAt: '2026-10-22T09:00:00.000Z', lastEventAt: '2026-10-22T09:00:00.000Z', eventCount: 1 }],
+    });
+  });
+
+  it('should answer 400 when the run limit is out of range', async () => {
+    const response = await request(makeApp(log)).get('/runs?limit=0').set('Authorization', `Bearer ${READ_TOKEN}`);
+
+    expect(response.status).toBe(400);
+  });
+
+  it('should return the run and its events when the run exists', async () => {
+    log.emit(makeMockRunEventInput());
+
+    const response = await request(makeApp(log)).get('/runs/run-1').set('Authorization', `Bearer ${READ_TOKEN}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.events).toEqual([{ seq: 1, id: 'evt-1', type: 'step.started', runId: 'run-1', workflow: 'ticket-to-pr', step: 'triage', timestamp: '2026-10-22T09:00:00.000Z', payload: {} }]);
+  });
+
+  it('should answer 404 when the run does not exist', async () => {
+    const response = await request(makeApp(log)).get('/runs/run-missing').set('Authorization', `Bearer ${READ_TOKEN}`);
+
+    expect(response.status).toBe(404);
+  });
+
+  it('should refuse writes when a client posts to an event route', async () => {
+    const response = await request(makeApp(log)).post('/runs').set('Authorization', `Bearer ${READ_TOKEN}`).send({});
+
+    expect(response.status).toBe(404);
+  });
+
+  it('should answer 400 when Last-Event-ID is not a number', async () => {
+    const response = await request(makeApp(log)).get('/events').set('Authorization', `Bearer ${READ_TOKEN}`).set('Last-Event-ID', 'abc');
+
+    expect(response.status).toBe(400);
+  });
+
+  describe('GET /events', () => {
+    let server: http.Server;
+
+    beforeEach(async () => {
+      server = http.createServer(makeApp(log));
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    });
+
+    afterEach(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    it('should replay only the events after Last-Event-ID when a client reconnects', async () => {
+      log.emit(makeMockRunEventInput({ step: 'triage' }));
+      log.emit(makeMockRunEventInput({ step: 'recall' }));
+      log.emit(makeMockRunEventInput({ step: 'implement' }));
+
+      const body = await readStream(server, { Authorization: `Bearer ${READ_TOKEN}`, 'Last-Event-ID': '1' }, 2);
+
+      expect(body.match(/^id: \d+$/gm)).toEqual(['id: 2', 'id: 3']);
+    });
+
+    it('should push a new event live when it is emitted after the client connects', async () => {
+      const body = await readStream(server, { Authorization: `Bearer ${READ_TOKEN}` }, 1, () => log.emit(makeMockRunEventInput({ step: 'verify' })));
+
+      expect(body).toContain('event: step.started\n');
+      expect(body).toContain('"step":"verify"');
+    });
+
+    it('should send no history when the client connects without Last-Event-ID', async () => {
+      log.emit(makeMockRunEventInput({ step: 'old' }));
+
+      const body = await readStream(server, { Authorization: `Bearer ${READ_TOKEN}` }, 1, () => log.emit(makeMockRunEventInput({ step: 'new' })));
+
+      expect(body.match(/^id: \d+$/gm)).toEqual(['id: 2']);
+    });
+  });
+});
+
+describe('formatSseFrame', () => {
+  it('should use the sequence number as the event id when framing an event', () => {
+    expect(formatSseFrame({ seq: 7, id: 'evt-7', type: 'run.finished', runId: 'run-1', workflow: 'ticket-to-pr', outcome: 'failed', timestamp: '2026-10-22T09:00:00.000Z', payload: {} })).toBe(
+      'id: 7\nevent: run.finished\ndata: {"seq":7,"id":"evt-7","type":"run.finished","runId":"run-1","workflow":"ticket-to-pr","outcome":"failed","timestamp":"2026-10-22T09:00:00.000Z","payload":{}}\n\n',
+    );
+  });
+});
+
+describe('GET /jobs', () => {
+  const AUTH = { Authorization: `Bearer ${READ_TOKEN}` };
+  let log: SqliteEventLog;
+  let ledger: SqliteJobLedger;
+
+  function appWith(jobs: SqliteJobLedger | undefined) {
+    return createApp({ logger: makeMockLogger(), webhookSecret: WEBHOOK_SECRET, bodyLimit: '1kb', isReady: () => true, submit: () => 'accepted', events: { reader: log, readToken: READ_TOKEN, jobs } });
+  }
+
+  beforeEach(() => {
+    log = new SqliteEventLog(':memory:', makeMockLogger());
+    let tick = 0;
+    ledger = new SqliteJobLedger(':memory:', { now: () => new Date(Date.UTC(2026, 9, 22, 9, 0, (tick += 1))), newId: () => `job-${tick}` });
+    const first = ledger.record('PROJ-1', { source: 'jira-or-ado', summary: 'Add greet helper', payload: { description: 'customer text should never leave' } });
+    ledger.claim(first);
+    ledger.finish(first, 'failed', 'verify failed');
+    ledger.record('PROJ-2', { source: 'jira-or-ado', summary: 'Second ticket', payload: {} });
+  });
+
+  afterEach(() => {
+    ledger.close();
+    log.close();
+  });
+
+  it('should answer 401 when the read token is missing', async () => {
+    const response = await request(appWith(ledger)).get('/jobs');
+
+    expect(response.status).toBe(401);
+  });
+
+  it('should list the counts and the newest job first when the token is right', async () => {
+    const response = await request(appWith(ledger)).get('/jobs').set(AUTH);
+
+    expect([response.status, response.body.enabled, response.body.counts, response.body.jobs.map((job: { key: string }) => job.key)]).toEqual([200, true, { queued: 1, running: 0, done: 0, failed: 1, quarantined: 0 }, ['PROJ-2', 'PROJ-1']]);
+  });
+
+  it('should list only one state when the state is asked for', async () => {
+    const response = await request(appWith(ledger)).get('/jobs?state=failed').set(AUTH);
+
+    expect(response.body.jobs.map((job: { key: string; lastError: string }) => [job.key, job.lastError])).toEqual([['PROJ-1', 'verify failed']]);
+  });
+
+  it('should give a job the step trail of its newest run, with the try count and the fault', async () => {
+    const runId = 'ticket-to-pr:PROJ-1:ab12cd34';
+    log.emit(makeMockRunEventInput({ runId, step: 'verify', payload: { attempt: 2, maxAttempts: 3 } }));
+    log.emit(makeMockRunEventInput({ runId, type: 'step.failed', step: 'verify', payload: { attempt: 2, maxAttempts: 3, cause: 'failed', fault: { code: 'VERIFY_FAILED', retry: 'after_human', severity: 'error', action: 'Read the check output.' } } }));
+
+    const response = await request(appWith(ledger)).get('/jobs').set(AUTH);
+
+    expect(response.body.jobs.map((job: { key: string; trail?: unknown }) => [job.key, job.trail])).toEqual([
+      ['PROJ-2', undefined],
+      ['PROJ-1', { runId, steps: [{ step: 'verify', state: 'failed', attempt: 2, maxAttempts: 3 }], fault: { code: 'VERIFY_FAILED', action: 'Read the check output.' } }],
+    ]);
+  });
+
+  it('should never send the ticket payload when jobs are listed', async () => {
+    const response = await request(appWith(ledger)).get('/jobs').set(AUTH);
+
+    expect(JSON.stringify(response.body)).not.toContain('customer text');
+  });
+
+  it.each([['state=banana'], ['limit=0'], ['limit=201'], ['limit=abc']])('should answer 400 for the bad query %s', async (query) => {
+    const response = await request(appWith(ledger)).get(`/jobs?${query}`).set(AUTH);
+
+    expect(response.status).toBe(400);
+  });
+
+  it('should answer 200 with enabled false when the ledger is off', async () => {
+    const response = await request(appWith(undefined)).get('/jobs').set(AUTH);
+
+    expect([response.status, response.body]).toEqual([200, { enabled: false, pausedBy: null, counts: {}, jobs: [] }]);
+  });
+
+  it('should name who paused the queue when it is paused', async () => {
+    const app = createApp({ logger: makeMockLogger(), webhookSecret: WEBHOOK_SECRET, bodyLimit: '1kb', isReady: () => true, submit: () => 'accepted', events: { reader: log, readToken: READ_TOKEN, jobs: undefined, queuePausedBy: () => 'ann' } });
+
+    const response = await request(app).get('/jobs').set(AUTH);
+
+    expect(response.body.pausedBy).toBe('ann');
+  });
+});
+
+describe('GET /scans', () => {
+  const AUTH = { Authorization: `Bearer ${READ_TOKEN}` };
+  let log: SqliteEventLog;
+  let store: ScanRunStore;
+
+  function appWith(scans: ScanRunStore | undefined) {
+    return createApp({ logger: makeMockLogger(), webhookSecret: WEBHOOK_SECRET, bodyLimit: '1kb', isReady: () => true, submit: () => 'accepted', events: { reader: log, readToken: READ_TOKEN, scans } });
+  }
+
+  beforeEach(() => {
+    log = new SqliteEventLog(':memory:', makeMockLogger());
+    let tick = 0;
+    store = new ScanRunStore(':memory:', { now: () => new Date(Date.UTC(2026, 9, 24, 9, 0, (tick += 1))) });
+    store.start('s1', 'testing', 'command', true);
+    store.finish('s1', { status: 'done', findings: 4, ticketsCreated: 2, heldBack: 1, duplicates: 1 });
+    store.start('s2', 'security', 'command', false);
+    store.finish('s2', { status: 'failed', error: 'scanner command unavailable: not found' });
+  });
+
+  afterEach(() => {
+    store.close();
+    log.close();
+  });
+
+  it('should answer 401 when the read token is missing', async () => {
+    expect((await request(appWith(store)).get('/scans')).status).toBe(401);
+  });
+
+  it('should list the newest run first with its counts and error', async () => {
+    const response = await request(appWith(store)).get('/scans').set(AUTH);
+
+    expect([response.status, response.body.enabled, response.body.runs.map((run: { id: string; status: string; error?: string }) => [run.id, run.status, run.error])]).toEqual([200, true, [['s2', 'failed', 'scanner command unavailable: not found'], ['s1', 'done', undefined]]]);
+  });
+
+  it('should honour the limit', async () => {
+    const response = await request(appWith(store)).get('/scans?limit=1').set(AUTH);
+
+    expect(response.body.runs).toHaveLength(1);
+  });
+
+  it.each([['limit=0'], ['limit=201'], ['limit=abc']])('should answer 400 for the bad query %s', async (query) => {
+    expect((await request(appWith(store)).get(`/scans?${query}`).set(AUTH)).status).toBe(400);
+  });
+
+  it('should answer 200 with enabled false when scans are off', async () => {
+    const response = await request(appWith(undefined)).get('/scans').set(AUTH);
+
+    expect([response.status, response.body]).toEqual([200, { enabled: false, runs: [] }]);
+  });
+});
+
+describe('withLastOutput', () => {
+  it('should add the run progress time to the running job whose key is the run event id', () => {
+    const jobs = [
+      { key: 'PROJ-1', state: 'running' },
+      { key: 'PROJ-2', state: 'queued' },
+    ];
+
+    const result = withLastOutput(jobs, [{ runId: 'ticket-to-pr:PROJ-1:ab12cd34', at: '2026-10-29T09:00:00.000Z' }, { runId: 'ticket-to-pr:PROJ-2:ef56ab78', at: '2026-10-29T09:01:00.000Z' }]);
+
+    expect(result).toEqual([
+      { key: 'PROJ-1', state: 'running', lastOutputAt: '2026-10-29T09:00:00.000Z' },
+      { key: 'PROJ-2', state: 'queued' },
+    ]);
+  });
+
+  it('should match a key that itself holds a colon', () => {
+    expect(withLastOutput([{ key: 'generic-json:chk-7', state: 'running' }], [{ runId: 'defect-responder:generic-json:chk-7:ab12cd34', at: '2026-10-29T09:00:00.000Z' }])).toEqual([{ key: 'generic-json:chk-7', state: 'running', lastOutputAt: '2026-10-29T09:00:00.000Z' }]);
+  });
+});

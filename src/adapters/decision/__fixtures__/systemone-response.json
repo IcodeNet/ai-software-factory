@@ -1,0 +1,10 @@
+{
+  "_comment": "Response shape from the published Microsoft-Decision-1 / Decisions API examples (answers.<name>.type with noul | choice+probabilities | score+probabilities). Values are invented.",
+  "model": "microsoft-decision-1",
+  "answers": {
+    "needs_code": { "type": "noul", "noul": 0.91 },
+    "routing": { "type": "choice", "choice": "high", "probabilities": { "low": 0.06, "high": 0.9, "skip": 0.04 } },
+    "severity": { "type": "score", "score": 2.4, "probabilities": { "Cosmetic": 0.02, "Minor": 0.08, "Major": 0.38, "Critical": 0.52 } }
+  },
+  "usage": { "input_tokens": 212, "output_tokens": 0 }
+}

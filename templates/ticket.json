@@ -1,0 +1,12 @@
+{
+  "kind": "ticket",
+  "version": 1,
+  "description": "Feature or task work. A ticket must say what done looks like before an agent picks it up.",
+  "workItemTypes": ["Story", "Task", "User Story", "Product Backlog Item"],
+  "fields": [
+    { "name": "summary", "description": "One-line goal.", "required": true, "from": "title", "minLength": 8 },
+    { "name": "component", "description": "Folder or module the change lives in.", "required": false, "marker": "Component", "default": "unassigned" },
+    { "name": "outOfScope", "description": "What the change must not touch.", "required": false, "marker": "Out of scope" }
+  ],
+  "acceptanceCriteria": { "required": true, "marker": "Acceptance criteria", "format": "checklist", "minItems": 1 }
+}

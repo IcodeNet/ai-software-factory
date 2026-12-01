@@ -1,0 +1,14 @@
+name: default-coder
+runtime: docker
+harness: claude-code
+# Only model keys reach the agent. The gateway does all pushes and PRs, so VCS tokens stay out of agent containers.
+env:
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL}
+  OPENAI_API_KEY: ${OPENAI_API_KEY}
+  OPENAI_MODEL_NAME: ${OPENAI_MODEL_NAME}
+instructions: |
+  Change only files within the ticket scope.
+  Keep explanations short.
+  Add or update tests that prove the change, and leave the working tree with tests passing.
+  Do not commit, push, or open pull requests; the gateway does that after verification.

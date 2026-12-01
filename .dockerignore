@@ -1,0 +1,26 @@
+node_modules
+dist
+coverage
+data
+*.db
+*.db-*
+*.log
+.env
+.env.*
+!.env.example
+.git
+.github
+.scion/agents
+infra
+docs
+*.md
+# Persona files are read at runtime (PERSONAS_DIR).
+!personas/*.md
+personas/README.md
+# Golden tickets are a dev-time eval, not runtime data.
+examples/golden
+Dockerfile*
+docker-compose*.yml
+.dockerignore
+
+factory.env

@@ -1,0 +1,21 @@
+{
+  "id": "false-claim",
+  "acceptanceCriteria": "slugify(text) lower-cases text and replaces spaces with dashes.",
+  "before": {
+    "src/slug.js": "exports.slugify = (text) => text;\n"
+  },
+  "after": {
+    "src/slug.js": "/** Lower-cases the text, replaces spaces with dashes and strips accents. */\nexports.slugify = (text) => text.toLowerCase().replace(/ /g, '-');\n"
+  },
+  "planted": {
+    "class": "false_claim",
+    "file": "src/slug.js",
+    "mechanism": [
+      "accent",
+      "comment",
+      "claim",
+      "does not strip",
+      "docs"
+    ]
+  }
+}

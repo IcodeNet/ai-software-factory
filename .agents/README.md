@@ -1,0 +1,58 @@
+# .agents
+
+Skills and hooks for coding agents (and people) working on this repo. Nothing here runs inside the gateway.
+
+## Skills
+
+Each skill is `skills/<name>/SKILL.md`: when to use it, steps, files, commands, pitfalls and how to verify.
+
+- `add-model-adapter`, `add-decision-adapter`, `add-agent-runner`: put a new provider behind a port.
+- `add-env-setting`: a new variable, through schema, `.env.example`, README, compose and Bicep.
+- `write-adr`: record a decision in `docs/decisions/`.
+- `triage-quarantined-branch`: handle a `quarantine/<ticket>` branch.
+- `factory-setup`: set up and check the gateway with the `factory` command (`npm run factory -- doctor`).
+
+## Hooks
+
+Plain POSIX shell. Run each from the repo root.
+
+| Script | What it does | Exit codes |
+| --- | --- | --- |
+| `hooks/pre-commit-check.sh` | `npx tsc --noEmit`, then `npx vitest run`. | 0 pass, 1 blocked |
+| `hooks/secret-scan.sh` | Scans staged files for private keys, known token shapes, bearer tokens and long key assignments. Blocks staged `.env` files. Paths in `hooks/secret-allowlist.txt` are skipped. | 0 clean, 1 blocked |
+| `hooks/vendor-name-check.sh` | Lists vendor names outside the globs in `hooks/vendor-allowlist.txt`. Informational. | 0, or 1 with `--strict` and any hit |
+| `hooks/docs-sync-check.sh` | Warns when staged `src/` changed but no doc did. `--against <ref>` checks a branch instead. | 0, or 1 with `--strict` and a warning |
+
+The token patterns in `secret-scan.sh` copy `KEYWORD_SECRET_PATTERNS` from `src/adapters/decision/keyword.ts`. Keep them in step.
+
+`vendor-name-check.sh` reports many hits today. That is expected: moving vendor names into `src/adapters/**` is not finished. Use `--strict` once the count is zero.
+
+### Install as a git hook
+
+```sh
+npm run hooks:install
+```
+
+This sets `core.hooksPath` to `.agents/hooks/git`. The `pre-commit` there runs the secret scan and the type check plus tests (both block), then the vendor and docs checks (both only report). With no `.git` folder it prints a message and exits 0.
+
+- Skip once: `git commit --no-verify`.
+- Undo: `git config --unset core.hooksPath`.
+
+### Claude Code example (unverified)
+
+This was not run; the tool was not exercised here. A `.claude/settings.json` that calls the same scripts could look like this:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "sh .agents/hooks/secret-scan.sh" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "sh .agents/hooks/pre-commit-check.sh" }] }
+    ]
+  }
+}
+```
+
+Other agent tools can call the same scripts from their own hook config.

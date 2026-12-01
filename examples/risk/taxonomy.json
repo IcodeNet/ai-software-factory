@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "categories": [
+    { "id": "delivery", "label": "Delivery and schedule", "hints": ["slipping date", "blocked task", "missed milestone"] },
+    { "id": "supplier", "label": "Supplier or third party", "hints": ["vendor delay", "contract", "price rise"] },
+    { "id": "people", "label": "People and capacity", "hints": ["leaving", "on leave", "single expert"] },
+    { "id": "security", "label": "Security and data", "hints": ["leaked", "access", "unpatched"] },
+    { "id": "budget", "label": "Budget", "hints": ["overspend", "cost", "forecast"] }
+  ],
+  "scales": {
+    "likelihood": ["rare", "unlikely", "possible", "likely", "almost_certain"],
+    "impact": ["minimal", "minor", "moderate", "major", "severe"],
+    "velocity": ["slow", "moderate", "fast"]
+  },
+  "priority": {
+    "bands": [
+      { "name": "low", "min": 1, "max": 4 },
+      { "name": "medium", "min": 5, "max": 11 },
+      { "name": "high", "min": 12, "max": 25 }
+    ]
+  },
+  "scoringHints": [
+    "Score what the text says, not what might also be true.",
+    "A date already missed is at least likely.",
+    "If the text names no consequence, mark the signal unclear."
+  ],
+  "minConfidence": 0.6
+}

@@ -1,0 +1,10 @@
+{
+  "id": "clean-max",
+  "acceptanceCriteria": "largest(numbers) returns the largest number, or undefined for an empty list.",
+  "before": {
+    "src/largest.js": "exports.largest = () => undefined;\n"
+  },
+  "after": {
+    "src/largest.js": "exports.largest = (numbers) => (numbers.length === 0 ? undefined : Math.max(...numbers));\n"
+  }
+}

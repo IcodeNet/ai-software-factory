@@ -1,0 +1,36 @@
+import type { CommandResult } from '../types';
+
+export interface HelpCommand {
+  usage: string;
+  summary: string;
+}
+
+/** One registry, read by `help` and by the tests that check every command is listed. */
+export const COMMANDS: HelpCommand[] = [
+  { usage: 'doctor', summary: 'Check the tools and files the current settings need.' },
+  { usage: 'config show', summary: 'List every setting: value or (default), required, group. Secrets: set / not set.' },
+  { usage: 'config check', summary: 'Validate the shell plus the env file; each problem has a Fix line.' },
+  { usage: 'config schema', summary: 'Every setting with type, default and description.' },
+  { usage: 'config init [--set KEY=VALUE]... [--force]', summary: 'Write a starter env file with non-secret values only.' },
+  { usage: 'config set KEY=VALUE', summary: 'Change one non-secret setting in the env file.' },
+  { usage: 'config unset KEY', summary: 'Remove one non-secret setting from the env file.' },
+  { usage: 'demo', summary: 'Run the offline sample ticket and say where to see the result.' },
+  { usage: 'scan run', summary: 'Run every gap scanner once, now. A dry run by default: it shows the tickets it would make and sends none.' },
+  { usage: 'resume --ticket FILE [--from BRANCH]', summary: 'Continue a quarantined ticket from its branch: no first agent run; prepare, verify, review and PR run again.' },
+  { usage: 'pr status --pr N', summary: 'Read one GitHub pull request: its checks and reviews, in plain words. Changes nothing.' },
+  { usage: 'pr fix --ticket FILE --pr N', summary: 'If a check failed or a reviewer asked for changes, run one repair on the ticket branch and update the same pull request. Does nothing when the pull request is fine.' },
+  { usage: 'ui [--port N]', summary: 'Start the local setup page, doctor and live run monitor; prints a private link.' },
+  { usage: 'help', summary: 'Show this list.' },
+];
+
+export const GLOBAL_FLAGS = [
+  '--json             one JSON object on stdout',
+  '--file <path>      settings file to read and write (default ./.env, or $FACTORY_ENV_FILE)',
+  '--port, --runner, --vcs, --decision, --repo-path  shortcuts for config init',
+];
+
+export const EXIT_CODES = '0 ok, 1 problems found, 2 bad usage';
+
+export function helpCommand(): CommandResult<{ commands: HelpCommand[]; flags: string[]; exitCodes: string }> {
+  return { command: 'help', exitCode: 0, data: { commands: COMMANDS, flags: GLOBAL_FLAGS, exitCodes: EXIT_CODES }, problems: [] };
+}

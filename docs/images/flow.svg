@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="440" viewBox="0 0 1400 440" role="img" aria-label="A ticket goes in, is checked, edited, verified and reviewed, and comes out as a branch or pull request; a failed ticket is held on a quarantine branch for a person">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#050f2e"/>
+      <stop offset="1" stop-color="#0b1a4a"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+  <rect width="1400" height="440" rx="24" fill="url(#bg)"/>
+  <text x="700" y="52" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#ffffff">Ticket in, verified change out</text>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif" text-anchor="middle">
+    <g transform="translate(40 130)">
+      <rect width="190" height="120" rx="16" fill="#0f2a6b" stroke="#38bdf8" stroke-width="2"/>
+      <text x="95" y="48" font-size="22" font-weight="700" fill="#ffffff">Ticket</text>
+      <text x="95" y="76" font-size="16" fill="#9fb4e8">signed webhook, curl,</text>
+      <text x="95" y="98" font-size="16" fill="#9fb4e8">UI form or drop file</text>
+    </g>
+    <text x="135" y="282" font-size="15" fill="#7dd3fc">Jira, Azure DevOps, GitHub Issues</text>
+    <text x="135" y="302" font-size="14" fill="#6b83c4">Sentry and incident.io are logged</text>
+    <text x="135" y="320" font-size="14" fill="#6b83c4">unless a rule routes them</text>
+    <g transform="translate(290 130)">
+      <rect width="190" height="120" rx="16" fill="#0f2a6b" stroke="#38bdf8" stroke-width="2"/>
+      <text x="95" y="48" font-size="22" font-weight="700" fill="#ffffff">Baseline check</text>
+      <text x="95" y="76" font-size="16" fill="#9fb4e8">tests pass before</text>
+      <text x="95" y="98" font-size="16" fill="#9fb4e8">any agent starts</text>
+    </g>
+    <g transform="translate(540 130)">
+      <rect width="190" height="120" rx="16" fill="#3b1c8c" stroke="#a78bfa" stroke-width="2"/>
+      <text x="95" y="48" font-size="22" font-weight="700" fill="#ffffff">Coding agent</text>
+      <text x="95" y="76" font-size="16" fill="#cdbdfc">edits a private copy,</text>
+      <text x="95" y="98" font-size="16" fill="#cdbdfc">fenced by its persona</text>
+    </g>
+    <g transform="translate(790 130)">
+      <rect width="190" height="120" rx="16" fill="#3b1c8c" stroke="#a78bfa" stroke-width="2"/>
+      <text x="95" y="48" font-size="22" font-weight="700" fill="#ffffff">Verify + review</text>
+      <text x="95" y="76" font-size="16" fill="#cdbdfc">your tests and build,</text>
+      <text x="95" y="98" font-size="16" fill="#cdbdfc">then a review gate</text>
+    </g>
+    <g transform="translate(1040 70)">
+      <rect width="320" height="100" rx="16" fill="#064e3b" stroke="#34d399" stroke-width="2"/>
+      <text x="160" y="42" font-size="22" font-weight="700" fill="#ffffff">Pull request or branch</text>
+      <text x="160" y="72" font-size="16" fill="#a7f3d0">ready for a person to merge</text>
+    </g>
+    <g transform="translate(1040 240)">
+      <rect width="320" height="100" rx="16" fill="#451a03" stroke="#fbbf24" stroke-width="2"/>
+      <text x="160" y="42" font-size="22" font-weight="700" fill="#ffffff">Held for a human</text>
+      <text x="160" y="72" font-size="16" fill="#fde68a">kept on a quarantine branch</text>
+    </g>
+  </g>
+  <g stroke="#38bdf8" stroke-width="3" fill="none" marker-end="url(#arrow)">
+    <path d="M232 190H286"/>
+    <path d="M482 190H536"/>
+    <path d="M732 190H786"/>
+    <path d="M982 175C1010 175 1010 120 1036 120"/>
+  </g>
+  <path d="M982 205C1010 205 1010 290 1036 290" stroke="#fbbf24" stroke-width="3" fill="none" marker-end="url(#arrow-amber)"/>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#9fb4e8" text-anchor="middle">
+    <text x="1000" y="112" fill="#6ee7b7" text-anchor="end">checks pass</text>
+    <text x="1000" y="318" fill="#fcd34d" text-anchor="end">3 tries fail, or a check is red</text>
+  </g>
+  <text x="700" y="400" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="18" fill="#9fb4e8">Nothing is merged for you and nothing is deleted. A person decides.</text>
+</svg>

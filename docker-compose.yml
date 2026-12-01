@@ -1,0 +1,47 @@
+name: ai-software-factory
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+      args:
+        VCS_CLI: ${VCS_CLI:-none}
+        RUNNER: ${RUNNER:-codex}
+    image: ai-software-factory-gateway:local
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SQLITE_DB_PATH: /data/factory-memory.db
+      REPO_PATH: /repos/target
+      MODEL_LOW_URL: ${MODEL_LOW_URL:-http://ollama:11434/v1}
+      MODEL_HIGH_URL: ${MODEL_HIGH_URL:-http://ollama:11434/v1}
+    ports:
+      - "${GATEWAY_PORT:-3000}:3000"
+    volumes:
+      - factory-data:/data
+      - ${TARGET_REPO_PATH:-./data/target-repo}:/repos/target
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  # Free local models. Start with: docker compose --profile local-models up -d
+  ollama:
+    profiles: ["local-models"]
+    # ollama/ollama:latest, pinned by digest (docker buildx imagetools inspect ollama/ollama:latest); bump both together.
+    image: ollama/ollama:latest@sha256:2b8eecdb85aa6ea67c381c8ecffec04b2658496cf2821a8f88b0485bdff198e8
+    volumes:
+      - ollama-models:/root/.ollama
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    restart: unless-stopped
+
+volumes:
+  factory-data:
+  ollama-models:

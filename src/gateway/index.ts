@@ -1,0 +1,206 @@
+import { RunRegistry } from '../workflows/run-registry';
+import { wireScans } from '../scan/wire';
+import '../lib/node-guard';
+import { explainSystemError } from '../lib/explain-error';
+import { loadEnvFiles } from '../lib/load-env';
+import type { Server } from 'node:http';
+import { streamCommand } from '../adapters/agent/stream-command';
+import { buildAgentRunner, buildDecision, buildModels } from '../adapters/registry';
+import { workspacePathFor } from '../adapters/agent/workspace-path';
+import { ConfigError, loadConfig, parseVerifyCommands, protectedPathPrefix, type Config } from '../config/env';
+import { runCommand } from '../lib/run-command';
+import { createLogger, type Logger } from '../logging/logger';
+import { wireCostTracking } from '../cost';
+import { wireIntakeExtras } from '../events/wire';
+import { jobRebuilder, wireIntakeDurability, workItemRecord } from '../ledger/wire';
+import { Reflector } from '../memory/reflector';
+import { PersonaLoadError } from '../personas';
+import { PricingLoadError } from '../cost/pricing';
+import { SQLiteMemoryStore } from '../memory/sqlite-store';
+import { GitWorkspace } from '../vcs/git-workspace';
+import { createPullRequestOpener } from '../vcs/pull-request';
+import { createApp } from './app';
+import { guardAgentRunner, wirePersonasAndHooks } from './personas-hooks';
+import { wireEdges } from './edges';
+import { JobQueue } from './job-queue';
+import { processTicket, type PipelineDeps } from './pipeline';
+import { AzureStorageQueueAdapter } from '../adapters/queue/azure-storage-queue';
+import { runBlindTests } from '../workflows/blind-test-run';
+import { costRouter } from '../cost/http';
+import { loadPrTemplate } from '../pr-templates/loader';
+import { prTemplatesRouter } from '../pr-templates/http';
+import type { QueuePort } from '../ports/queue';
+import { createAgentReviewGate } from './agent-review';
+import { createFailureClassifier, createReviewGate } from './review';
+import { triageWorkItem } from './triage';
+import type { WorkItem } from '../ports/work-item';
+import { createVerifier } from './verify';
+
+/** Builds every dependency from config. Shared by the server and the offline sample run. */
+export function wire(config: Config, logger: Logger) {
+  const cost = wireCostTracking(config, logger);
+  const models = cost.meterModels(buildModels(config, logger));
+  const decision = buildDecision(config, models, logger);
+  const memory = new SQLiteMemoryStore(config.SQLITE_DB_PATH, { journalMode: config.SQLITE_JOURNAL_MODE, logger });
+  const reflector = new Reflector(memory, async (prompt) => (await models.complete(prompt, { tier: 'low', json: true, temperature: 0.1 })).text, logger);
+  const workspace = new GitWorkspace({ repoPath: config.REPO_PATH, baseBranch: config.BASE_BRANCH, provider: config.VCS_PROVIDER, token: config.VCS_TOKEN, author: { name: config.COMMIT_AUTHOR_NAME, email: config.COMMIT_AUTHOR_EMAIL } }, runCommand);
+  const vcsProvider = config.VCS_PROVIDER;
+  const openPullRequest =
+    vcsProvider === 'none'
+      ? undefined
+      : createPullRequestOpener(
+          { provider: vcsProvider, baseBranch: config.BASE_BRANCH, timeoutMs: 120_000, token: config.VCS_TOKEN, orgUrl: config.VCS_ORG_URL, project: config.VCS_PROJECT, repository: config.VCS_REPOSITORY },
+          runCommand,
+        );
+  const { personas, hooks } = wirePersonasAndHooks(config, logger);
+  const launchAgent = guardAgentRunner(cost.meterAgent(buildAgentRunner(config, streamCommand)), personas, runCommand, { directory: config.REFUSED_WORK_DIR, logger });
+  const pipelineDeps: PipelineDeps = {
+    logger,
+    personas,
+    hooks,
+    memory,
+    workspace,
+    launchAgent,
+    openPullRequest,
+    maxAttempts: config.MAX_ATTEMPTS,
+    agentIdleTimeoutMs: config.AGENT_IDLE_TIMEOUT_MS,
+    stopOnNoProgress: config.HEAL_STOP_ON_NO_PROGRESS,
+    reuseAgentSession: config.AGENT_REUSE_SESSION,
+    deliveryCheck: config.DELIVERY_CHECK_COMMANDS.trim() === '' ? undefined : createVerifier(parseVerifyCommands(config.DELIVERY_CHECK_COMMANDS), runCommand, config.DELIVERY_CHECK_TIMEOUT_MS),
+    agentResources: config.AGENT_RESOURCES,
+    baselineCheck: config.BASELINE_CHECK ? createVerifier(parseVerifyCommands(config.VERIFY_COMMANDS), runCommand, config.VERIFY_TIMEOUT_MS) : undefined,
+    prepare: config.PREPARE_COMMANDS.trim() === '' ? undefined : createVerifier(parseVerifyCommands(config.PREPARE_COMMANDS), runCommand, config.PREPARE_TIMEOUT_MS),
+    changeRiskMode: config.CHANGE_RISK_MODE,
+    protectedPrefixes: config.HOOK_PROTECTED_PATHS.map((glob) => protectedPathPrefix(glob) ?? glob),
+    workspacePathFor: (ticketId) => workspacePathFor(config.REPO_PATH, ticketId),
+    blindTests: config.INDEPENDENT_TESTS
+      ? (item, workspacePath) => runBlindTests(item, launchAgent, runCommand, { agentName: `blind-${item.id}`, tier: 'low', workspacePath, testCommand: { command: 'npx', args: ['vitest', 'run'] }, timeoutMs: config.INDEPENDENT_TESTS_TIMEOUT_MS })
+      : undefined,
+    prTemplate: config.PR_TEMPLATES_DIR !== undefined && config.PR_TEMPLATE !== undefined ? loadPrTemplate(config.PR_TEMPLATES_DIR, config.PR_TEMPLATE) : undefined,
+    triage: (item: WorkItem) => triageWorkItem(item, decision, { needsCode: config.DECISION_NEEDS_CODE_THRESHOLD, minConfidence: config.DECISION_MIN_CONFIDENCE }, logger),
+    verify: createVerifier(parseVerifyCommands(config.VERIFY_COMMANDS), runCommand, config.VERIFY_TIMEOUT_MS),
+    classifyFailure: createFailureClassifier(decision, logger),
+    review: config.REVIEWER_ADAPTER === 'persona-agent' ? createAgentReviewGate(config.REVIEW_PANEL.length > 0 ? config.REVIEW_PANEL : ['reviewer'], launchAgent, config.REVIEW_MAX_REASKS) : createReviewGate(decision, { approve: config.DECISION_REVIEW_THRESHOLD, flaw: config.DECISION_FLAW_THRESHOLD }, logger),
+    distil: (input) => reflector.distil(input),
+  };
+  return { memory, workspace, pipelineDeps, decisionId: decision.id, models, cost };
+}
+
+function closeServer(server: Server): Promise<void> {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+function main(): void {
+  const loaded = loadEnvFiles();
+  let config: Config;
+  try {
+    config = loadConfig(process.env);
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      process.stderr.write(`${error.message}\n`);
+      process.exit(1);
+    }
+    throw error;
+  }
+
+  const logger = createLogger(config.LOG_LEVEL);
+  if (loaded.retired !== undefined) logger.warn({ file: loaded.retired.path, fix: loaded.retired.fix }, 'factory.env is no longer read: its settings belong in .env');
+  if (config.scansDisabled.length > 0) logger.warn({ problems: config.scansDisabled, fix: 'npm run factory -- doctor' }, 'scans are off: SCAN_ENABLED=true but the scan setup is not finished');
+  let wired: ReturnType<typeof wire>;
+  try {
+    wired = wire(config, logger);
+  } catch (error) {
+    if (error instanceof PersonaLoadError || error instanceof PricingLoadError) {
+      process.stderr.write(`${error.message}\n`);
+      process.exit(1);
+    }
+    const explained = explainSystemError(error);
+    if (explained !== undefined) {
+      process.stderr.write(`could not start: ${explained}\n`);
+      process.exit(1);
+    }
+    throw error;
+  }
+  const { memory, workspace, pipelineDeps, decisionId, models, cost } = wired;
+  const durability = wireIntakeDurability(config, logger);
+  const queue = new JobQueue(logger, { ledger: durability.ledger, scaleSignal: scaleSignalFor(config) });
+  const intake = wireIntakeExtras(config, logger);
+  const registry = new RunRegistry();
+  const eventedDeps: PipelineDeps = { ...pipelineDeps, events: cost.wrapSink(intake.eventLog), registry };
+  const scans = wireScans(config, logger, {
+    runAgent: pipelineDeps.launchAgent,
+    isBusy: () => queue.size > 0,
+    submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item)),
+  });
+  const edges = wireEdges({ config, logger, models, pipelineDeps: eventedDeps, registry, queue, events: intake.eventLog });
+  if (config.RETRIEVAL_DOCS_DIR !== undefined) eventedDeps.retrieveDocs = edges.retrieveDocs;
+  let shuttingDown = false;
+  let repoReady = false;
+
+  workspace
+    .ensureClone(config.REPO_URL)
+    .then(() => {
+      repoReady = true;
+    })
+    .catch((error: unknown) => {
+      logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'could not clone the target repository; staying not ready');
+    });
+
+  const app = createApp({
+    logger,
+    webhookSecret: config.WEBHOOK_SECRET,
+    bodyLimit: config.REQUEST_BODY_LIMIT,
+    isReady: () => !shuttingDown && repoReady && memory.isHealthy(),
+    templates: intake.templates,
+    events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress() },
+    inbound: { sources: edges.sources, submit: edges.submitEvent },
+    extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, costRouter(cost), prTemplatesRouter(config.PR_TEMPLATES_DIR)],
+    intake: durability.intake,
+    submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item)),
+  });
+  queue.recover(jobRebuilder({ runWorkItem: (item) => processTicket(item, eventedDeps), runEvent: edges.runEvent }));
+
+  scans.start();
+  const server = app.listen(config.PORT, () => {
+    logger.info(
+      { port: config.PORT, vcs: config.VCS_PROVIDER, decision: decisionId, modelLow: config.models.low.provider, modelHigh: config.models.high.provider, agentRunner: config.AGENT_RUNNER },
+      'gateway listening',
+    );
+  });
+  /** `listen()`'s callback can fire from a stale `'listening'` handler state even when the port is in fact taken (seen for real with EADDRINUSE); without this the process logs success and then exits quietly once the event loop empties. */
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    logger.error({ port: config.PORT, code: error.code, reason: error.message }, 'gateway failed to start listening');
+    process.exit(1);
+  });
+
+  /** Readiness flips first so the load balancer stops routing, then in-flight work gets SHUTDOWN_TIMEOUT_MS to finish. */
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info({ signal }, 'shutting down');
+    const serverClosed = closeServer(server);
+    const finished = await queue.close(config.SHUTDOWN_TIMEOUT_MS);
+    if (!finished) logger.warn('in-flight ticket did not finish before the shutdown timeout');
+    server.closeAllConnections();
+    await serverClosed;
+    scans.close();
+    edges.close();
+    durability.close();
+    cost.close();
+    intake.eventLog.close();
+    memory.close();
+    logger.info('shutdown complete');
+    process.exit(0);
+  };
+
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+}
+
+/** Unset (the default) keeps the gateway always on, as before. Set SCALE_QUEUE_ACCOUNT to let a host scale it to zero between tickets; see docs/decisions/0100-running-cost.md. */
+export function scaleSignalFor(config: Pick<Config, 'SCALE_QUEUE_ACCOUNT' | 'SCALE_QUEUE_NAME'>): QueuePort | undefined {
+  if (!config.SCALE_QUEUE_ACCOUNT) return undefined;
+  return new AzureStorageQueueAdapter(runCommand, { accountName: config.SCALE_QUEUE_ACCOUNT, queueName: config.SCALE_QUEUE_NAME, authMode: 'login', timeoutMs: 15_000 });
+}
+
+if (require.main === module) main();

@@ -1,0 +1,52 @@
+import { describe, expect, it } from 'vitest';
+import { resultOf } from './job-result';
+
+const PR = { status: 'completed', outputs: { dispatch: { status: 'pr_created', ticketId: 'T-1', attempts: 1, pullRequest: 'https://github.com/o/r/pull/7' } } };
+const BRANCH = { status: 'completed', outputs: { dispatch: { status: 'branch_pushed', ticketId: 'T-1', attempts: 3, branch: 'ai-factory/t-1' } } };
+const HELD = { status: 'quarantined', reason: 'baseline check failed: $ npx tsc\nsrc/a.ts(1,1): error', fault: { code: 'BASELINE_RED' }, preserved: 'quarantine/t-1' };
+
+describe('resultOf', () => {
+  it('should name the pull request when one was opened', () => {
+    expect(resultOf({ trail: [], results: [PR] })).toBe('pull request https://github.com/o/r/pull/7');
+  });
+
+  it('should name the pushed branch when there is no pull request provider', () => {
+    expect(resultOf({ trail: [], results: [BRANCH] })).toBe('branch ai-factory/t-1 pushed (no pull request provider)');
+  });
+
+  it('should give the fault, the first line of the reason and the kept branch for a held run', () => {
+    expect(resultOf({ trail: [], results: [HELD] })).toBe('held (BASELINE_RED): baseline check failed: $ npx tsc; kept on quarantine/t-1');
+  });
+
+  it('should say no changes were needed when the agent changed nothing', () => {
+    expect(resultOf({ trail: [], results: [{ status: 'completed', outputs: { dispatch: { status: 'no_changes', ticketId: 'T-1' } } }] })).toBe('no changes were needed');
+  });
+
+  it('should join the lines of several runs in order', () => {
+    expect(resultOf({ trail: [], results: [BRANCH, HELD] })).toBe('branch ai-factory/t-1 pushed (no pull request provider) | held (BASELINE_RED): baseline check failed: $ npx tsc; kept on quarantine/t-1');
+  });
+
+  it('should read a single run that is not wrapped in a dispatch outcome', () => {
+    expect(resultOf(HELD)).toContain('held (BASELINE_RED)');
+  });
+
+  it('should name the pushed branch when a ticket ran without dispatch and returned its own outcome', () => {
+    expect(resultOf({ status: 'branch_pushed', ticketId: 'CHK-1', attempts: 1, branch: 'ai-factory/chk-1' })).toBe('branch ai-factory/chk-1 pushed (no pull request provider)');
+  });
+
+  it('should name the pull request when a ticket ran without dispatch and returned its own outcome', () => {
+    expect(resultOf({ status: 'pr_created', ticketId: 'CHK-1', attempts: 1, pullRequest: 'https://github.com/o/r/pull/9' })).toBe('pull request https://github.com/o/r/pull/9');
+  });
+
+  it('should say no changes were needed when a ticket ran without dispatch and changed nothing', () => {
+    expect(resultOf({ status: 'no_changes', ticketId: 'CHK-1' })).toBe('no changes were needed');
+  });
+
+  it('should name the kept branch when a held ticket ran without dispatch', () => {
+    expect(resultOf({ status: 'quarantined', ticketId: 'CHK-2', attempts: 3, branch: 'quarantine/chk-2', reason: 'verify failed', fault: { code: 'VERIFY_FAILED' } })).toBe('held (VERIFY_FAILED): verify failed; kept on quarantine/chk-2');
+  });
+
+  it.each([[undefined], [null], ['text'], [{ trail: [], results: [] }], [{ trail: [], results: [{ status: 'not_triggered' }] }], [{ trail: [], results: [{ status: 'completed', outputs: {} }] }]])('should give nothing for %j', (outcome) => {
+    expect(resultOf(outcome)).toBeUndefined();
+  });
+});

@@ -1,0 +1,21 @@
+{
+  "model": "microsoft/microsoft-decision-1-20261009",
+  "answers": {
+    "team": {
+      "type": "choice",
+      "choice": "payments",
+      "probabilities": { "account": 0.0038, "frontend": 0.2679, "payments": 0.7283 },
+      "confidence": 0.5924
+    },
+    "urgent": { "type": "noul", "noul": 0.9933 },
+    "mood": {
+      "type": "score",
+      "score": 1.99,
+      "probabilities": { "Calm": 0.01, "Frustrated": 0.01, "Very angry": 0.98 },
+      "legend": ["Calm", "Frustrated", "Very angry"],
+      "confidence": 0.99
+    }
+  },
+  "usage": { "input_tokens": 75, "output_tokens": 1, "cost": 3.15e-6 },
+  "provider": "Azure"
+}

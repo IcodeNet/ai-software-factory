@@ -1,0 +1,242 @@
+import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { SqliteJobLedger } from './job-ledger';
+
+const START = new Date('2026-10-22T09:00:00.000Z');
+const RECORD = { source: 'jira-or-ado', summary: 'Add greet helper', payload: { kind: 'work-item', item: { id: 'PROJ-1' } } };
+
+let clock = START;
+let ids = 0;
+const open: SqliteJobLedger[] = [];
+
+function makeLedger(dbPath = ':memory:'): SqliteJobLedger {
+  clock = START;
+  ids = 0;
+  const ledger = new SqliteJobLedger(dbPath, { now: () => clock, newId: () => `job-${(ids += 1)}` });
+  open.push(ledger);
+  return ledger;
+}
+
+afterEach(() => {
+  for (const ledger of open.splice(0)) ledger.close();
+});
+
+describe('SqliteJobLedger', () => {
+  it('should store a queued row with no attempts when a job is recorded', () => {
+    const ledger = makeLedger();
+
+    const id = ledger.record('PROJ-1', RECORD);
+
+    expect(ledger.get(id)).toEqual({
+      id: 'job-1',
+      key: 'PROJ-1',
+      source: 'jira-or-ado',
+      summary: 'Add greet helper',
+      state: 'queued',
+      attempts: 0,
+      recoveries: 0,
+      createdAt: '2026-10-22T09:00:00.000Z',
+      updatedAt: '2026-10-22T09:00:00.000Z',
+      payload: { kind: 'work-item', item: { id: 'PROJ-1' } },
+    });
+  });
+
+  it('should mask secrets in the summary and payload when a job is recorded', () => {
+    const ledger = makeLedger();
+
+    const id = ledger.record('PROJ-1', { source: 'jira', summary: 'Rotate token=abc123def456 for ada@example.com', payload: { body: 'password: hunter2hunter2' } });
+
+    expect(ledger.get(id)).toMatchObject({ summary: 'Rotate [redacted] for [redacted]', payload: { body: 'password: [redacted]' } });
+  });
+
+  it('should claim a queued job once and refuse a second claim when it is already running', () => {
+    const ledger = makeLedger();
+    const id = ledger.record('PROJ-1', RECORD);
+
+    expect(ledger.claim(id)).toBe(true);
+    expect(ledger.claim(id)).toBe(false);
+    expect(ledger.get(id)).toMatchObject({ state: 'running', attempts: 1 });
+  });
+
+  it('should keep a masked error when a job finishes as failed', () => {
+    const ledger = makeLedger();
+    const id = ledger.record('PROJ-1', RECORD);
+    ledger.claim(id);
+
+    ledger.finish(id, 'failed', 'push failed: secret=s3cr3tvalue');
+
+    expect(ledger.get(id)).toMatchObject({ state: 'failed', lastError: 'push failed: secret=[redacted]' });
+  });
+
+  it('should queue both queued and running jobs again when recovering after a crash', () => {
+    const ledger = makeLedger();
+    ledger.record('PROJ-1', RECORD);
+    const running = ledger.record('PROJ-2', RECORD);
+    ledger.claim(running);
+
+    const result = ledger.recover();
+
+    expect(result.requeued).toMatchObject([
+      { id: 'job-1', leftIn: 'queued', state: 'queued', recoveries: 0 },
+      { id: 'job-2', leftIn: 'running', state: 'queued', recoveries: 1 },
+    ]);
+    expect(result.abandoned).toEqual([]);
+  });
+
+  it('should quarantine a job instead of queueing it a second time when it was interrupted again after a recovery', () => {
+    const ledger = makeLedger();
+    const id = ledger.record('PROJ-1', RECORD);
+    ledger.claim(id);
+    ledger.recover();
+    ledger.claim(id);
+
+    const result = ledger.recover();
+
+    expect(result.requeued).toEqual([]);
+    expect(result.abandoned).toMatchObject([{ id: 'job-1' }]);
+    expect(ledger.get(id)).toMatchObject({ state: 'quarantined', lastError: 'interrupted again after one re-queue' });
+  });
+
+  it('should leave finished jobs alone when recovering', () => {
+    const ledger = makeLedger();
+    const id = ledger.record('PROJ-1', RECORD);
+    ledger.claim(id);
+    ledger.finish(id, 'done');
+
+    expect(ledger.recover()).toEqual({ requeued: [], abandoned: [] });
+  });
+
+  it('should purge only finished rows older than the retention window', () => {
+    const ledger = makeLedger();
+    const done = ledger.record('PROJ-1', RECORD);
+    ledger.claim(done);
+    ledger.finish(done, 'done');
+    ledger.record('PROJ-2', RECORD);
+    clock = new Date('2026-11-30T09:00:00.000Z');
+
+    expect(ledger.purgeFinished(30)).toBe(1);
+    expect(ledger.get('job-2')).toMatchObject({ state: 'queued' });
+  });
+
+  it('should add the newer columns when it opens a file written by the first table version', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-ledger-'));
+    const dbPath = path.join(dir, 'old.db');
+    const old = new Database(dbPath);
+    old.exec(`CREATE TABLE job_ledger (id TEXT PRIMARY KEY, job_key TEXT NOT NULL, source TEXT NOT NULL, summary TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      INSERT INTO job_ledger VALUES ('job-old', 'PROJ-9', 'jira', 'Old job', 'null', 'running', 1, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');`);
+    old.close();
+
+    const ledger = makeLedger(dbPath);
+
+    expect(ledger.recover().requeued).toMatchObject([{ id: 'job-old', leftIn: 'running', recoveries: 1 }]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('SqliteJobLedger.list', () => {
+  function seed(ledger: SqliteJobLedger): void {
+    const first = ledger.record('PROJ-1', RECORD);
+    clock = new Date(START.getTime() + 1000);
+    const second = ledger.record('PROJ-2', { ...RECORD, summary: 'Second' });
+    clock = new Date(START.getTime() + 2000);
+    ledger.record('PROJ-3', { ...RECORD, summary: 'Third' });
+    ledger.claim(first);
+    ledger.finish(first, 'done');
+    ledger.claim(second);
+    ledger.finish(second, 'failed', 'boom');
+  }
+
+  it('should count every state, zero included, when the ledger holds a few jobs', () => {
+    const ledger = makeLedger();
+    seed(ledger);
+
+    expect(ledger.list({ limit: 50 }).counts).toEqual({ queued: 1, running: 0, done: 1, failed: 1, quarantined: 0 });
+  });
+
+  it('should list the newest job first when no state is asked for', () => {
+    const ledger = makeLedger();
+    seed(ledger);
+
+    expect(ledger.list({ limit: 50 }).jobs.map((job) => job.key)).toEqual(['PROJ-3', 'PROJ-2', 'PROJ-1']);
+  });
+
+  it('should keep the counts for all states but list only one state when a state is asked for', () => {
+    const ledger = makeLedger();
+    seed(ledger);
+
+    const listing = ledger.list({ state: 'failed', limit: 50 });
+
+    expect([listing.jobs.map((job) => job.key), listing.counts.queued]).toEqual([['PROJ-2'], 1]);
+  });
+
+  it('should stop at the limit when more jobs exist than were asked for', () => {
+    const ledger = makeLedger();
+    seed(ledger);
+
+    expect(ledger.list({ limit: 2 }).jobs.map((job) => job.key)).toEqual(['PROJ-3', 'PROJ-2']);
+  });
+
+  it('should leave the payload out of every job when listing', () => {
+    const ledger = makeLedger();
+    seed(ledger);
+
+    expect(Object.keys(ledger.list({ limit: 1 }).jobs[0] ?? {}).sort()).toEqual(['attempts', 'createdAt', 'id', 'key', 'recoveries', 'source', 'state', 'summary', 'updatedAt']);
+  });
+
+  it('should include the redacted last error when a job failed', () => {
+    const ledger = makeLedger();
+    seed(ledger);
+
+    expect(ledger.list({ state: 'failed', limit: 1 }).jobs[0]?.lastError).toBe('boom');
+  });
+
+  it('should return zero counts and no jobs when the ledger is empty', () => {
+    expect(makeLedger().list({ limit: 50 })).toEqual({ counts: { queued: 0, running: 0, done: 0, failed: 0, quarantined: 0 }, jobs: [] });
+  });
+});
+
+describe('SqliteJobLedger result', () => {
+  it('should store the result line when a job finishes with one', () => {
+    const ledger = makeLedger();
+    const id = ledger.record('PROJ-1', RECORD);
+
+    ledger.finish(id, 'done', undefined, 'branch ai-factory/proj-1 pushed (no PR provider)');
+
+    expect(ledger.get(id)).toMatchObject({ state: 'done', result: 'branch ai-factory/proj-1 pushed (no PR provider)' });
+  });
+
+  it('should leave the result out when a job finishes without one', () => {
+    const ledger = makeLedger();
+    const id = ledger.record('PROJ-1', RECORD);
+
+    ledger.finish(id, 'done');
+
+    expect(ledger.get(id)).not.toHaveProperty('result');
+  });
+
+  it('should mask a token and cut a long result', () => {
+    const ledger = makeLedger();
+    const id = ledger.record('PROJ-1', RECORD);
+
+    ledger.finish(id, 'done', undefined, `https://x/pr/1 Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789 ${'z'.repeat(900)}`);
+
+    const stored = ledger.get(id)?.result ?? '';
+    expect([stored.includes('abcdefghijklmnopqrstuvwxyz0123456789'), stored.length <= 500]).toEqual([false, true]);
+  });
+
+  it('should add the result column to a database made before it existed', () => {
+    const file = path.join(fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'ledger-old-')), 'old.db');
+    const old = new Database(file);
+    old.exec("CREATE TABLE job_ledger (id TEXT PRIMARY KEY, job_key TEXT NOT NULL, source TEXT NOT NULL, summary TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)");
+    old.close();
+
+    const ledger = makeLedger(file);
+    const id = ledger.record('PROJ-1', RECORD);
+    ledger.finish(id, 'done', undefined, 'ok');
+
+    expect(ledger.get(id)?.result).toBe('ok');
+  });
+});

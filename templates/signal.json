@@ -1,0 +1,13 @@
+{
+  "kind": "signal",
+  "version": 1,
+  "description": "Raw text that may hold a risk, such as a note from a planning meeting. Checked before a person reviews it.",
+  "workItemTypes": [],
+  "fields": [
+    { "name": "summary", "required": true, "from": "title", "minLength": 8 },
+    { "name": "observed", "description": "What was seen or said, in plain words.", "required": true, "marker": "What was seen", "minLength": 10 },
+    { "name": "origin", "description": "Where the signal came from, for example a meeting name.", "required": true, "marker": "Origin" },
+    { "name": "impact", "required": false, "marker": "Possible impact" },
+    { "name": "severity", "required": false, "from": "severity", "allowed": ["info", "low", "medium", "high", "critical"], "default": "low" }
+  ]
+}

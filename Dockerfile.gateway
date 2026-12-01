@@ -1,0 +1,92 @@
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+
+# Pinned by digest (resolved with `docker buildx imagetools inspect node:22-slim`); bump both together.
+ARG NODE_IMAGE=node:22-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
+
+# Builder: compiles TypeScript and the better-sqlite3 native addon. The toolchain never reaches the runtime image.
+FROM ${NODE_IMAGE} AS builder
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 make g++ \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.json tsconfig.build.json ./
+COPY src ./src
+COPY ui ./ui
+COPY scripts ./scripts
+RUN npm run build \
+ && npm run build:ui \
+ && npm prune --omit=dev \
+ && npm install --no-save --no-audit --no-fund tsx@"$(node -p "require('./package.json').devDependencies.tsx.replace(/^[^0-9]*/, '')")" \
+ && node -e "const D=require('better-sqlite3');const db=new D(':memory:');db.exec('CREATE VIRTUAL TABLE t USING fts5(x)');"
+
+FROM ${NODE_IMAGE} AS runtime
+
+# PR CLI: none (VCS_PROVIDER=none needs only git), github (gh), azure_devops (az + azure-devops extension) or both.
+# The gateway default is VCS_PROVIDER=github, so the image installs gh by default. An image built with none must also set VCS_PROVIDER=none, or the doctor fails.
+ARG VCS_CLI=github
+# Agent runner installed in the image: codex (open-source, runs as a child process) or none. See ADR 0018.
+ARG RUNNER=codex
+ARG CODEX_VERSION=0.163.0
+
+# git is always needed for worktrees and commits. az is ~1 GB, so it is opt-in.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl git gnupg tini; \
+    install -m 0755 -d /etc/apt/keyrings; \
+    if [ "$VCS_CLI" = "github" ] || [ "$VCS_CLI" = "both" ]; then \
+      curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg; \
+      chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg; \
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list; \
+    fi; \
+    if [ "$VCS_CLI" = "azure_devops" ] || [ "$VCS_CLI" = "both" ]; then \
+      curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /etc/apt/keyrings/microsoft.gpg; \
+      chmod go+r /etc/apt/keyrings/microsoft.gpg; \
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/azure-cli/ $(. /etc/os-release && echo "$VERSION_CODENAME") main" > /etc/apt/sources.list.d/azure-cli.list; \
+    fi; \
+    apt-get update; \
+    if [ "$VCS_CLI" = "github" ] || [ "$VCS_CLI" = "both" ]; then apt-get install -y --no-install-recommends gh; fi; \
+    if [ "$VCS_CLI" = "azure_devops" ] || [ "$VCS_CLI" = "both" ]; then \
+      apt-get install -y --no-install-recommends azure-cli; \
+      AZURE_EXTENSION_DIR=/opt/az-extensions az extension add --name azure-devops --system; \
+    fi; \
+    if [ "$RUNNER" = "codex" ]; then npm install -g "@openai/codex@${CODEX_VERSION}"; npm cache clean --force; fi; \
+    apt-get purge -y gnupg; \
+    apt-get autoremove -y; \
+    rm -rf /var/lib/apt/lists/*
+
+ENV NODE_ENV=production \
+    PORT=3000 \
+    SQLITE_DB_PATH=/data/factory-memory.db \
+    REPO_PATH=/repos/target \
+    AZURE_EXTENSION_DIR=/opt/az-extensions
+
+WORKDIR /app
+COPY --from=builder --chown=node:node /app/package.json ./
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/dist ./dist
+# `factory resume` and `factory demo` start these scripts with tsx, and the scripts import from src.
+COPY --from=builder --chown=node:node /app/scripts ./scripts
+COPY --from=builder --chown=node:node /app/src ./src
+COPY --from=builder --chown=node:node /app/tsconfig.json ./tsconfig.json
+# Files the gateway reads at runtime when the matching setting points at them: PERSONAS_DIR=./personas,
+# TICKET_TEMPLATE_DIR=./templates, and the sample risk taxonomy and price list. Golden tickets are dev-only.
+COPY --chown=node:node personas ./personas
+COPY --chown=node:node templates ./templates
+COPY --chown=node:node examples/risk ./examples/risk
+COPY --chown=node:node examples/cost ./examples/cost
+
+RUN mkdir -p /data /repos && chown node:node /data /repos
+VOLUME ["/data"]
+
+# The image's built-in "node" user (uid 1000) keeps the process unprivileged.
+USER node
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+# tini forwards SIGTERM to node and reaps git and agent child processes.
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["node", "dist/gateway/index.js"]

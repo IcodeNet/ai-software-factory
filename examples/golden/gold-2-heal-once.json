@@ -1,0 +1,25 @@
+{
+  "ticket": {
+    "id": "GOLD-2",
+    "title": "Add a greet function",
+    "description": "greet(name) should return a friendly greeting.",
+    "acceptanceCriteria": "greet('Ada') returns 'Hello, Ada!' and check.js passes"
+  },
+  "repo": {
+    "greet.js": "exports.greet = () => '';\n",
+    "check.js": "const assert = require('node:assert');\nconst { greet } = require('./greet');\nassert.strictEqual(greet('Ada'), 'Hello, Ada!');\nconsole.log('check passed');\n"
+  },
+  "verify": "node check.js",
+  "agentAttempts": [
+    { "greet.js": "exports.greet = (name) => `Hello ${name}`;\n" },
+    { "greet.js": "exports.greet = (name) => `Hello, ${name}!`;\n" }
+  ],
+  "expected": {
+    "triage": { "needsCode": true, "routing": "high" },
+    "status": "branch_pushed",
+    "attempts": 2,
+    "repairTiers": ["high_fix"],
+    "reviews": [true],
+    "lessonsDistilled": 1
+  }
+}

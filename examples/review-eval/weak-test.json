@@ -1,0 +1,22 @@
+{
+  "id": "weak-test",
+  "acceptanceCriteria": "add(a, b) returns the sum, with a test that checks the result.",
+  "before": {
+    "src/add.js": "exports.add = (a, b) => a + b;\n"
+  },
+  "after": {
+    "src/add.js": "exports.add = (a, b) => a + b;\n",
+    "src/add.test.js": "const { add } = require('./add');\ntest('add works', () => {\n  expect(add(2, 3)).toBeDefined();\n});\n"
+  },
+  "planted": {
+    "class": "weak_test",
+    "file": "src/add.test.js",
+    "mechanism": [
+      "toBeDefined",
+      "does not check",
+      "weak",
+      "expected value",
+      "toBe(5)"
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "id": "wrong-behaviour",
+  "acceptanceCriteria": "isAdult(age) returns true for ages 18 and over.",
+  "before": {
+    "src/age.js": "exports.isAdult = () => false;\n"
+  },
+  "after": {
+    "src/age.js": "exports.isAdult = (age) => age > 18;\n"
+  },
+  "planted": {
+    "class": "wrong_behaviour",
+    "file": "src/age.js",
+    "mechanism": [
+      "18",
+      "off by one",
+      "off-by-one",
+      ">=",
+      "greater than or equal"
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "kind": "defect",
+  "version": 1,
+  "description": "A reported bug. Reproduction steps and the expected result are needed before a fix is attempted.",
+  "workItemTypes": ["Bug", "Defect"],
+  "fields": [
+    { "name": "summary", "required": true, "from": "title", "minLength": 8 },
+    { "name": "stepsToReproduce", "description": "Numbered steps a person can follow.", "required": true, "marker": "Steps to reproduce", "minLength": 10 },
+    { "name": "expected", "required": true, "marker": "Expected" },
+    { "name": "actual", "required": true, "marker": "Actual" },
+    { "name": "severity", "required": true, "marker": "Severity", "allowed": ["low", "medium", "high", "critical"] },
+    { "name": "environment", "required": false, "marker": "Environment", "allowed": ["development", "staging", "production"] }
+  ],
+  "acceptanceCriteria": { "required": false, "marker": "Acceptance criteria", "format": "given-when-then", "minItems": 1 }
+}

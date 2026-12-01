@@ -1,0 +1,77 @@
+# Workflows and roles
+
+- **Status:** built (hand-offs between workflows are not built; see below)
+- **Types:** `src/ports/workflow.ts`, `src/ports/persona.ts`, `src/ports/retriever.ts`, `src/ports/owner.ts`
+
+Today the gateway does one thing: it turns a ticket into a pull request. This doc proposes making that one *workflow* (a named, ordered list of steps) among several. Each step is done by plain code or by a *persona* (a role file that says what an agent may do). See [personas.md](personas.md).
+
+## Terms
+
+Implementation status: built. The engine is `src/workflows/engine.ts`.
+
+- **Workflow:** an id, a trigger, a list of steps, and an optional hand-off. Type `Workflow`.
+- **Step:** one unit of work. It returns a `StepResult`: `done`, `paused` (waiting at a gate), `blocked` (a hook said no), `failed` or `skipped`. A `failed` result may add `retryable: false` to skip the remaining attempts.
+- **Attempts and quarantine:** each step has an attempt count (default 1, cap 3). When a step runs out, is blocked, or goes idle, the workflow's required `quarantine` handler keeps the work for a human. Nothing is deleted.
+- **Idle timeout:** a step may have an idle limit. It calls `heartbeat()` to show progress; after too long without one, its signal is aborted and the step is quarantined.
+- **Hand-off:** the end of one workflow emits a new `WorkEvent` for another. See [pluggable-edges.md](pluggable-edges.md). Not built: the engine fills `ChainState` but does not run hand-offs yet.
+
+## ticket-to-pr
+
+Implementation status: built. `src/workflows/ticket-to-pr.ts` runs on the engine in `src/workflows/engine.ts` ([ADR 0019](../decisions/0019-workflow-engine.md)). `src/gateway/pipeline.ts` now calls it; its outcomes did not change. Try it offline with `npm run sample:workflow`.
+
+| Step | Done by | Code |
+| --- | --- | --- |
+| triage | code + decision port (`triager` persona named) | `triage.ts` |
+| recall | code | `memory.retrieveRelevantMemories` |
+| implement | `coder` persona; runs `PREPARE_COMMANDS` first when set ([ADR 0074](../decisions/0074-workspace-prepare-step.md)) | `launchAgent` |
+| verify | code; heal by the `fixer` persona, review inside the same attempt | `runVerifyAttempt` in `engine.ts`, `verify.ts`, `review.ts` |
+| dispatch | code + VCS (`release-writer` persona named); measures change risk when `CHANGE_RISK_MODE` is on | `vcs/*.ts`, `change-risk/measure.ts` |
+
+By default review is the score gate. With `REVIEWER_ADAPTER=persona-agent`, the `reviewer` persona (and `code-reviewer` if named in `REVIEW_PANEL`) review as read-only agents, and their findings go into the repair prompt ([ADR 0072](../decisions/0072-reviewer-findings-and-panel.md)).
+
+Heal and review stay inside `verify`, because one attempt has always meant "verify, then heal or review". The attempt cap (3) and the quarantine branch stay as they are. The engine owns the cap now. Steps name personas, and the engine checks those names exist. The agent runner does not take a persona id yet, so file and tool rules are not applied to the agent run itself.
+
+Hook points raised, in order: `beforeTriage`, `afterTriage`, `beforeAgentRun` (before the first agent run and before each repair), `afterVerify`, `beforeReview`, `beforePullRequest`, `afterOutcome`. A block keeps the worktree on `quarantine/<id>` and returns `{ status: 'blocked' }`.
+
+## defect-responder
+
+Implementation status: built in `src/workflows/defect-responder.ts` (ADR 0035) and routed by the gateway when a routing rule names it. Checked live on a local server: a signed defect reaches the workflow and its run events are readable. The fix step is built and tested offline only; a real model has not been tried.
+
+This workflow answers a defect or an alert with a cited diagnosis. By default it suggests; it does not fix.
+
+```mermaid
+flowchart LR
+  I[intake] --> R[retrieve]
+  R --> D[diagnose]
+  D --> P[propose]
+  P --> O[route / owner]
+  O --> C[suggestion comment]
+  C --> G{confidence >= threshold<br/>AND gate allows?}
+  G -- no --> E[stop]
+  G -- yes --> T[hand-off: ticket-to-pr]
+```
+
+1. **Intake.** Check the event, redact it, drop repeats by fingerprint. See [pluggable-edges.md](pluggable-edges.md).
+2. **Retrieve.** Use RAG (retrieval-augmented generation: look things up first, then give them to the model). The default adapter is SQLite FTS5 (the full-text search already used for lessons). It searches past incidents, lessons, runbooks, ADRs and a code symbol index (a list of functions and types with their file and line). An optional embeddings adapter (meaning-based search with vectors) can run a local model. Both return `RetrievedItem`s with a `Citation`.
+3. **Diagnose.** The `diagnostician` persona writes a short diagnosis. Every claim must cite a retrieved item. A claim with no citation must be labelled `hypothesis`. The output schema enforces this; output that breaks it is rejected.
+4. **Propose.** The persona proposes a fix in words and lists the files it would touch, with a confidence from 0 to 1.
+5. **Route / owner.** `OwnerPort.suggest(files, event)` returns owners with evidence (for example a CODEOWNERS line). This is a suggestion only.
+6. **Suggestion comment.** Post the diagnosis, citations, proposal and owner on the ticket or the incident.
+7. **Fix PR, only when both are true:** confidence is at or above the threshold, *and* the human gate allows it. Then the workflow hands off to `ticket-to-pr`.
+
+Rules:
+
+- **Read-only on production.** No step gets write credentials for a production system. Retrieval reads copies, not live systems.
+- **Lessons.** When a human confirms a resolution, it is saved as a lesson in the memory store. Unconfirmed guesses are never saved.
+
+## risk-capture
+
+Implementation status: built and wired when `RISK_TAXONOMY_PATH` is set. See [risk-capture.md](risk-capture.md).
+
+## Open questions
+
+1. What confidence threshold opens a fix PR? Is it one number, or one per service?
+2. Who builds and refreshes the code symbol index, and how often?
+3. Where does the incident history come from: a tracker, an export, or both?
+4. Which embeddings model is allowed to run locally, if any?
+5. ~~Should ticket-to-pr keep its current code path while the workflow runner is built, or switch at once?~~ Switched at once; see ADR 0019.

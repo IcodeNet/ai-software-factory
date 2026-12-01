@@ -1,0 +1,47 @@
+/* Design tokens. Navy and electric blue, taken from the logo; state colours as on the README tiles. System fonts only. */
+:root,
+:root[data-theme='dark'] {
+  --fx-background: #060f2e;
+  --fx-foreground: #eef3ff;
+  --fx-accent: #38bdf8;
+  --fx-danger: #ff8a8a;
+  --fx-warning: #fbbf24;
+  --fx-success: #34d399;
+  --fx-info: #60a5fa;
+  --fx-glow: 0 0 0 1px color-mix(in srgb, var(--fx-accent) 35%, transparent), 0 0.5rem 1.5rem rgba(0, 0, 0, 0.35);
+  --fx-backdrop: radial-gradient(1200px 600px at 75% -10%, #0d2a6b 0%, transparent 60%), radial-gradient(900px 500px at -10% 110%, #1b1a5e 0%, transparent 55%);
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  --fx-background: #f3f6fd;
+  --fx-foreground: #0b1736;
+  --fx-accent: #0a5aa6;
+  --fx-danger: #b42318;
+  --fx-warning: #8a5300;
+  --fx-success: #056845;
+  --fx-info: #1d4ed8;
+  --fx-glow: 0 0 0 1px color-mix(in srgb, var(--fx-accent) 25%, transparent), 0 0.4rem 1.2rem rgba(11, 23, 54, 0.08);
+  --fx-backdrop: radial-gradient(1200px 600px at 75% -10%, #dbe7ff 0%, transparent 60%);
+  color-scheme: light;
+}
+
+:root {
+  --fx-surface: color-mix(in srgb, var(--fx-foreground) 6%, var(--fx-background));
+  --fx-surface-raised: color-mix(in srgb, var(--fx-foreground) 10%, var(--fx-background));
+  --fx-border: color-mix(in srgb, var(--fx-foreground) 18%, var(--fx-background));
+  --fx-muted: color-mix(in srgb, var(--fx-foreground) 70%, var(--fx-background));
+  --fx-accent-soft: color-mix(in srgb, var(--fx-accent) 18%, var(--fx-background));
+  --fx-info-soft: color-mix(in srgb, var(--fx-info) 18%, var(--fx-background));
+  --fx-danger-soft: color-mix(in srgb, var(--fx-danger) 18%, var(--fx-background));
+  --fx-success-soft: color-mix(in srgb, var(--fx-success) 18%, var(--fx-background));
+  --fx-warning-soft: color-mix(in srgb, var(--fx-warning) 18%, var(--fx-background));
+  --fx-radius: 0.75rem;
+  --fx-space: 0.75rem;
+  --fx-sidebar-width: 15rem;
+  --fx-font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --fx-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fx-text: 0.9375rem;
+  --fx-line: 1.55;
+  --fx-ease: 0.15s ease;
+}

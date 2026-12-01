@@ -1,0 +1,146 @@
+{
+ "state": "MERGED",
+ "reviewDecision": "APPROVED",
+ "statusCheckRollup": [
+  {
+   "__typename": "CheckRun",
+   "name": "CodeQL-Build (go, manual, ./.github/codeql/codeql-config.yml)",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "lint",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "label-external / label_issues",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "build (ubuntu-latest)",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "CodeQL-Build (actions, none, security-and-quality)",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "build (windows-latest)",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "build (macos-latest)",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "close-from-default-branch / close-from-default-branch",
+   "status": "COMPLETED",
+   "conclusion": "SKIPPED",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "govulncheck",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "integration-tests (ubuntu-latest)",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "integration-tests (windows-latest)",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "integration-tests (macos-latest)",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "check-requirements / check-requirements",
+   "status": "COMPLETED",
+   "conclusion": "SKIPPED",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "check-requirements / close-unmet-requirements",
+   "status": "COMPLETED",
+   "conclusion": "SKIPPED",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "close-unmet-requirements",
+   "status": "COMPLETED",
+   "conclusion": "SKIPPED",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "close-no-help-wanted",
+   "status": "COMPLETED",
+   "conclusion": "SKIPPED",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "ready-for-review",
+   "status": "COMPLETED",
+   "conclusion": "SKIPPED",
+   "state": null
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "CodeQL",
+   "status": "COMPLETED",
+   "conclusion": "SUCCESS",
+   "state": null
+  }
+ ],
+ "latestReviews": [
+  {
+   "state": "COMMENTED",
+   "author": {
+    "login": "reviewer-0"
+   }
+  },
+  {
+   "state": "APPROVED",
+   "author": {
+    "login": "reviewer-1"
+   }
+  }
+ ]
+}

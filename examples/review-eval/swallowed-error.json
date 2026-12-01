@@ -1,0 +1,22 @@
+{
+  "id": "swallowed-error",
+  "acceptanceCriteria": "loadSettings reports a missing or broken settings file to the caller.",
+  "before": {
+    "src/settings.js": "const fs = require('fs');\nexports.loadSettings = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));\n"
+  },
+  "after": {
+    "src/settings.js": "const fs = require('fs');\nexports.loadSettings = (file) => {\n  try {\n    return JSON.parse(fs.readFileSync(file, 'utf8'));\n  } catch {\n    return {};\n  }\n};\n"
+  },
+  "planted": {
+    "class": "swallowed_error",
+    "file": "src/settings.js",
+    "mechanism": [
+      "swallow",
+      "catch",
+      "hides the error",
+      "silently",
+      "empty object",
+      "returns {}"
+    ]
+  }
+}

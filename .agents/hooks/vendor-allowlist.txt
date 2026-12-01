@@ -1,0 +1,13 @@
+# Shell globs (repo-relative). Vendor names are allowed in these paths.
+# `*` matches across folders here, so src/adapters/* covers every file below it.
+src/adapters/*
+docs/*
+README.md
+AGENTS.md
+CLAUDE.md
+.agents/*
+.github/*
+.scion/*
+infra/*
+soul.md
+package-lock.json

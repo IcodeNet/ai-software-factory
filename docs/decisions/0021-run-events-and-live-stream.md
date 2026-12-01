@@ -1,0 +1,59 @@
+# 0021. Run events and a read-only live stream
+
+- **Status:** accepted
+- **Date:** 2026-10-22
+
+## Context
+
+A workflow run can take many minutes and may stop at a human gate. Today the only way to see progress is to read the gateway logs. The planned monitor UI and operators need a live view and a history of runs, and they must not get any way to change a run. Run data can hold secrets or personal data, such as a token in a failing test's output or a reviewer's email address.
+
+## Decision
+
+1. **One small event model.** Six types: `run.started`, `step.started`, `step.finished`, `step.failed`, `gate.waiting`, `run.finished`. Each event has an `id`, `runId`, `workflow`, optional `step`, `outcome` (only on `run.finished`), an ISO `timestamp` and a small `payload`. A zod schema checks every event before it is written. Types live in `src/ports/run-event.ts`.
+2. **Redact before storing.** `EventSink.emit` redacts the payload first, then checks it, then writes it. Keys that name a secret (token, password, api key, authorization, cookie, signature, session, email) lose their whole value. Free text is scanned for bearer tokens, `key=value` secrets, signed web tokens, prefixed access tokens, URL credentials, private key blocks, email addresses and long random strings. Strings are cut at 500 characters. A payload over 2 KB after redaction is replaced by `{ truncated: true, originalBytes }`.
+3. **SQLite event log.** A new `run_events` table in the same file as the lesson store (`SQLITE_DB_PATH`). `seq` is an autoincrement key and is the SSE event id. The schema uses `CREATE … IF NOT EXISTS` and future changes are additive only, so older files open without a migration step. `purgeExpired(EVENTS_RETENTION_DAYS)` deletes old rows and runs once at startup in `wireIntakeExtras`.
+4. **Read-only HTTP.** `GET /events` (Server-Sent Events, a one-way HTTP stream the browser reconnects to on its own), `GET /runs` and `GET /runs/:id`. There are no write routes. They are mounted only when `EVENTS_READ_TOKEN` is set. The token is a separate setting from `WEBHOOK_SECRET` (the config rejects them being equal) and must be at least 16 characters. It is sent as `Authorization: Bearer`, never in the URL, so it stays out of access logs; the logger already redacts that header. Both sides are SHA-256 hashed and compared with `timingSafeEqual`, so the check takes the same time whatever the input. Bind address and port are unchanged.
+5. **Replay.** A client that reconnects sends `Last-Event-ID`. The server replays every event with a larger `seq`, then switches to live. Replay and subscribe happen in one synchronous block and `emit` is synchronous, so no event can fall in the gap. A client with no `Last-Event-ID` gets only new events. At most 20 stream clients at once; a heartbeat comment every 15 s keeps proxies from closing the connection.
+6. **emit never throws.** A rejected event or a failed write is logged as a warning and dropped. A broken event store must not stop a run.
+
+## How the workflow engine emits
+
+The engine is built by another helper. It needs only the port:
+
+```ts
+import type { EventSink } from '../ports/run-event';
+
+// one call per lifecycle point; id and timestamp are filled in when omitted
+sink.emit({ type: 'step.started', runId, workflow: workflow.id, step: step.id });
+sink.emit({ type: 'step.failed', runId, workflow: workflow.id, step: step.id, payload: { reason } });
+sink.emit({ type: 'gate.waiting', runId, workflow: workflow.id, step: step.id, payload: { gateId } });
+sink.emit({ type: 'run.finished', runId, workflow: workflow.id, outcome: 'succeeded' });
+```
+
+- Take an `EventSink` as a dependency. In tests pass `noopEventSink` or a `{ emit: vi.fn() }` fake; use `fanOutSink` to send to several sinks.
+- In the gateway pass `wireIntakeExtras(config, logger).eventLog`. It is always built, whether or not the read routes are on.
+- `step` is required for `step.*` and `gate.waiting`. `outcome` is required for `run.finished` and banned elsewhere. A malformed event is dropped with a warning, never thrown.
+- A step may add fields to its own `step.finished` payload through `eventPayload` (ADR 0073 uses it for `dispatch`).
+- Put only small facts in `payload` (ids, counts, a short reason). Never put a diff, a prompt or ticket text there; redaction is a safety net, not a licence.
+
+## Consequences
+
+- The monitor UI can show live runs with no extra service and no write access.
+- History survives restarts, and old rows are purged by age.
+- Redaction is pattern-based. It will miss secrets with no known shape and will sometimes mask harmless long ids. That is why payloads must stay small and factual.
+- Events share the SQLite file with lessons. One file is simpler to back up, but a busy run writes to the same file the lesson search reads. WAL mode (the default) keeps readers and the writer apart.
+- SSE is one-way. A client cannot send anything back on the stream, which is the point, but a future "cancel run" button needs a separate, separately authorised route.
+- Purge runs only at startup. A gateway that runs for months without restart keeps more than the retention window until it restarts.
+- With one replica the in-process subscriber list is enough. Several replicas would each see only their own live events (replay still works from the shared file, if it is shared).
+
+## Where it lives in code
+
+- `src/ports/run-event.ts`: types, schema, `EventSink`, `RunEventReader`.
+- `src/events/redact.ts`, `src/events/sqlite-event-log.ts`, `src/events/http.ts`, `src/events/sink.ts`, `src/events/wire.ts`.
+- `src/gateway/app.ts` mounts the router when `AppDeps.events` is set.
+- `scripts/sample-events.ts` plays a fake run through the real log and stream.
+
+## Open questions
+
+1. Should purge also run on a timer, not only at startup?
+2. Does the monitor UI need a per-run stream (`/runs/:id/events`), or is filtering on the client enough?

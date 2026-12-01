@@ -1,0 +1,26 @@
+{
+  "ticket": {
+    "id": "GOLD-5",
+    "title": "Implement the config value parser",
+    "description": "parse('a=1') should return { a: 1 }.",
+    "acceptanceCriteria": "parse('a=1') deep-equals { a: 1 } and check.js passes"
+  },
+  "repo": {
+    "parse.js": "exports.parse = () => ({});\n",
+    "check.js": "const assert = require('node:assert');\nconst { parse } = require('./parse');\nassert.deepStrictEqual(parse('a=1'), { a: 1 });\nconsole.log('check passed');\n"
+  },
+  "verify": "node check.js",
+  "agentAttempts": [
+    { "parse.js": "exports.parse = (text) => ({ [text]: 1 });\n" },
+    { "parse.js": "exports.parse = (text) => ({ a: text });\n" },
+    { "parse.js": "exports.parse = () => ({ a: '1' });\n" }
+  ],
+  "expected": {
+    "triage": { "needsCode": true, "routing": "high" },
+    "status": "quarantined",
+    "attempts": 3,
+    "repairTiers": ["high_fix", "high_fix", "high_fix"],
+    "reviews": [],
+    "lessonsDistilled": 0
+  }
+}

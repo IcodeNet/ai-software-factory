@@ -1,0 +1,55 @@
+# Data model
+
+The lesson store is one SQLite file (`SQLITE_DB_PATH`). `src/memory/sqlite-store.ts` creates the schema on startup with `IF NOT EXISTS`, so no migration step is needed.
+
+The same file also holds `job_ledger` and `delivery_ids` ([ADR 0050](../decisions/0050-durable-job-ledger.md), [ADR 0051](../decisions/0051-delivery-id-idempotency.md)); every text column is listed in `src/lib/redaction-coverage.test.ts` ([ADR 0054](../decisions/0054-redact-before-persist-audit.md)).
+
+## `episodes` table
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `rowid` | integer (implicit) | SQLite row id. The FTS index links to this. |
+| `id` | TEXT PRIMARY KEY | `ep-<uuid>`. |
+| `category` | TEXT | Why it was stored. Today always `test_failure_self_healed`. |
+| `trigger_signature` | TEXT | First error-looking line of the failure (max 200 chars). |
+| `context_summary` | TEXT | `Ticket <id>; files: <changed files>`. No ticket text. |
+| `failure_reason` | TEXT | One-sentence root cause. |
+| `remedy` | TEXT | One-sentence rule injected into later prompts. |
+| `created_at` | TEXT | `CURRENT_TIMESTAMP` (UTC). |
+| `status` | TEXT | `active`; `quarantined` when blocked from prompts by the unsafe-text scan; `retired` after repeated misses. Added later; old rows read `active`. |
+| `seen_count` | INTEGER | How many near-duplicate lessons were merged into this one. |
+| `use_count` | INTEGER | How many times a search handed this lesson out. |
+| `last_used_at` | TEXT | When it was last handed out; drives the 30-day stale rule. |
+| `helped_count` | INTEGER | How many tickets given this lesson then pushed their change ([ADR 0112](../decisions/0112-lessons-in-repair-and-review.md)). |
+| `missed_count` | INTEGER | How many tickets given this lesson were still held after failing checks. At 3 misses, with no more helps than misses, the status becomes `retired` and recall skips it ([ADR 0117](../decisions/0117-retire-lessons-that-keep-missing.md)). |
+
+## `episodes_fts` index
+
+```sql
+CREATE VIRTUAL TABLE episodes_fts USING fts5(
+  trigger_signature, context_summary, failure_reason, remedy,
+  content='episodes', content_rowid='rowid'
+);
+```
+
+It is an "external content" FTS5 table: it stores only the index, and reads text from `episodes`. Three triggers keep it in sync:
+
+- `episodes_ai`, after insert: adds the new row to the index.
+- `episodes_ad`, after delete: sends the FTS5 `'delete'` command for the old row.
+- `episodes_au`, after update: deletes the old row from the index, then adds the new one.
+
+`recordEpisode` uses `INSERT … ON CONFLICT(id) DO UPDATE`. The rowid stays the same, so the update trigger fires. Tests check that insert, delete and re-record all keep search correct.
+
+## Recall query
+
+1. Lower-case the text and strip punctuation.
+2. Drop words of 2 letters or fewer, and the FTS5 operators `and`, `or`, `not`, `near`.
+3. Remove duplicate words, keep the first 8, put each in quotes, and join them with `OR`.
+4. `SELECT … WHERE episodes_fts MATCH ? AND status = 'active' ORDER BY stale, bm25(episodes_fts), rowid`. A lesson not recorded or recalled for 30 days (`stale`) ranks after every fresher match. Quarantined lessons are never returned. A new lesson that closely matches an existing one in the same category (word overlap of 0.8 or more) is merged into it instead of stored again.
+
+Quoting every word means user text can never be read as FTS5 syntax.
+
+## Pragmas
+
+- `journal_mode`: `WAL` by default. `DELETE` when `SQLITE_JOURNAL_MODE=DELETE`, which the Bicep sets for Azure Files. SMB shares do not support the shared memory WAL needs.
+- `synchronous = NORMAL`, `busy_timeout = 5000`.

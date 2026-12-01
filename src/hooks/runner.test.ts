@@ -1,0 +1,128 @@
+import { describe, expect, it, vi } from 'vitest';
+import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
+import { makeMockWorkEvent } from '../workflows/__mocks__/makeMockWorkEvent.mock';
+import { makeMockHook } from './__mocks__/makeMockHook.mock';
+import { HookRegistrationError, HookRunner } from './runner';
+
+const CALL = { point: 'beforeTriage' as const, workflowId: 'ticket-to-pr', event: makeMockWorkEvent() };
+
+describe('HookRunner', () => {
+  it('should continue when no hook listens at the point', async () => {
+    const runner = new HookRunner([makeMockHook({ points: ['afterOutcome'] })], makeMockLogger());
+
+    await expect(runner.run(CALL)).resolves.toEqual({ action: 'continue' });
+  });
+
+  it('should return the block reason and hook id when a hook blocks', async () => {
+    const runner = new HookRunner([makeMockHook({ id: 'paused-service', run: async () => ({ action: 'block', reason: 'service is paused' }) })], makeMockLogger());
+
+    await expect(runner.run(CALL)).resolves.toEqual({ action: 'block', hookId: 'paused-service', reason: 'service is paused' });
+  });
+
+  it('should not run later hooks when an earlier hook blocks', async () => {
+    const later = makeMockHook({ id: 'later' });
+    const runner = new HookRunner([makeMockHook({ id: 'first', run: async () => ({ action: 'block', reason: 'no' }) }), later], makeMockLogger());
+
+    await runner.run(CALL);
+
+    expect(later.run).not.toHaveBeenCalled();
+  });
+
+  it('should continue when a fail-open hook throws', async () => {
+    const runner = new HookRunner([makeMockHook({ run: async () => Promise.reject(new Error('metrics endpoint down')) })], makeMockLogger());
+
+    await expect(runner.run(CALL)).resolves.toEqual({ action: 'continue' });
+  });
+
+  it('should block when a fail-closed hook throws', async () => {
+    const runner = new HookRunner([makeMockHook({ id: 'secret-check', failureMode: 'fail-closed', run: async () => Promise.reject(new Error('scanner crashed')) })], makeMockLogger());
+
+    await expect(runner.run(CALL)).resolves.toEqual({ action: 'block', hookId: 'secret-check', reason: 'hook failed: scanner crashed' });
+  });
+
+  it('should block when a fail-closed hook passes its timeout and ignores its signal', async () => {
+    const runner = new HookRunner([makeMockHook({ id: 'slow', failureMode: 'fail-closed', timeoutMs: 20, run: () => new Promise(() => undefined) })], makeMockLogger());
+
+    await expect(runner.run(CALL)).resolves.toEqual({ action: 'block', hookId: 'slow', reason: 'hook failed: timed out after 20ms' });
+  });
+
+  it('should continue when a fail-open hook passes its timeout', async () => {
+    const runner = new HookRunner([makeMockHook({ timeoutMs: 20, run: () => new Promise(() => undefined) })], makeMockLogger());
+
+    await expect(runner.run(CALL)).resolves.toEqual({ action: 'continue' });
+  });
+
+  it('should abort the hook signal when the hook times out', async () => {
+    const seen: AbortSignal[] = [];
+    const runner = new HookRunner(
+      [
+        makeMockHook({
+          timeoutMs: 20,
+          run: (_context, signal) => {
+            seen.push(signal);
+            return new Promise(() => undefined);
+          },
+        }),
+      ],
+      makeMockLogger(),
+    );
+
+    await runner.run(CALL);
+
+    expect(seen[0]?.aborted).toBe(true);
+  });
+
+  it('should block when a fail-closed hook returns an invalid result', async () => {
+    const broken = makeMockHook({ id: 'broken', failureMode: 'fail-closed', run: vi.fn().mockResolvedValue({ action: 'rewrite' }) });
+    const runner = new HookRunner([broken], makeMockLogger());
+
+    await expect(runner.run(CALL)).resolves.toEqual({ action: 'block', hookId: 'broken', reason: 'hook failed: returned an invalid result' });
+  });
+
+  it('should collect annotations and show earlier notes to later hooks when hooks annotate', async () => {
+    const reader = makeMockHook({ id: 'reader' });
+    const runner = new HookRunner([makeMockHook({ id: 'risky-paths', run: async () => ({ action: 'annotate', note: 'touches auth code' }) }), reader], makeMockLogger());
+
+    await runner.run(CALL);
+
+    expect(runner.annotations).toEqual(['[risky-paths] touches auth code']);
+    expect(reader.run).toHaveBeenCalledWith(expect.objectContaining({ annotations: ['[risky-paths] touches auth code'] }), expect.any(AbortSignal));
+  });
+
+  it('should give hooks a frozen redacted event with no raw payload when it runs a hook', async () => {
+    const reader = makeMockHook();
+    const runner = new HookRunner([reader], makeMockLogger());
+
+    await runner.run({ ...CALL, event: makeMockWorkEvent({ body: 'contact ada@example.test with token=abcdef123456', raw: { secret: 'x' } }) });
+
+    const context = vi.mocked(reader.run).mock.calls[0]?.[0];
+    expect(context?.event.body).toBe('contact [redacted] with token=[redacted]');
+    expect(context?.event).not.toHaveProperty('raw');
+    expect(context?.event.redacted).toBe(true);
+    expect(Object.isFrozen(context?.event)).toBe(true);
+  });
+
+  it('should keep annotations separate when a run is forked', async () => {
+    const runner = new HookRunner([makeMockHook({ run: async () => ({ action: 'annotate', note: 'n' }) })], makeMockLogger());
+    const fork = runner.fork();
+
+    await fork.run(CALL);
+
+    expect(runner.annotations).toEqual([]);
+    expect(fork.annotations).toEqual(['[test-hook] n']);
+  });
+
+  it('should refuse registration when two hooks share an id', () => {
+    expect(() => new HookRunner([makeMockHook(), makeMockHook()], makeMockLogger())).toThrow(HookRegistrationError);
+  });
+
+  it('should refuse registration when a hook names an unknown point', () => {
+    const hook = makeMockHook({ points: ['beforeLunch' as never] });
+
+    expect(() => new HookRunner([hook], makeMockLogger())).toThrow('unknown hook point beforeLunch');
+  });
+
+  it('should refuse registration when a hook timeout is zero', () => {
+    expect(() => new HookRunner([makeMockHook({ timeoutMs: 0 })], makeMockLogger())).toThrow('timeoutMs must be 1-60000');
+  });
+});

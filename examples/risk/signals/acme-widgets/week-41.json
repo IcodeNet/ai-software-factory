@@ -1,0 +1,36 @@
+{
+  "events": [
+    {
+      "version": 1,
+      "id": "sig-101",
+      "kind": "signal",
+      "title": "Widget casing supplier pushed delivery by three weeks",
+      "body": "Planning call: the casing supplier for Acme Widgets says the next batch ships three weeks late. Contact them on +44 20 7946 0958 or ops@supplier.example.test for the new date.",
+      "labels": ["planning"]
+    },
+    {
+      "version": 1,
+      "id": "sig-102",
+      "kind": "signal",
+      "title": "Only one person knows the firmware build",
+      "body": "Stand-up note: the firmware build for the widget controller is done by one engineer, who is on leave from next month.",
+      "labels": ["standup"]
+    },
+    {
+      "version": 1,
+      "id": "sig-103",
+      "kind": "signal",
+      "title": "Team lunch moved to Thursday",
+      "body": "Chat: lunch moves to Thursday this week.",
+      "labels": ["chat"]
+    },
+    {
+      "version": 1,
+      "id": "sig-104",
+      "kind": "signal",
+      "title": "Test rig might be needed",
+      "body": "Chat: someone asked whether we need the test rig.",
+      "labels": ["chat"]
+    }
+  ]
+}

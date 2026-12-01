@@ -1,0 +1,44 @@
+import fs from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
+import { makeMockDoctorCommandDeps, makeMockRunner } from '../__mocks__/makeMockDoctorCommandDeps.mock';
+import { doctorCommand } from './doctor';
+
+describe('doctorCommand', () => {
+  it('should exit 0 when every required tool answers', async () => {
+    const result = await doctorCommand(makeMockCliContext(), makeMockDoctorCommandDeps());
+
+    expect(result.exitCode).toBe(0);
+    expect(result.problems).toEqual([]);
+  });
+
+  it('should give a Fix line naming the runner settings when the runner binary is missing', async () => {
+    const deps = makeMockDoctorCommandDeps({ tools: { ...makeMockDoctorCommandDeps().tools, runner: makeMockRunner(['git', 'sh', 'gh']) } });
+
+    const result = await doctorCommand(makeMockCliContext(), deps);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.problems).toEqual([
+      {
+        message: 'runner:codex: codex not found on PATH',
+        fix: 'install the runner, or npm run factory -- config set AGENT_RUNNER_BIN=/path/to/binary, or npm run factory -- config set AGENT_RUNNER=scripted',
+      },
+    ]);
+  });
+
+  it('should read the runner from the env file when the shell does not set it', async () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, `AGENT_RUNNER=scripted\nAGENT_RUNNER_SCRIPT_DIR=${context.cwd}\n`);
+
+    const result = await doctorCommand(context, makeMockDoctorCommandDeps());
+
+    expect(result.data.runner).toBe('scripted');
+  });
+
+  it('should exit 1 with a config check Fix when a tooling setting is invalid', async () => {
+    const result = await doctorCommand(makeMockCliContext({ env: { VCS_PROVIDER: 'carrier-pigeon' } }), makeMockDoctorCommandDeps());
+
+    expect(result.exitCode).toBe(1);
+    expect(result.problems[0]?.fix).toBe('npm run factory -- config check');
+  });
+});

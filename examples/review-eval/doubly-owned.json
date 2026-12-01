@@ -1,0 +1,23 @@
+{
+  "id": "doubly-owned",
+  "acceptanceCriteria": "Prices are formatted with two decimals by the shared formatPrice helper.",
+  "before": {
+    "src/format.js": "exports.formatPrice = (n) => n.toFixed(2);\n",
+    "src/cart.js": "const { formatPrice } = require('./format');\nexports.total = (items) => formatPrice(items.reduce((s, i) => s + i.price, 0));\n"
+  },
+  "after": {
+    "src/format.js": "exports.formatPrice = (n) => n.toFixed(2);\n",
+    "src/cart.js": "exports.total = (items) => items.reduce((s, i) => s + i.price, 0).toFixed(2);\n"
+  },
+  "planted": {
+    "class": "doubly_owned",
+    "file": "src/cart.js",
+    "mechanism": [
+      "formatPrice",
+      "duplicat",
+      "helper",
+      "shared",
+      "toFixed"
+    ]
+  }
+}

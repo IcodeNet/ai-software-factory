@@ -1,0 +1,10 @@
+#!/bin/sh
+# Plain git pre-commit hook, wired by `npm run hooks:install`. Skip once with `git commit --no-verify`.
+set -u
+HOOKS="$(git rev-parse --show-toplevel)/.agents/hooks"
+
+sh "$HOOKS/secret-scan.sh" || exit 1
+sh "$HOOKS/pre-commit-check.sh" || exit 1
+sh "$HOOKS/vendor-name-check.sh"
+sh "$HOOKS/docs-sync-check.sh"
+exit 0

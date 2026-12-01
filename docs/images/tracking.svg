@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="500" viewBox="0 0 1400 500" role="img" aria-label="The Dashboard shows five job states and, for each ticket, a result line: the branch or pull request, or why it was held">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#050f2e"/>
+      <stop offset="1" stop-color="#0b1a4a"/>
+    </linearGradient>
+  </defs>
+  <rect width="1400" height="500" rx="24" fill="url(#bg)"/>
+  <text x="700" y="54" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#ffffff">See what was delivered, and what was held</text>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif" text-anchor="middle">
+    <g transform="translate(45 90)">
+      <rect width="230" height="84" rx="14" fill="#0f2a6b" stroke="#38bdf8" stroke-width="2"/>
+      <text x="115" y="36" font-size="30" font-weight="700" fill="#ffffff">0</text>
+      <text x="115" y="64" font-size="16" fill="#9fb4e8">Waiting</text>
+    </g>
+    <g transform="translate(300 90)">
+      <rect width="230" height="84" rx="14" fill="#0f2a6b" stroke="#38bdf8" stroke-width="2"/>
+      <text x="115" y="36" font-size="30" font-weight="700" fill="#ffffff">1</text>
+      <text x="115" y="64" font-size="16" fill="#9fb4e8">Running</text>
+    </g>
+    <g transform="translate(555 90)">
+      <rect width="230" height="84" rx="14" fill="#064e3b" stroke="#34d399" stroke-width="2"/>
+      <text x="115" y="36" font-size="30" font-weight="700" fill="#ffffff">12</text>
+      <text x="115" y="64" font-size="16" fill="#a7f3d0">Done</text>
+    </g>
+    <g transform="translate(810 90)">
+      <rect width="230" height="84" rx="14" fill="#450a0a" stroke="#f87171" stroke-width="2"/>
+      <text x="115" y="36" font-size="30" font-weight="700" fill="#ffffff">0</text>
+      <text x="115" y="64" font-size="16" fill="#fecaca">Failed</text>
+    </g>
+    <g transform="translate(1065 90)">
+      <rect width="290" height="84" rx="14" fill="#451a03" stroke="#fbbf24" stroke-width="2"/>
+      <text x="145" y="36" font-size="30" font-weight="700" fill="#ffffff">3</text>
+      <text x="145" y="64" font-size="16" fill="#fde68a">Needs a person</text>
+    </g>
+  </g>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+    <rect x="45" y="205" width="1310" height="60" rx="12" fill="#0f2a6b" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="70" y="242" font-size="20" font-weight="700" fill="#ffffff">PROJ-1042</text>
+    <text x="250" y="242" font-size="18" fill="#6ee7b7" font-weight="700">Done</text>
+    <text x="360" y="242" font-size="18" fill="#cfe0ff">pull request https://github.com/acme/shop/pull/318</text>
+    <rect x="45" y="275" width="1310" height="60" rx="12" fill="#0f2a6b" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="70" y="312" font-size="20" font-weight="700" fill="#ffffff">PROJ-1043</text>
+    <text x="250" y="312" font-size="18" fill="#6ee7b7" font-weight="700">Done</text>
+    <text x="360" y="312" font-size="18" fill="#cfe0ff">branch ai-factory/proj-1043 pushed (no pull request provider)</text>
+    <rect x="45" y="345" width="1310" height="60" rx="12" fill="#451a03" stroke="#fbbf24" stroke-width="1.5"/>
+    <text x="70" y="382" font-size="20" font-weight="700" fill="#ffffff">PROJ-1044</text>
+    <text x="250" y="382" font-size="18" fill="#fcd34d" font-weight="700">Needs a person</text>
+    <text x="430" y="382" font-size="18" fill="#fde68a">held (BASELINE_RED): baseline check failed; kept on quarantine/proj-1044</text>
+  </g>
+  <text x="700" y="452" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="18" fill="#9fb4e8">One line per ticket says what it produced, or why it stopped and where the work is kept.</text>
+  <text x="700" y="480" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" fill="#6b83c4">Example data. Ticket ids, numbers and the repository are illustrative.</text>
+</svg>

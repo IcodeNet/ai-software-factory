@@ -1,0 +1,102 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { CommandRunner, RunOptions } from '../lib/run-command';
+import { runOrThrow } from '../lib/run-command';
+
+export type VcsProvider = 'none' | 'github' | 'azure_devops';
+
+export interface GitSettings {
+  repoPath: string;
+  baseBranch: string;
+  provider: VcsProvider;
+  token?: string;
+  /** Defaults keep commits made before the setting existed looking the same. */
+  author?: { name: string; email: string };
+}
+
+export const DEFAULT_COMMIT_AUTHOR = { name: 'AI Software Factory', email: 'factory@users.noreply.local' };
+
+/**
+ * Git reads extra config from GIT_CONFIG_* env vars (git 2.31+). Using env keeps tokens out of argv,
+ * where any process listing could read them. 'none' uses whatever remote the clone has (a local bare repo in demos).
+ */
+export function gitAuthEnv(settings: GitSettings, baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const quiet = { ...baseEnv, GIT_TERMINAL_PROMPT: '0' };
+  if (!settings.token || settings.provider === 'none') return quiet;
+  const basic = Buffer.from(settings.provider === 'github' ? `x-access-token:${settings.token}` : `:${settings.token}`).toString('base64');
+  const host = settings.provider === 'github' ? 'https://github.com/' : 'https://dev.azure.com/';
+  return { ...quiet, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `http.${host}.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}` };
+}
+
+export class GitWorkspace {
+  constructor(
+    private readonly settings: GitSettings,
+    private readonly runner: CommandRunner,
+    private readonly baseEnv: NodeJS.ProcessEnv = process.env,
+  ) {}
+
+  get baseRef(): string {
+    return `origin/${this.settings.baseBranch}`;
+  }
+
+  private git(args: string[], cwd: string, timeoutMs = 120_000) {
+    const options: RunOptions = { cwd, env: gitAuthEnv(this.settings, this.baseEnv), timeoutMs };
+    return runOrThrow(this.runner, 'git', args, options);
+  }
+
+  /** Clones on first start when the repo dir is empty, as on Container Apps where /repos is an EmptyDir. */
+  async ensureClone(repoUrl: string | undefined): Promise<void> {
+    if (!repoUrl) return;
+    const hasGitDir = fs.existsSync(path.join(this.settings.repoPath, '.git'));
+    if (hasGitDir) return;
+    fs.mkdirSync(path.dirname(path.resolve(this.settings.repoPath)), { recursive: true });
+    await this.git(['clone', '--branch', this.settings.baseBranch, repoUrl, this.settings.repoPath], path.dirname(path.resolve(this.settings.repoPath)), 600_000);
+  }
+
+  /** -B resets a branch left over from an earlier run, so retries start from the base branch. */
+  async create(workspacePath: string, branchName: string): Promise<void> {
+    await this.git(['fetch', 'origin', this.settings.baseBranch], this.settings.repoPath);
+    await this.git(['worktree', 'prune'], this.settings.repoPath);
+    await this.git(['worktree', 'add', '--force', '-B', branchName, workspacePath, this.baseRef], this.settings.repoPath);
+  }
+
+  async createFromBranch(workspacePath: string, branchName: string, fromRemoteBranch: string): Promise<void> {
+    await this.git(['fetch', 'origin', this.settings.baseBranch], this.settings.repoPath);
+    const found = await this.runner('git', ['ls-remote', '--exit-code', '--heads', 'origin', fromRemoteBranch], { cwd: this.settings.repoPath, env: gitAuthEnv(this.settings, this.baseEnv), timeoutMs: 120_000 });
+    if (found.exitCode !== 0) throw new Error(`branch ${fromRemoteBranch} is not on the remote`);
+    await this.git(['fetch', 'origin', `+refs/heads/${fromRemoteBranch}:refs/remotes/origin/${fromRemoteBranch}`], this.settings.repoPath);
+    await this.git(['worktree', 'prune'], this.settings.repoPath);
+    await this.git(['worktree', 'add', '--force', '-B', branchName, workspacePath, `origin/${fromRemoteBranch}`], this.settings.repoPath);
+  }
+
+  /** Staging first makes new files show up in the diff. */
+  async diffAgainstBase(workspacePath: string): Promise<string> {
+    await this.git(['add', '-A'], workspacePath);
+    const result = await this.git(['diff', '--cached', this.baseRef], workspacePath);
+    return result.stdout;
+  }
+
+  async commitAll(workspacePath: string, message: string): Promise<boolean> {
+    await this.git(['add', '-A'], workspacePath);
+    const status = await this.git(['status', '--porcelain'], workspacePath);
+    if (status.stdout.trim() === '') return false;
+    const author = this.settings.author ?? DEFAULT_COMMIT_AUTHOR;
+    /** Git prefers GIT_AUTHOR_* and GIT_COMMITTER_* over user.* config, and a parent git hook exports them, so they are set here too. */
+    const identity = { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email };
+    const env = { ...gitAuthEnv(this.settings, this.baseEnv), ...identity };
+    await runOrThrow(this.runner, 'git', ['-c', `user.name=${author.name}`, '-c', `user.email=${author.email}`, 'commit', '--no-verify', '-m', message], { cwd: workspacePath, env, timeoutMs: 120_000 });
+    return true;
+  }
+
+  /** Reads the remote back after the push, so a branch someone else moved in between is never reported as delivered. */
+  async push(workspacePath: string, localBranch: string, remoteBranch: string): Promise<void> {
+    const local = (await this.git(['rev-parse', localBranch], workspacePath)).stdout.trim();
+    await this.git(['push', '--force-with-lease', 'origin', `${localBranch}:refs/heads/${remoteBranch}`], workspacePath);
+    const remote = (await this.git(['ls-remote', 'origin', `refs/heads/${remoteBranch}`], workspacePath)).stdout.split(/\s/)[0] ?? '';
+    if (remote !== local) throw new Error(`push check failed: origin/${remoteBranch} is at ${remote || 'nothing'}, not the pushed commit ${local}`);
+  }
+
+  async remove(workspacePath: string): Promise<void> {
+    await this.git(['worktree', 'remove', '--force', workspacePath], this.settings.repoPath);
+  }
+}

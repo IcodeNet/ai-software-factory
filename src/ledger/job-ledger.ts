@@ -1,0 +1,248 @@
+import Database from 'better-sqlite3';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { redactText } from '../events/redact';
+import { redactGatePayload, redactGateText } from '../gate/redact';
+import type { JournalMode } from '../memory/sqlite-store';
+
+export const JOB_STATES = ['queued', 'running', 'done', 'failed', 'quarantined'] as const;
+
+export type JobState = (typeof JOB_STATES)[number];
+
+export type FinalJobState = Extract<JobState, 'done' | 'failed' | 'quarantined'>;
+
+/** What the caller hands over at accept time. All three are redacted before they are written. */
+export interface JobRecordInput {
+  source: string;
+  summary: string;
+  /** Enough to rebuild the job after a restart; stored redacted, so secrets are masked in a replayed run. */
+  payload: unknown;
+}
+
+export interface JobRow {
+  id: string;
+  key: string;
+  source: string;
+  summary: string;
+  state: JobState;
+  attempts: number;
+  recoveries: number;
+  createdAt: string;
+  updatedAt: string;
+  payload: unknown;
+  lastError?: string;
+  /** What the run produced, in one masked line: a pull request, a pushed branch, or why it was held. */
+  result?: string;
+}
+
+/** A job as the dashboard sees it: everything but the payload, which can hold ticket text. */
+export type JobSummary = Omit<JobRow, 'payload'>;
+
+export interface JobListing {
+  /** One count per state, zero included, so the page never has to guess a missing key. */
+  counts: Record<JobState, number>;
+  jobs: JobSummary[];
+}
+
+export interface RecoveryResult {
+  /** Back in `queued`, each with the state it was left in. */
+  requeued: Array<JobRow & { leftIn: JobState }>;
+  /** Interrupted while running after an earlier recovery; parked as `quarantined` for a human. */
+  abandoned: JobRow[];
+}
+
+export interface JobLedgerPort {
+  /** Writes a `queued` row and returns its id. Throws when the write fails, so the caller can refuse the job. */
+  record(key: string, input: JobRecordInput): string;
+  /** Moves `queued` to `running` and counts the attempt. False means another runner already holds it. */
+  claim(id: string): boolean;
+  finish(id: string, state: FinalJobState, error?: string, result?: string): void;
+  recover(): RecoveryResult;
+  purgeFinished(days: number): number;
+  close(): void;
+}
+
+/**
+ * Additive only, like the other tables in this file. Columns added after the first version are listed in
+ * LATER_COLUMNS and added with ALTER TABLE when an older file lacks them, so no migration step is needed.
+ */
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS job_ledger (
+    id TEXT PRIMARY KEY,
+    job_key TEXT NOT NULL,
+    source TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS job_ledger_state ON job_ledger (state, created_at);
+`;
+
+const LATER_COLUMNS: ReadonlyArray<[name: string, definition: string]> = [
+  ['recoveries', 'INTEGER NOT NULL DEFAULT 0'],
+  ['last_error', 'TEXT'],
+  ['result', 'TEXT'],
+];
+
+const MAX_SUMMARY_CHARS = 200;
+const MAX_ERROR_CHARS = 500;
+const DAY_MS = 86_400_000;
+const FINISHED: readonly FinalJobState[] = ['done', 'failed', 'quarantined'];
+
+interface Row {
+  id: string;
+  job_key: string;
+  source: string;
+  summary: string;
+  payload: string;
+  state: JobState;
+  attempts: number;
+  recoveries: number;
+  created_at: string;
+  updated_at: string;
+  last_error: string | null;
+  result: string | null;
+}
+
+function toJobSummary(row: Row): JobSummary {
+  return {
+    id: row.id,
+    key: row.job_key,
+    source: row.source,
+    summary: row.summary,
+    state: row.state,
+    attempts: row.attempts,
+    recoveries: row.recoveries,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(row.last_error === null ? {} : { lastError: row.last_error }),
+    ...(row.result === null ? {} : { result: row.result }),
+  };
+}
+
+function toJobRow(row: Row): JobRow {
+  return {
+    id: row.id,
+    key: row.job_key,
+    source: row.source,
+    summary: row.summary,
+    state: row.state,
+    attempts: row.attempts,
+    recoveries: row.recoveries,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    payload: JSON.parse(row.payload) as unknown,
+    ...(row.last_error === null ? {} : { lastError: row.last_error }),
+    ...(row.result === null ? {} : { result: row.result }),
+  };
+}
+
+export function redactJobError(message: string): string {
+  return redactGateText(message).slice(0, MAX_ERROR_CHARS);
+}
+
+export interface JobLedgerOptions {
+  journalMode?: JournalMode;
+  now?: () => Date;
+  newId?: () => string;
+}
+
+/** Accepted jobs and their state, in the gateway's SQLite file. One writer, so each update is one statement. */
+export class SqliteJobLedger implements JobLedgerPort {
+  private readonly db: Database.Database;
+  private readonly now: () => Date;
+  private readonly newId: () => string;
+
+  constructor(dbPath: string, options: JobLedgerOptions = {}) {
+    if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+    this.db = new Database(dbPath);
+    this.db.pragma(`journal_mode = ${options.journalMode ?? 'WAL'}`);
+    this.db.pragma('synchronous = NORMAL');
+    this.db.pragma('busy_timeout = 5000');
+    this.db.exec(SCHEMA);
+    this.addMissingColumns();
+    this.now = options.now ?? (() => new Date());
+    this.newId = options.newId ?? (() => `job-${randomUUID()}`);
+  }
+
+  private addMissingColumns(): void {
+    const present = new Set(this.db.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('job_ledger')").all().map((column) => column.name));
+    for (const [name, definition] of LATER_COLUMNS) {
+      if (!present.has(name)) this.db.exec(`ALTER TABLE job_ledger ADD COLUMN ${name} ${definition}`);
+    }
+  }
+
+  record(key: string, input: JobRecordInput): string {
+    const id = this.newId();
+    const at = this.now().toISOString();
+    this.db
+      .prepare('INSERT INTO job_ledger (id, job_key, source, summary, payload, state, attempts, recoveries, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)')
+      .run(id, key, input.source, redactText(input.summary).slice(0, MAX_SUMMARY_CHARS), JSON.stringify(redactGatePayload(input.payload) ?? null), 'queued', at, at);
+    return id;
+  }
+
+  claim(id: string): boolean {
+    const result = this.db.prepare(`UPDATE job_ledger SET state = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued'`).run(this.now().toISOString(), id);
+    return result.changes === 1;
+  }
+
+  finish(id: string, state: FinalJobState, error?: string, result?: string): void {
+    this.db.prepare('UPDATE job_ledger SET state = ?, last_error = ?, result = ?, updated_at = ? WHERE id = ?').run(state, error === undefined ? null : redactJobError(error), result === undefined ? null : redactJobError(result), this.now().toISOString(), id);
+  }
+
+  /**
+   * A job left `queued` never started, so it is simply queued again. A job left `running` was cut off mid-run:
+   * it gets one more go, and if it is cut off again it is parked as `quarantined` rather than looping forever.
+   */
+  recover(): RecoveryResult {
+    return this.db.transaction((): RecoveryResult => {
+      const at = this.now().toISOString();
+      const rows = this.db.prepare<[], Row>(`SELECT * FROM job_ledger WHERE state IN ('queued', 'running') ORDER BY created_at, id`).all();
+      const requeue = this.db.prepare(`UPDATE job_ledger SET state = 'queued', recoveries = recoveries + ?, updated_at = ? WHERE id = ?`);
+      const park = this.db.prepare(`UPDATE job_ledger SET state = 'quarantined', last_error = ?, updated_at = ? WHERE id = ?`);
+      const result: RecoveryResult = { requeued: [], abandoned: [] };
+      for (const row of rows) {
+        const wasRunning = row.state === 'running';
+        if (wasRunning && row.recoveries > 0) {
+          park.run('interrupted again after one re-queue', at, row.id);
+          result.abandoned.push(toJobRow(row));
+          continue;
+        }
+        requeue.run(wasRunning ? 1 : 0, at, row.id);
+        result.requeued.push({ ...toJobRow(row), leftIn: row.state, state: 'queued', recoveries: row.recoveries + (wasRunning ? 1 : 0) });
+      }
+      return result;
+    })();
+  }
+
+  get(id: string): JobRow | undefined {
+    const row = this.db.prepare<[string], Row>('SELECT * FROM job_ledger WHERE id = ?').get(id);
+    return row === undefined ? undefined : toJobRow(row);
+  }
+
+  /** Newest first. The payload is left out on purpose. */
+  list(options: { state?: JobState; limit: number }): JobListing {
+    const counts = Object.fromEntries(JOB_STATES.map((state) => [state, 0])) as Record<JobState, number>;
+    for (const row of this.db.prepare<[], { state: JobState; total: number }>('SELECT state, COUNT(*) AS total FROM job_ledger GROUP BY state').all()) counts[row.state] = row.total;
+    const where = options.state === undefined ? '' : 'WHERE state = ?';
+    const args = options.state === undefined ? [options.limit] : [options.state, options.limit];
+    const rows = this.db.prepare<unknown[], Row>(`SELECT * FROM job_ledger ${where} ORDER BY created_at DESC, id DESC LIMIT ?`).all(...args);
+    return { counts, jobs: rows.map(toJobSummary) };
+  }
+
+  /** Deletes finished rows last touched before `now - days`. Unfinished rows are never purged. */
+  purgeFinished(days: number): number {
+    if (!(Number.isInteger(days) && days > 0)) throw new RangeError('retention days must be a positive whole number');
+    const cutoff = new Date(this.now().getTime() - days * DAY_MS).toISOString();
+    const placeholders = FINISHED.map(() => '?').join(', ');
+    return this.db.prepare(`DELETE FROM job_ledger WHERE state IN (${placeholders}) AND updated_at < ?`).run(...FINISHED, cutoff).changes;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
