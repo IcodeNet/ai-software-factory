@@ -42,8 +42,8 @@ down once the queue confirms there is truly nothing left to do.
 
 ## Consequence
 With `scaleQueueName` set, the running cost for an idle factory drops to close to $0/month (within the free
-grant), rising only while tickets are actually being worked on. The one-time real-Azure test for this (see
-the deployment notes in `.notes/ASKS.md`, ask 139) used a short-lived resource group that was deleted
+grant), rising only while tickets are actually being worked on. The one-time real-Azure test for this
+used a short-lived resource group that was deleted
 immediately after, so it added no ongoing cost.
 
 ## Where to look if this needs an update

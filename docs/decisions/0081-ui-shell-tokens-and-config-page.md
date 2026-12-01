@@ -50,6 +50,6 @@ Rules for the wizard:
 ## Consequences
 
 - The look can change by editing one file of tokens.
-- A page crash still shows the menu (ADR 0081 builds on the error boundary of ask 66).
+- A page crash still shows the menu (it builds on the existing error boundary).
 - Checked in a real browser in both themes, with real settings from the stand-in kit (ADR 0082). Contrast of text on both backgrounds is checked with a script, not by eye.
-- Not in this change: queue and ticket dashboard pages, scheduled scans (asks 44 and 45). They get their own ADRs and use the same shell.
+- Not in this change: queue and ticket dashboard pages, scheduled scans. They get their own ADRs and use the same shell.

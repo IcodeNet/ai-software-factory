@@ -25,4 +25,4 @@ The default `VCS_PROVIDER` was `none`: the factory pushed a branch and stopped. 
 
 ## Not covered
 
-- A real pull request opened by the factory. That is the next test (ask 129).
+- A real pull request opened by the factory. That is the next test.

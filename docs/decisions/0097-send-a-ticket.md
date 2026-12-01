@@ -24,4 +24,4 @@ A person had to build a signed curl request by hand to send the factory a ticket
 ## Not covered
 
 - Sending to a gateway that is not on this machine: the UI only talks to a loopback address.
-- Two tickets with the same title and kind are still treated as one (ask 105a).
+- Two tickets with the same title and kind are still treated as one.
