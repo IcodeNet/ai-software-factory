@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exampleFor, secretFix, setFix } from './fixes';
+import { exampleFor, gatewaySecretFix, secretFix, setFix } from './fixes';
 import { listSettings, validateValue } from './settings';
 
 describe('setFix', () => {
@@ -56,5 +56,11 @@ describe('exampleFor against the real schema', () => {
       .map((setting) => setting.name);
 
     expect(rejected).toEqual([]);
+  });
+});
+
+describe('gatewaySecretFix', () => {
+  it('should give the make-once line with a note aimed at the gateway shell and the ui\'s own value when the gateway lacks the secret', () => {
+    expect(gatewaySecretFix('EVENTS_READ_TOKEN')).toBe('mkdir -p ~/.config/ai-software-factory && { [ -s ~/.config/ai-software-factory/events_read_token ] || (umask 077 && openssl rand -hex 32 > ~/.config/ai-software-factory/events_read_token); } && export EVENTS_READ_TOKEN="$(cat ~/.config/ai-software-factory/events_read_token)"   # set EVENTS_READ_TOKEN in the shell that starts the gateway and restart it; it must be the same value the ui has, so if the ui read it from .env, export that value instead');
   });
 });

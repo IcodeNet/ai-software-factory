@@ -40,6 +40,8 @@ If the price file is broken, the gateway refuses to start and says which file is
   - "Agent cache hits", the share of agent input served from the provider's cache;
   - the line "Spending limit: X of Y CUR this month (N%)" when a limit is set, and "Reached: no new agent run starts until the next month" once it is used up;
   - a note that the prices are samples while the currency is `XTS`.
+
+  The screen needs `EVENTS_READ_TOKEN`, the same value in the shell that starts the gateway and the shell that starts the console, because spend is read through the gateway's read-only routes. If it is unset in the console, the screen says "EVENTS_READ_TOKEN is not set in .env or the shell that started the ui, so the cost screen cannot read the gateway" and shows a fix, the same as the Monitor and the Dashboard. If it is unset in the gateway, the gateway does not offer `/cost/summary` at all, and the screen says so with the fix to set it in the shell that starts the gateway and restart it. If the two values differ, the screen says "the ui and the gateway must hold the SAME EVENTS_READ_TOKEN".
 - The last runs, as plain columns in your terminal: `npm run cost:report -- --last 5`. It reads the database without writing, so it is safe next to a running gateway. With no number it shows the last 10.
 - The closing event of each run carries the cost under `payload.cost`.
 - A ticket held by the limit shows the fault code COST_LIMIT_REACHED (a label for this kind of stop) and the fix above.
@@ -64,5 +66,6 @@ To keep tracking but drop only the limit, do step 1 and restart.
 | `AGENT_RUNNER_REPAIR` | not set | Runner for repair runs. Blank means `AGENT_RUNNER`. |
 | `AGENT_RUNNER_REVIEW` | not set | Runner for reviewer agents. Blank means `AGENT_RUNNER`. |
 | `SQLITE_DB_PATH` | `./data/factory-memory.db` | The database file that keeps the saved run costs. |
+| `EVENTS_READ_TOKEN` | not set | Lets the Cost screen read the costs from the gateway. Must be the same in both shells. Without it, the gateway offers no cost route. |
 
-Technical record: [ADR 0061](../decisions/0061-per-run-cost-tracking.md), [ADR 0062](../decisions/0062-run-costs-table-migration.md), [ADR 0100](../decisions/0100-running-cost.md), [ADR 0101](../decisions/0101-cost-dashboard.md), [ADR 0104](../decisions/0104-agent-run-cost.md), [ADR 0106](../decisions/0106-spending-limit.md).
+Technical record: [ADR 0061](../decisions/0061-per-run-cost-tracking.md), [ADR 0062](../decisions/0062-run-costs-table-migration.md), [ADR 0100](../decisions/0100-running-cost.md), [ADR 0101](../decisions/0101-cost-dashboard.md), [ADR 0104](../decisions/0104-agent-run-cost.md), [ADR 0106](../decisions/0106-spending-limit.md), [ADR 0129](../decisions/0129-cost-route-read-token.md).

@@ -29,6 +29,8 @@ npx tsx scripts/cost-report.ts --last 5
 
 It opens `SQLITE_DB_PATH` read-only, so it is safe next to a running gateway. Each run is also on the `run.finished` event as `payload.cost`.
 
+The gateway's `GET /cost/summary` (what the Cost screen reads) needs `EVENTS_READ_TOKEN` as a Bearer header, like `/jobs`; with no token set it is not mounted and answers 404 ([ADR 0129](../decisions/0129-cost-route-read-token.md)).
+
 | Status | Meaning |
 | --- | --- |
 | `actual` | Every call reported its usage and had a price. |

@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { apiRequest } from './api';
+import { Issue } from './fix-popup';
 import { cacheLine, chartRows, costTotals, limitLine, type CacheUse, type CostBucket, type SpendLimit } from './cost-summary';
 
 export type Period = 'day' | 'week' | 'month';
@@ -19,21 +20,26 @@ const DAYS_FOR: Record<Period, number> = { day: 30, week: 90, month: 366 };
 export function CostDashboardPage(): ReactElement {
   const [period, setPeriod] = useState<Period>('day');
   const [data, setData] = useState<CostSummary | undefined>();
-  const [error, setError] = useState<string | undefined>();
+  const [error, setError] = useState<{ text: string; fix?: string | undefined } | undefined>();
 
   const load = useCallback(async (chosen: Period) => {
     const result = await apiRequest<CostSummary>('GET', `/api/cost/summary?period=${chosen}&days=${DAYS_FOR[chosen]}`);
     if (result.ok) {
       setError(undefined);
       setData(result.data);
-    } else setError(result.error.error);
+    } else setError({ text: result.error.error, fix: result.error.fix });
   }, []);
 
   useEffect(() => {
     void load(period);
   }, [load, period]);
 
-  if (error !== undefined) return <p role="alert">Could not load the cost summary: {error}</p>;
+  if (error !== undefined)
+    return (
+      <div role="alert" className="banner cost-error">
+        <Issue message={`Could not load the cost summary: ${error.text}`} fix={error.fix} />
+      </div>
+    );
   if (data === undefined) return <p>Loading…</p>;
 
   const totals = costTotals(data.buckets);

@@ -97,7 +97,7 @@ export function SetupPage(): ReactElement {
         </span>
       </div>
       {check !== undefined && (check.problems.length === 0 ? <p className="ok">✓ Check passed: no problems.</p> : <ProblemList problems={check.problems} />)}
-      <PrTemplatePicker current={settings.groups.flatMap((group) => group.settings).find((row) => row.key === 'PR_TEMPLATE')?.value ?? null} onSave={save} />
+      <PrTemplatePicker current={settings.groups.flatMap((group) => group.settings).find((row) => row.key === 'PR_TEMPLATE')?.value ?? null} templatesDir={settings.groups.flatMap((group) => group.settings).find((row) => row.key === 'PR_TEMPLATES_DIR')?.value ?? null} onSave={save} />
       <div className="config">
         <nav className="sections" aria-label="sections">
           {counts.map((entry) => (

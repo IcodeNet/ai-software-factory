@@ -246,20 +246,48 @@ describe('GET /api/cost/summary', () => {
   it('should pass the period and days query through to the gateway, and return its body', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ period: 'month', days: 30, buckets: [] }));
 
-    const response = await request(makeApp({ fetchImpl })).get('/api/cost/summary?period=month&days=30').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/cost/summary?period=month&days=30').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect(response.body).toEqual({ period: 'month', days: 30, buckets: [] });
-    expect(fetchImpl.mock.calls[0]?.[0]).toContain('/cost/summary?period=month&days=30');
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(`${GATEWAY}/cost/summary?period=month&days=30`);
   });
 
-  it('should answer 502 when the gateway cannot be reached', async () => {
+  it('should send the read token as a Bearer header when it calls the gateway', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ period: 'day', days: 30, buckets: [] }));
+
+    await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/cost/summary').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    const headers = fetchImpl.mock.calls[0]?.[1]?.headers as Record<string, string> | undefined;
+    expect(headers?.authorization).toBe(`Bearer ${READ_TOKEN}`);
+  });
+
+  it('should answer 503 with a fix and skip the gateway when EVENTS_READ_TOKEN is not set', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+
+    const response = await request(makeApp({ fetchImpl })).get('/api/cost/summary').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect([response.status, response.body.error, fetchImpl.mock.calls.length]).toEqual([503, 'EVENTS_READ_TOKEN is not set in .env or the shell that started the ui, so the cost screen cannot read the gateway', 0]);
+    expect(response.body.fix).toContain('EVENTS_READ_TOKEN');
+  });
+
+  it('should add the same-token fix when the gateway refuses the read token', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ error: 'invalid or missing read token' }, { status: 401 }));
+
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/cost/summary').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(response.status).toBe(401);
+    expect(response.body.fix).toContain('the ui and the gateway must hold the SAME EVENTS_READ_TOKEN');
+  });
+
+  it('should answer 502 with a fix when the gateway cannot be reached', async () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error('connect ECONNREFUSED');
     }) as unknown as typeof fetch;
 
-    const response = await request(makeApp({ fetchImpl })).get('/api/cost/summary').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/cost/summary').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect(response.status).toBe(502);
+    expect(response.body.fix).toContain('npm run dev');
   });
 
   it('should refuse the request without the ui token', async () => {
@@ -273,9 +301,27 @@ describe('GET /api/pr-templates', () => {
   it('should return the gateway\'s template list', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ templates: ['compliance', 'standard'] }));
 
-    const response = await request(makeApp({ fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect(response.body).toEqual({ templates: ['compliance', 'standard'] });
+  });
+
+  it('should send the read token as a Bearer header when it calls the gateway', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ templates: [] }));
+
+    await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    const headers = fetchImpl.mock.calls[0]?.[1]?.headers as Record<string, string> | undefined;
+    expect([fetchImpl.mock.calls[0]?.[0], headers?.authorization]).toEqual([`${GATEWAY}/pr-templates`, `Bearer ${READ_TOKEN}`]);
+  });
+
+  it('should answer 503 with a fix and skip the gateway when EVENTS_READ_TOKEN is not set', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+
+    const response = await request(makeApp({ fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect([response.status, response.body.error, fetchImpl.mock.calls.length]).toEqual([503, 'EVENTS_READ_TOKEN is not set in .env or the shell that started the ui, so the PR template picker cannot read the gateway', 0]);
+    expect(response.body.fix).toContain('EVENTS_READ_TOKEN');
   });
 
   it('should answer 502 when the gateway cannot be reached', async () => {
@@ -283,7 +329,7 @@ describe('GET /api/pr-templates', () => {
       throw new Error('connect ECONNREFUSED');
     });
 
-    const response = await request(makeApp({ fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect(response.status).toBe(502);
   });
@@ -292,6 +338,35 @@ describe('GET /api/pr-templates', () => {
     const response = await request(makeApp()).get('/api/pr-templates').set('Host', HOST);
 
     expect(response.status).toBe(401);
+  });
+});
+
+describe('a read route the gateway does not serve', () => {
+  const GATEWAY_NO_TOKEN_FIX = 'mkdir -p ~/.config/ai-software-factory && { [ -s ~/.config/ai-software-factory/events_read_token ] || (umask 077 && openssl rand -hex 32 > ~/.config/ai-software-factory/events_read_token); } && export EVENTS_READ_TOKEN="$(cat ~/.config/ai-software-factory/events_read_token)"   # set EVENTS_READ_TOKEN in the shell that starts the gateway and restart it; it must be the same value the ui has, so if the ui read it from .env, export that value instead';
+  const NO_READ_ROUTES = 'the gateway does not serve its read-only routes: EVENTS_READ_TOKEN is not set in the shell that started the gateway';
+
+  it('should tell the Cost screen to set the token in the gateway when the gateway answers its catch-all 404', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ error: 'not found' }, { status: 404 }));
+
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/cost/summary').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect([response.status, response.body]).toEqual([404, { error: NO_READ_ROUTES, fix: GATEWAY_NO_TOKEN_FIX }]);
+  });
+
+  it('should tell the Monitor to set the token in the gateway when the gateway answers its catch-all 404', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ error: 'not found' }, { status: 404 }));
+
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/monitor/runs').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect([response.status, response.body]).toEqual([404, { error: NO_READ_ROUTES, fix: GATEWAY_NO_TOKEN_FIX }]);
+  });
+
+  it('should pass a route\'s own 404 through unchanged when a run is not found', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ error: 'run not found' }, { status: 404 }));
+
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/monitor/runs/ticket-to-pr:CHK-1:a1').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect([response.status, response.body]).toEqual([404, { error: 'run not found' }]);
   });
 });
 

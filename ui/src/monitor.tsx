@@ -53,7 +53,7 @@ export function MonitorPage(): ReactElement {
         setRuns(list);
         if (list.length > 0) setSelected((current) => current ?? list[0]?.runId);
       } else if (result.error.status === 503) setBanner({ text: result.error.error, ...(result.error.fix === undefined ? {} : { fix: result.error.fix }) });
-      else setBanner({ text: `Run list unavailable: ${result.error.error}` });
+      else setBanner({ text: `Run list unavailable: ${result.error.error}`, ...(result.error.fix === undefined ? {} : { fix: result.error.fix }) });
     };
     void refresh();
   }, []);

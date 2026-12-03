@@ -1,4 +1,4 @@
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import express from 'express';
 import { secretsMatch } from '../lib/secret-compare';
 import type { Logger } from '../logging/logger';
@@ -67,6 +67,19 @@ function bearerToken(req: Request): string | undefined {
   return match?.[1];
 }
 
+/** The read-token check shared by every read-only route (`/events`, `/runs`, `/jobs`, `/scans`, `/metrics`, `/cost`, `/pr-templates`); answers 401 on a missing or wrong bearer token. */
+export function requireReadToken(readToken: string): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const token = bearerToken(req);
+    if (token === undefined || !secretsMatch(token, readToken)) {
+      res.status(401).json({ error: 'invalid or missing read token' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  };
+}
+
 /** Run ids are `<workflow>:<event id>:<suffix>`; a running job whose key matches the event id gets that run's last progress time. */
 export function withLastOutput<T extends { key: string; state: string }>(jobs: readonly T[], progress: readonly { runId: string; at: string }[]): (T & { lastOutputAt?: string })[] {
   return jobs.map((job) => {
@@ -109,15 +122,7 @@ export function createEventsRouter(options: EventsRouterOptions): express.Router
   const maxClients = options.maxClients ?? 20;
   let clients = 0;
 
-  router.use(['/events', '/runs', '/jobs', '/scans', '/metrics'], (req, res, next) => {
-    const token = bearerToken(req);
-    if (token === undefined || !secretsMatch(token, options.readToken)) {
-      res.status(401).json({ error: 'invalid or missing read token' });
-      return;
-    }
-    res.setHeader('Cache-Control', 'no-store');
-    next();
-  });
+  router.use(['/events', '/runs', '/jobs', '/scans', '/metrics'], requireReadToken(options.readToken));
 
   router.get('/runs', (req, res) => {
     const limit = parseLimit(req.query.limit);
