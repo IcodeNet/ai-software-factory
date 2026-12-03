@@ -12,6 +12,8 @@ Tickets and defects often wait days for someone to pick them up. Much of that wo
 
 ## How it helps a company
 
+New to the idea? Read [the software factory in six parts](docs/software-factory/README.md): what a factory is, how this one is built, what it offers, how to install and monitor it, and what it gives each role.
+
 Most teams have a pile of small, routine tickets: a typo in the docs, a missing null check, a config tweak. Each one waits for a person who has something more important to do. The factory picks those up, makes the change on a private copy of your code, runs your own tests, and hands a person a branch or a pull request to review.
 
 ![A ticket goes in, is checked, edited, verified and reviewed, and comes out as a branch or pull request](docs/images/flow.png)

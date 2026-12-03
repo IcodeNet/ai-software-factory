@@ -1,0 +1,64 @@
+# 2. How we build it
+
+## The loop
+
+```mermaid
+flowchart LR
+  S["Sources<br/>tracker webhook, alert, form, drop folder"] --> I["Intake<br/>signature, template, delivery id, rate limit"]
+  I --> Q["Job queue + ledger"]
+  Q --> R["Router<br/>rules, dedupe"]
+  R --> W["Workflow<br/>ticket-to-pr, defect-responder, risk-capture"]
+  W --> A["Agent in its own worktree<br/>fenced by its persona"]
+  A --> V{"Verify, heal, review"}
+  V -- pass --> P["Branch or pull request"]
+  V -- cannot finish --> X["quarantine/&lt;ticket&gt; branch"]
+  W -. pauses at .-> G["Human gate"]
+  V -- healed --> L["Lesson stored"] -. recalled .-> W
+```
+
+One ticket, step by step: the signature is checked and the ticket queued; triage decides whether it needs code and which model tier; the two best past lessons are recalled; a git worktree is made on `ai-factory/<ticket>`; your checks run once on the untouched branch (a red repository stops here); the agent edits; your checks run again; a failure is classified and repaired, at most three tries; a review scores the diff against the acceptance criteria; a healed run becomes a one-line lesson; the branch is pushed and, if you chose a code host, a pull request opened. Full detail: [the ticket pipeline](../guide/ticket-pipeline.md) and [architecture overview](../architecture/overview.md).
+
+## The building blocks
+
+| Block | What it is | Where |
+|---|---|---|
+| Gateway | The one server that runs all the time: intake, queue, workflows, delivery | `src/gateway/` |
+| Ports and adapters | Every outside service sits behind a small interface with swappable implementations: decision, model, agent runner, code host, sources, tickets, notices | `src/ports/`, `src/adapters/` |
+| Workflow engine | Runs steps in order, at most three attempts per step, pauses at gates | `src/workflows/` |
+| Personas | Role files for each agent (coder, reviewer, verifier, improver…), enforced in code: allowed tools and files | `personas/`, `src/personas/` |
+| Human gates | Saved pause points a named person confirms | `src/gate/` |
+| Lessons | Past fixes stored in SQLite with full-text search and recalled into later prompts | `src/memory/`, `src/retrieval/` |
+| Events and ledger | Every run step and job state, with secrets masked first | `src/events/`, `src/ledger/` |
+| Console | Local pages to set up, watch, check and cost the factory | `ui/`, `src/ui/` |
+
+## The safety layers
+
+1. **Signed intake.** Each webhook is checked with the signature or token its sender documents.
+2. **Baseline check.** If your checks already fail, no agent starts.
+3. **Fenced agents.** The agent gets no gateway secrets, works in its own worktree, and a change outside its persona's allowed paths is refused.
+4. **Your tests and build.** They must pass after the change.
+5. **Review gate.** A score, or a panel of reviewer agents, must approve the diff. A second model can review the first.
+6. **A person decides.** The factory never merges. Risky steps wait at a human gate. Failed work stays on a quarantine branch.
+
+## Design choices
+
+- **Free and local by default.** Plain rules or a small local model handle routine steps; the stronger model runs only when a step needs it. Hosted and paid services are optional adapters.
+- **Vendor neutral.** Vendor names appear only as adapter ids, so you can change model host, agent or code host without code changes.
+- **Event-driven.** Work starts when an event arrives, not on a timer (scheduled scans are the exception you switch on).
+- **Additive storage.** Database changes only add tables or columns, so old files keep opening.
+
+## Where it is going
+
+The factory is being brought level with the best software factory platforms while keeping the safety layers above. In order:
+
+1. **Factory as code:** one versioned definition file for the repositories, workflows, agents, automations and limits, changed by pull request.
+2. **Stages as data:** workflows as a stage graph with checkpoints, including a plan or spec stage with a person.
+3. **Measurement:** run-level scorers, autonomy and cycle-time figures, and benchmarks that compare models and agents on the same tickets (seeded from the golden replay).
+4. **Self-improvement:** repeated failures turn into proposed pull requests against the factory's own definition.
+5. **Back office:** one "waiting on you" inbox, autonomy and cost-per-PR cards, run trees and scorers in the console.
+6. **Intake and write-back:** chat tools as sources, results posted back to the ticket, watching the factory's own pull requests after they open, and a way for a local coding agent to hand work to the factory and take it back.
+7. **Scale:** parallel runs, container sandboxes, cached setup per repository and preview links.
+
+## Working with an HQ
+
+The factory is built to sit under an "HQ": a repository that holds a company's plans, decisions and status for both people and agents. HQ sends routine, well-shaped work to the factory and keeps complex work for agent sessions; the factory reports finished work and anything waiting on a person back to HQ. Each product also works on its own.
