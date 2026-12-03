@@ -17,7 +17,7 @@ export function sharedSecretFix(name: string): string {
 
 /** For a gateway started without a shared secret the ui already holds: the same make-once line, aimed at the gateway's shell only. */
 export function gatewaySecretFix(name: string): string {
-  return `${sharedSecretFix(name).split('   # ')[0] ?? ''}   # set ${name} in the shell that starts the gateway and restart it; the ui already has it`;
+  return `${sharedSecretFix(name).split('   # ')[0] ?? ''}   # set ${name} in the shell that starts the gateway and restart it; it must be the same value the ui has, so if the ui read it from .env, export that value instead`;
 }
 
 /** A shell line that sets a secret for this session only; it never contains a value. */

@@ -342,7 +342,7 @@ describe('GET /api/pr-templates', () => {
 });
 
 describe('a read route the gateway does not serve', () => {
-  const GATEWAY_NO_TOKEN_FIX = 'mkdir -p ~/.config/ai-software-factory && { [ -s ~/.config/ai-software-factory/events_read_token ] || (umask 077 && openssl rand -hex 32 > ~/.config/ai-software-factory/events_read_token); } && export EVENTS_READ_TOKEN="$(cat ~/.config/ai-software-factory/events_read_token)"   # set EVENTS_READ_TOKEN in the shell that starts the gateway and restart it; the ui already has it';
+  const GATEWAY_NO_TOKEN_FIX = 'mkdir -p ~/.config/ai-software-factory && { [ -s ~/.config/ai-software-factory/events_read_token ] || (umask 077 && openssl rand -hex 32 > ~/.config/ai-software-factory/events_read_token); } && export EVENTS_READ_TOKEN="$(cat ~/.config/ai-software-factory/events_read_token)"   # set EVENTS_READ_TOKEN in the shell that starts the gateway and restart it; it must be the same value the ui has, so if the ui read it from .env, export that value instead';
   const NO_READ_ROUTES = 'the gateway does not serve its read-only routes: EVENTS_READ_TOKEN is not set in the shell that started the gateway';
 
   it('should tell the Cost screen to set the token in the gateway when the gateway answers its catch-all 404', async () => {

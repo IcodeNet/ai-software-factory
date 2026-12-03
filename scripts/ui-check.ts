@@ -100,6 +100,11 @@ async function main(): Promise<void> {
   const SECRET_LINES = `WEBHOOK_SECRET=${WEBHOOK_SECRET}\nEVENTS_READ_TOKEN=${EVENTS_TOKEN}\n`;
   fs.writeFileSync(envFile, SECRET_LINES, { mode: 0o600 });
 
+  /** One PR template, so the Setup picker has a real list to show once it can read the gateway. */
+  const prTemplatesDir = path.join(sandbox.root, 'pr-templates');
+  fs.mkdirSync(prTemplatesDir, { recursive: true });
+  fs.writeFileSync(path.join(prTemplatesDir, 'acme-widgets.md'), '## Acme Widgets change\n');
+
   /** One run with agent spend and one with only model calls, so the Cost screen has a split to show. */
   const costStore = new SqliteRunCostStore(path.join(sandbox.root, 'gateway.db'));
   const now = new Date().toISOString();
@@ -123,6 +128,7 @@ async function main(): Promise<void> {
     JOB_LEDGER_ENABLED: 'true',
     GATE_APPROVE_TOKEN: GATE_TOKEN,
     COST_LIMIT: '100',
+    PR_TEMPLATES_DIR: prTemplatesDir,
     SCAN_ENABLED: 'true',
     SCAN_ADAPTERS: 'command',
     SCAN_COMMAND: `${process.execPath} ${scanScript}`,
@@ -518,21 +524,75 @@ async function main(): Promise<void> {
       return equal([text.total.startsWith('Total: 1.75 (XTS)'), text.split, text.bars, heights.length, stackShare >= 90, text.limit, text.cache], [true, "Coding agents: 1.00. The factory's own model calls: 0.75.", 2, 2, true, limitWords, 'Agent cache hits: 60% of agent input (6 of 10 tokens).']) ?? `heights=${heights.join(',')} plot=${plot}`;
     });
 
+    /** The settings file as earlier checks left it, with the EVENTS_READ_TOKEN line dropped or swapped; the caller restores the saved text. */
+    const envWithToken = (saved: string, token: string | undefined, extra = ''): string => `${saved.split('\n').filter((line) => !line.startsWith('EVENTS_READ_TOKEN=')).join('\n').trimEnd()}\n${token === undefined ? '' : `EVENTS_READ_TOKEN=${token}\n`}${extra}`;
+
     await check('Cost: with EVENTS_READ_TOKEN missing from .env, the screen shows the read-token message and its (i) Fix, and recovers once it is back', async () => {
-      fs.writeFileSync(envFile, `WEBHOOK_SECRET=${WEBHOOK_SECRET}\n`, { mode: 0o600 });
+      const saved = fs.readFileSync(envFile, 'utf8');
+      fs.writeFileSync(envFile, envWithToken(saved, undefined), { mode: 0o600 });
       try {
         await open.eval("location.hash='#/dashboard'");
         await open.eval("location.hash='#/cost'");
         await open.waitFor("!!document.querySelector('.cost-error .issue-title')", 10000);
         const shown = await open.eval<{ text: string; info: boolean }>("({text: document.querySelector('.cost-error .issue-title').innerText, info: !!document.querySelector('.cost-error button.info')})");
         await shoot('cost-no-token');
-        fs.writeFileSync(envFile, SECRET_LINES, { mode: 0o600 });
+        fs.writeFileSync(envFile, saved, { mode: 0o600 });
         await open.eval("location.hash='#/dashboard'");
         await open.eval("location.hash='#/cost'");
         await open.waitFor("!!document.querySelector('.cost-split')", 10000);
         return equal([shown.text.includes('EVENTS_READ_TOKEN is not set in .env or the shell that started the ui, so the cost screen cannot read the gateway'), shown.info], [true, true]);
       } finally {
-        fs.writeFileSync(envFile, SECRET_LINES, { mode: 0o600 });
+        fs.writeFileSync(envFile, saved, { mode: 0o600 });
+      }
+    });
+
+    await check('Setup: with PR_TEMPLATES_DIR set and EVENTS_READ_TOKEN missing from .env, the PR template picker shows the read-token message and its (i) Fix, and lists the templates once it is back', async () => {
+      const saved = fs.readFileSync(envFile, 'utf8');
+      fs.writeFileSync(envFile, envWithToken(saved, undefined, `PR_TEMPLATES_DIR=${prTemplatesDir}\n`), { mode: 0o600 });
+      try {
+        await open.eval("location.hash='#/dashboard'");
+        await open.eval("location.hash='#/'");
+        await open.waitFor("!!document.querySelector('.wizard-nav')", 10000);
+        await open.eval(CLICK_TEXT('.wizard-nav button', 'All settings'));
+        await open.waitFor("!!document.querySelector('.pr-templates-error .issue-title')", 10000);
+        const shown = await open.eval<{ text: string; info: boolean }>("({text: document.querySelector('.pr-templates-error .issue-title').innerText, info: !!document.querySelector('.pr-templates-error button.info')})");
+        await shoot('setup-pr-templates-no-token');
+        fs.writeFileSync(envFile, saved, { mode: 0o600 });
+        await open.eval("location.hash='#/dashboard'");
+        await open.eval("location.hash='#/'");
+        await open.waitFor("!!document.querySelector('.wizard-nav')", 10000);
+        await open.eval(CLICK_TEXT('.wizard-nav button', 'All settings'));
+        await open.waitFor("!!document.querySelector('select[aria-label=\"PR template\"]')", 10000);
+        const options = await open.eval<string[]>("[...document.querySelectorAll('select[aria-label=\"PR template\"] option')].map(o => o.value)");
+        const errorGone = await open.eval<boolean>("!document.querySelector('.pr-templates-error')");
+        return equal([shown.text.includes('EVENTS_READ_TOKEN is not set in .env or the shell that started the ui, so the PR template picker cannot read the gateway'), shown.info, options, errorGone], [true, true, ['', 'acme-widgets'], true]);
+      } finally {
+        fs.writeFileSync(envFile, saved, { mode: 0o600 });
+      }
+    });
+
+    await check('Monitor: when the ui holds a different EVENTS_READ_TOKEN, the 401 banner keeps its (i) Fix naming the SAME token, and clears once the token matches', async () => {
+      const saved = fs.readFileSync(envFile, 'utf8');
+      fs.writeFileSync(envFile, envWithToken(saved, 'ui-check-other-token-not-real'), { mode: 0o600 });
+      try {
+        await open.eval("location.hash='#/dashboard'");
+        await open.eval("location.hash='#/monitor'");
+        await open.waitFor("!!document.querySelector('section.monitor .banner .issue-title') && document.querySelector('section.monitor .banner .issue-title').innerText.includes('Run list unavailable')", 10000);
+        const title = await open.eval<string>("document.querySelector('section.monitor .banner .issue-title').innerText");
+        await open.eval("document.querySelector('section.monitor .banner button.info').click()");
+        await sleep(300);
+        const fixText = await open.eval<string>("document.querySelector('dialog.fix-dialog[open] pre.fix')?.innerText ?? ''");
+        await shoot('monitor-token-mismatch');
+        await open.eval("document.querySelector('dialog.fix-dialog[open] form button').click()");
+        await sleep(200);
+        fs.writeFileSync(envFile, saved, { mode: 0o600 });
+        await open.eval("location.hash='#/dashboard'");
+        await open.eval("location.hash='#/monitor'");
+        await open.waitFor("document.querySelector('section.monitor').innerText.includes('ticket-to-pr:CHK-1')", 10000);
+        const bannerGone = await open.eval<boolean>("!document.querySelector('section.monitor .banner')");
+        return equal([title.includes('invalid or missing read token'), fixText.includes('the ui and the gateway must hold the SAME EVENTS_READ_TOKEN'), bannerGone], [true, true, true]);
+      } finally {
+        fs.writeFileSync(envFile, saved, { mode: 0o600 });
       }
     });
 
