@@ -15,13 +15,18 @@ export interface DefinitionValidateData {
   name?: string;
 }
 
+/** Single quotes keep a path with spaces or shell characters as one argument when the Fix line is pasted. */
+function quote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 /** Checks the file against the schema only; the gateway does not read it yet. */
 export function definitionValidate(context: CliContext, options: { file?: string | undefined }): CommandResult<DefinitionValidateData> {
   const file = path.resolve(context.cwd, options.file ?? DEFAULT_DEFINITION_FILE);
   const result = loadDefinition(file);
   if (result.ok) return { command: 'definition validate', exitCode: 0, data: { file, valid: true, name: result.definition.name }, problems: [] };
   const missing = !fs.existsSync(file);
-  const fix = missing ? `cp ${EXAMPLE_FILE} ${file}` : `edit ${file}, then npm run factory -- definition validate --file ${file}`;
+  const fix = missing ? `cp ${quote(EXAMPLE_FILE)} ${quote(file)}` : `edit ${file}, then npm run factory -- definition validate --file ${quote(file)}`;
   return { command: 'definition validate', exitCode: 1, data: { file, valid: false }, problems: result.problems.map((message) => ({ message: `${file}: ${message}`, fix })) };
 }
 

@@ -15,7 +15,7 @@ Today the factory is set up through a flat list of environment settings in the s
 4. **No secrets, ever.** There is no field for a key, token or webhook secret; model tiers take a provider, model and URL only. Any string the repo's redactor would mask (key shapes, `token=…`, bearer values, credentials in a URL, signed tokens, email addresses) is refused. Secrets stay in the shell or `.env`.
 5. **Settings format.** `definitionToSettings` turns a definition into env-style strings in exactly the format `loadConfig` reads: lists joined with `,`, commands with `;`, booleans `true`/`false`. A command holding `;` or a list item holding `,` is refused so it cannot split.
 6. **This change adds the schema, an example, the mapping, a JSON Schema export and `factory definition validate|schema` only.** The gateway does not read `factory.json` yet.
-7. **Next, in a later change:** the gateway maps the definition onto the settings at startup. The shell and `.env` win on a clash, and `doctor` reports each clash, so a local override is always visible.
+7. **Next, in a later change:** the gateway maps the definition onto the settings at startup. The shell and `.env` win on a clash, and `doctor` reports each clash, so a local override is always visible. `HOOKS_ENABLED` is the exception: the hooks from the definition and from `.env` are merged as a union, so a `.env` line can never silently drop the `protected-paths` hook that `limits.protectedPaths` turns on.
 
 ## Consequences
 

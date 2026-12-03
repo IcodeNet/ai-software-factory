@@ -67,7 +67,8 @@ const scansSchema = z.strictObject({
 const limitsSchema = z.strictObject({
   cost: z
     .strictObject({
-      limit: z.number().positive().max(1_000_000_000).optional(),
+      /** At least 0.01 with at most two decimals, so String() never gives the `1e-7` form COST_LIMIT refuses. */
+      limit: z.number().min(0.01).max(1_000_000_000).refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-9, 'must have at most two decimals, such as 25 or 12.50').optional(),
       period: z.enum(COST_LIMIT_PERIODS).optional(),
       pricingPath: text(1000).optional(),
     })
@@ -77,12 +78,15 @@ const limitsSchema = z.strictObject({
   gateExpiryHours: z.number().int().positive().optional(),
 });
 
+/** The name is printed by `validate`, so it also refuses the `sk-` key prefix and long unbroken runs the redactor lets through. */
+const KEY_LIKE_NAME = /^sk-|[A-Za-z0-9]{32,}/;
+
 export const DEFINITION_SCHEMA_VERSION = 1;
 
 /** One versioned file for what the factory runs. Every field maps onto an existing setting (see to-settings.ts). */
 export const factoryDefinitionSchema = z.strictObject({
   schemaVersion: z.literal(DEFINITION_SCHEMA_VERSION),
-  name: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/, 'must be a plain id: 1 to 100 letters, digits, dots, dashes or underscores'),
+  name: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/, 'must be a plain id: 1 to 100 letters, digits, dots, dashes or underscores').refine((value) => notSecret(value) && !KEY_LIKE_NAME.test(value), SECRET_MESSAGE),
   description: text(500).optional(),
   repository: repositorySchema.optional(),
   intake: intakeSchema.optional(),

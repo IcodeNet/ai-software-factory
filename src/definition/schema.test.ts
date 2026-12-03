@@ -19,6 +19,26 @@ describe('factoryDefinitionSchema', () => {
     expect(issuePaths({ schemaVersion: 1, name: 'Acme Widgets!' })).toEqual(['name']);
   });
 
+  it('should reject the name when it has a known token shape', () => {
+    expect(issuePaths({ schemaVersion: 1, name: `ghp_${'A1b2'.repeat(9)}` })).toEqual(['name']);
+  });
+
+  it('should reject the name when it starts with the sk- key prefix', () => {
+    expect(issuePaths({ schemaVersion: 1, name: `sk-${'a'.repeat(40)}` })).toEqual(['name']);
+  });
+
+  it('should reject the name when it holds a long unbroken run', () => {
+    expect(issuePaths({ schemaVersion: 1, name: `acme-${'Q7w'.repeat(11)}` })).toEqual(['name']);
+  });
+
+  it('should reject a cost limit when it is below 0.01', () => {
+    expect(issuePaths({ schemaVersion: 1, name: 'acme-widgets', limits: { cost: { limit: 0.0000001 } } })).toEqual(['limits.cost.limit', 'limits.cost.limit']);
+  });
+
+  it('should reject a cost limit when it has more than two decimals', () => {
+    expect(issuePaths({ schemaVersion: 1, name: 'acme-widgets', limits: { cost: { limit: 12.345 } } })).toEqual(['limits.cost.limit']);
+  });
+
   it('should reject a key when it is not part of the schema', () => {
     expect(issuePaths({ schemaVersion: 1, name: 'acme-widgets', repository: { branch: 'main' } })).toEqual(['repository']);
   });

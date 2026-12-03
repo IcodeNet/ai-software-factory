@@ -36,7 +36,7 @@ describe('definitionToSettings', () => {
   });
 
   it('should be accepted by loadConfig when the example is mapped', () => {
-    const config = loadConfig({ WEBHOOK_SECRET: 'invented-webhook-value-0001', ...definitionToSettings(example()) });
+    const config = loadConfig({ WEBHOOK_SECRET: 'test-webhook-value-0001', ...definitionToSettings(example()) });
 
     expect({ verify: config.VERIFY_COMMANDS, panel: config.REVIEW_PANEL, scans: config.SCAN_ENABLED, resources: config.AGENT_RESOURCES, low: config.models.low.url }).toEqual({
       verify: 'npm run --if-present lint;npm test;npm run build',
@@ -45,6 +45,18 @@ describe('definitionToSettings', () => {
       resources: ['AGENTS.md', 'docs/glossary.md'],
       low: 'http://127.0.0.1:11434',
     });
+  });
+
+  it('should give a COST_LIMIT loadConfig accepts when the limit is the smallest allowed', () => {
+    const config = loadConfig({ WEBHOOK_SECRET: 'test-webhook-value-0001', ...definitionToSettings({ schemaVersion: 1, name: 'acme-widgets', limits: { cost: { limit: 0.01 } } }) });
+
+    expect(config.COST_LIMIT).toBe(0.01);
+  });
+
+  it('should give a COST_LIMIT loadConfig accepts when the limit has two decimals', () => {
+    const config = loadConfig({ WEBHOOK_SECRET: 'test-webhook-value-0001', ...definitionToSettings({ schemaVersion: 1, name: 'acme-widgets', limits: { cost: { limit: 12.5 } } }) });
+
+    expect(config.COST_LIMIT).toBe(12.5);
   });
 
   it('should leave the hook off when protectedPaths is empty', () => {

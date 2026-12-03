@@ -55,7 +55,7 @@ Each problem names the field path, such as `agents.runner`. `definition schema` 
 | `automations.scans.dryRun` | `SCAN_DRY_RUN` | `true` / `false` |
 | `automations.scans.maxTicketsPerRun` | `SCAN_MAX_TICKETS_PER_RUN` | 1 to 50 |
 | `automations.selfImprove` | `SELF_IMPROVE_MODE` | `draft`, `auto` |
-| `limits.cost.limit` | `COST_LIMIT` | amount above 0 |
+| `limits.cost.limit` | `COST_LIMIT` | 0.01 or more, at most two decimals |
 | `limits.cost.period` | `COST_LIMIT_PERIOD` | `day`, `week`, `month` |
 | `limits.cost.pricingPath` | `COST_PRICING_PATH` | path, or `none` |
 | `limits.changeRisk` | `CHANGE_RISK_MODE` | `off`, `note`, `hold` |

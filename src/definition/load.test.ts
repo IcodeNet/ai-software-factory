@@ -37,7 +37,7 @@ describe('loadDefinition', () => {
 
     const result = loadDefinition(file);
 
-    expect(result.ok === false && result.problems.map((problem) => problem.split(':')[0])).toEqual(['intake.sources.0', '(root)']);
+    expect(result).toEqual({ ok: false, problems: ['intake.sources.0: Invalid option: expected one of "generic-json"|"file"|"github-issues"|"sentry"|"incident-io"|"jira"|"azure-devops-boards"', '(root): Unrecognized key: "extra"'] });
   });
 });
 
