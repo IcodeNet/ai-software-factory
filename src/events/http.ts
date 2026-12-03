@@ -2,10 +2,12 @@ import type { Request, Response } from 'express';
 import express from 'express';
 import { secretsMatch } from '../lib/secret-compare';
 import type { Logger } from '../logging/logger';
-import { JOB_STATES, type JobListing, type JobState } from '../ledger/job-ledger';
+import { JOB_STATES, type JobListing, type JobState, type JobSummary } from '../ledger/job-ledger';
 import type { ScanRunRecord } from '../scan/schedule';
-import { RUN_ID_PATTERN, type RunEvent, type RunEventReader, type RunSummary } from '../ports/run-event';
+import { eventIdOf, RUN_ID_PATTERN, type RunEvent, type RunEventReader, type RunSummary } from '../ports/run-event';
 import { runTrail, type RunTrail } from './run-trail';
+import type { RunCostRow } from '../cost/sqlite-run-cost-store';
+import { DEFAULT_METRIC_DAYS, MAX_METRIC_DAYS, MAX_METRIC_EVENTS, summariseMetrics } from '../metrics/summary';
 
 /** What the `/jobs` route needs from the job ledger; absent when the ledger is off. */
 export interface JobListReader {
@@ -17,6 +19,13 @@ export interface ScanListReader {
   recent: (limit: number) => ScanRunRecord[];
 }
 
+/** What `/metrics/summary` reads; each part absent when its store is off. */
+export interface MetricsSources {
+  jobs?: { createdBetween: (fromIso: string, toIso: string) => JobSummary[] } | undefined;
+  runEvents?: { runsTouchedBetween: (fromIso: string, toIso: string, limit: number) => RunEvent[] } | undefined;
+  costs?: { since: (days: number) => RunCostRow[] } | undefined;
+}
+
 export interface EventsRouterOptions {
   reader: RunEventReader;
   jobs?: JobListReader | undefined;
@@ -25,6 +34,9 @@ export interface EventsRouterOptions {
   queuePausedBy?: () => string | undefined;
   /** Last progress time of each live run, so a running job can show how long its agent has been silent. */
   liveProgress?: () => readonly { runId: string; at: string }[];
+  metrics?: MetricsSources | undefined;
+  /** Injected so tests can pin the window. */
+  now?: () => Date;
   readToken: string;
   logger: Logger;
   heartbeatMs?: number;
@@ -35,6 +47,14 @@ const REPLAY_BATCH = 500;
 const DEFAULT_RUN_LIMIT = 50;
 const MAX_RUN_LIMIT = 200;
 const LAST_EVENT_ID = /^\d{1,15}$/;
+const DAY_MS = 86_400_000;
+
+function parseDays(value: unknown): number | undefined {
+  if (value === undefined) return DEFAULT_METRIC_DAYS;
+  if (typeof value !== 'string' || !/^\d{1,3}$/.test(value)) return undefined;
+  const days = Number(value);
+  return days >= 1 && days <= MAX_METRIC_DAYS ? days : undefined;
+}
 
 
 function bearerToken(req: Request): string | undefined {
@@ -51,11 +71,6 @@ export function withLastOutput<T extends { key: string; state: string }>(jobs: r
     const match = progress.find((entry) => eventIdOf(entry.runId) === job.key);
     return match === undefined ? job : { ...job, lastOutputAt: match.at };
   });
-}
-
-/** The event id inside a run id `<workflow>:<event id>:<suffix>`. */
-function eventIdOf(runId: string): string {
-  return runId.split(':').slice(1, -1).join(':');
 }
 
 /**
@@ -91,7 +106,7 @@ export function createEventsRouter(options: EventsRouterOptions): express.Router
   const maxClients = options.maxClients ?? 20;
   let clients = 0;
 
-  router.use(['/events', '/runs', '/jobs', '/scans'], (req, res, next) => {
+  router.use(['/events', '/runs', '/jobs', '/scans', '/metrics'], (req, res, next) => {
     const token = bearerToken(req);
     if (token === undefined || !secretsMatch(token, options.readToken)) {
       res.status(401).json({ error: 'invalid or missing read token' });
@@ -143,6 +158,21 @@ export function createEventsRouter(options: EventsRouterOptions): express.Router
       return;
     }
     res.json({ enabled: true, runs: options.scans.recent(limit) });
+  });
+
+  router.get('/metrics/summary', (req, res) => {
+    const days = parseDays(req.query.days);
+    if (days === undefined) {
+      res.status(400).json({ error: `days must be a whole number from 1 to ${MAX_METRIC_DAYS}` });
+      return;
+    }
+    const to = options.now?.() ?? new Date();
+    const from = new Date(to.getTime() - days * DAY_MS);
+    const [fromIso, toIso] = [from.toISOString(), to.toISOString()];
+    const sources = options.metrics ?? {};
+    const events = sources.runEvents?.runsTouchedBetween(fromIso, toIso, MAX_METRIC_EVENTS + 1) ?? [];
+    const costs = sources.costs?.since(days).filter((row) => row.finishedAt >= fromIso && row.finishedAt <= toIso);
+    res.json(summariseMetrics({ from, to, days, jobs: sources.jobs?.createdBetween(fromIso, toIso), events: events.slice(0, MAX_METRIC_EVENTS), eventsTruncated: events.length > MAX_METRIC_EVENTS, costs }));
   });
 
   router.get('/runs/:id', (req, res) => {

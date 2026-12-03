@@ -16,6 +16,11 @@ const STEP_SCOPED: readonly RunEventType[] = ['step.started', 'step.finished', '
 export const MAX_RUN_EVENT_PAYLOAD_BYTES = 2048;
 
 export const RUN_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/;
+/** The event id inside a run id `<workflow>:<event id>:<suffix>`; a job's key is that event id. */
+export function eventIdOf(runId: string): string {
+  return runId.split(':').slice(1, -1).join(':');
+}
+
 const NAME_PATTERN = /^[A-Za-z0-9._-]{1,100}$/;
 
 export type RunEventPayload = Record<string, unknown>;

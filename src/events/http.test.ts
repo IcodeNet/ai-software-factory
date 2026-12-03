@@ -7,7 +7,7 @@ import { SqliteJobLedger } from '../ledger/job-ledger';
 import { ScanRunStore } from '../scan/schedule';
 import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
 import { makeMockRunEventInput } from './__mocks__/makeMockRunEventInput.mock';
-import { formatSseFrame, withLastOutput } from './http';
+import { formatSseFrame, withLastOutput, type MetricsSources } from './http';
 import { SqliteEventLog } from './sqlite-event-log';
 
 const WEBHOOK_SECRET = 'test-secret-0123456789';
@@ -329,5 +329,67 @@ describe('withLastOutput', () => {
 
   it('should match a key that itself holds a colon', () => {
     expect(withLastOutput([{ key: 'generic-json:chk-7', state: 'running' }], [{ runId: 'defect-responder:generic-json:chk-7:ab12cd34', at: '2026-10-29T09:00:00.000Z' }])).toEqual([{ key: 'generic-json:chk-7', state: 'running', lastOutputAt: '2026-10-29T09:00:00.000Z' }]);
+  });
+});
+
+describe('GET /metrics/summary', () => {
+  const NOW = new Date('2026-12-03T00:00:00.000Z');
+  let ledger: SqliteJobLedger;
+  let log: SqliteEventLog;
+  let acceptedAt = new Date('2026-11-20T09:00:00.000Z');
+
+  function appWith(metrics: MetricsSources | undefined) {
+    return createApp({ logger: makeMockLogger(), webhookSecret: WEBHOOK_SECRET, bodyLimit: '1kb', isReady: () => true, submit: () => 'accepted', events: { reader: log, readToken: READ_TOKEN, metrics, now: () => NOW } });
+  }
+
+  beforeEach(() => {
+    acceptedAt = new Date('2026-10-01T09:00:00.000Z');
+    ledger = new SqliteJobLedger(':memory:', { now: () => acceptedAt });
+    ledger.record('ACME-0', { source: 'jira-or-ado', summary: 'Accepted before the window', payload: {} });
+    acceptedAt = new Date('2026-11-20T09:00:00.000Z');
+    log = new SqliteEventLog(':memory:', makeMockLogger());
+  });
+
+  afterEach(() => {
+    ledger.close();
+    log.close();
+  });
+
+  it('should refuse the request when the read token is missing', async () => {
+    const res = await request(appWith(undefined)).get('/metrics/summary');
+
+    expect(res.status).toBe(401);
+  });
+
+  it('should refuse a window longer than a year', async () => {
+    const res = await request(appWith(undefined)).get('/metrics/summary?days=366').set('Authorization', `Bearer ${READ_TOKEN}`);
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'days must be a whole number from 1 to 365' });
+  });
+
+  it('should summarise the last 30 days from the ledger and the run events when no days are given', async () => {
+    const id = ledger.record('ACME-1', { source: 'jira-or-ado', summary: 'Add greet helper', payload: {} });
+    ledger.finish(id, 'done', undefined, 'pull request https://example.test/acme/widgets/pull/7');
+    log.emit(makeMockRunEventInput({ runId: 'ticket-to-pr:ACME-1:a1', timestamp: '2026-11-20T09:01:00.000Z', payload: { attempt: 1 } }));
+    log.emit(makeMockRunEventInput({ runId: 'ticket-to-pr:ACME-1:a1', type: 'run.finished', step: undefined, outcome: 'succeeded', timestamp: '2026-11-20T09:02:00.000Z' }));
+
+    const res = await request(appWith({ jobs: ledger, runEvents: log })).get('/metrics/summary').set('Authorization', `Bearer ${READ_TOKEN}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.window).toEqual({ from: '2026-11-03T00:00:00.000Z', to: '2026-12-03T00:00:00.000Z', days: 30 });
+    expect(res.body.jobs).toEqual({ counts: { queued: 0, running: 0, done: 1, failed: 0, quarantined: 0 }, finished: 1 });
+    expect(res.body.delivered).toEqual({ count: 1, share: 1 });
+    expect(res.body.attempts).toEqual({ finishedRuns: 1, median: 1, healedShare: 0 });
+    expect(res.body.cost).toBeNull();
+    expect(res.body.reasons.cost).toBe('cost tracking is off (COST_PRICING_PATH)');
+  });
+
+  it('should give null job figures when no sources are wired', async () => {
+    const res = await request(appWith(undefined)).get('/metrics/summary?days=7').set('Authorization', `Bearer ${READ_TOKEN}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.jobs).toBeNull();
+    expect(res.body.reasons.jobs).toBe('the job ledger is off (JOB_LEDGER_ENABLED)');
   });
 });

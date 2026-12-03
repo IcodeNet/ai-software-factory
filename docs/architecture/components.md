@@ -30,6 +30,10 @@ Each module has one job. Outside calls (HTTP, child processes) are passed in as 
 - **`sqlite-store.ts`**: the episodes table, the FTS5 index, BM25 recall, and query sanitising. See [data-model.md](data-model.md).
 - **`reflector.ts`**: step 9. It asks Hermes for a JSON lesson and checks it with zod. If Hermes fails, it builds a lesson from the first error line and the changed files.
 
+## `src/metrics`
+
+- **`summary.ts`**: `summariseMetrics`, pure figures over the job ledger, the run events and the run costs (delivered share, quarantined, held at a gate, tries and healed share, cycle time and per-step medians, cost per run and per delivered change). Each null figure carries a reason; autonomy is always null because the factory never merges. Served read-only as `GET /metrics/summary?days=N` from `src/events/http.ts` behind `EVENTS_READ_TOKEN` ([ADR 0128](../decisions/0128-metrics-summary.md)).
+
 ## `src/change-risk`
 
 - **`measure.ts`**: a pure function that reads the final diff and the verify history and returns a blast radius, a verification complexity and a low, medium or high tier ([ADR 0073](../decisions/0073-change-risk-measure.md)). `ticket-to-pr.ts` calls it at `dispatch` when `CHANGE_RISK_MODE` is not `off`.

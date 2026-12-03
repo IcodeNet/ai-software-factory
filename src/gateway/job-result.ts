@@ -36,6 +36,13 @@ function lineFor(run: unknown): string | undefined {
   return undefined;
 }
 
+const CHANGE_LINE = /^(pull request \S|branch \S+ pushed)/;
+
+/** True when a stored result line names a pull request or a pushed branch; "no changes" and holds are not a change. */
+export function deliversChange(result: string | undefined): boolean {
+  return result !== undefined && result.split(' | ').some((part) => CHANGE_LINE.test(part));
+}
+
 /** What to store in the ledger for a finished job. A dispatch outcome holds its runs in `results`. */
 export function resultOf(outcome: unknown): string | undefined {
   const runs = isRecord(outcome) && Array.isArray(outcome.results) ? outcome.results : [outcome];

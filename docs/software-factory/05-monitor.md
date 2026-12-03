@@ -9,6 +9,7 @@
 | What is a run doing right now, and what did it do? | Console **Monitor** (live steps, replay slider); `GET /events`, `/runs`, `/runs/:id` | `EVENTS_READ_TOKEN`, same value for gateway and console |
 | Why did a ticket stop? | The ticket's step trail on the Dashboard: the failed step, the fault code and one sentence of what to do | — |
 | Is the setup still healthy? | Console **Doctor**; `npm run factory -- doctor` | — |
+| Over the last N days: how much was delivered, how long did it take, what did each change cost? | `GET /metrics/summary?days=30` (JSON, read-only; see [Metrics summary](#metrics-summary)) | `EVENTS_READ_TOKEN`; cost figures need `COST_PRICING_PATH` |
 | What is it costing? | Console **Cost** (by day, week or month; agents vs the factory's own calls; limit used); `npm run cost:report` | a price list (`COST_PRICING_PATH`) |
 | Who approved what? | Gate audit log; `npm run audit:export` | `GATE_APPROVE_TOKEN` |
 | Which steps are switched on? | Console **Pipeline** | — |
@@ -17,7 +18,7 @@ Screen by screen: [The console](../guide/screens.md). Logs are structured JSON l
 
 ## What to watch each week
 
-1. **Delivered share:** finished tickets that left a branch or pull request you can use. The Dashboard shows it for the newest 50 jobs it loads.
+1. **Delivered share:** finished tickets that left a branch or pull request you can use. The Dashboard shows it for the newest 50 jobs it loads; `GET /metrics/summary` gives it over the whole window.
 2. **Needs a person:** tickets held at a gate or quarantined. Each should have an owner and a decision.
 3. **Repeat faults:** the same fault code again and again usually means a setup gap (a red baseline, a missing install step) rather than a bad ticket.
 4. **Cost per run and the spending limit:** the Cost screen.
@@ -30,6 +31,28 @@ Screen by screen: [The console](../guide/screens.md). Logs are structured JSON l
 - **A gate is waiting:** answer it through the gate routes. [Human gates](../guide/human-gates.md)
 - **The gateway will not start:** it prints every bad setting and stops; `npm run factory -- doctor` gives the fix for each.
 
+## Metrics summary
+
+`GET /metrics/summary?days=N` (default 30, at most 365) sends the same bearer token as `/jobs` and returns figures computed only from what the factory already stores ([ADR 0128](../decisions/0128-metrics-summary.md)):
+
+```sh
+curl -s -H "Authorization: Bearer $EVENTS_READ_TOKEN" "http://127.0.0.1:3000/metrics/summary?days=30"
+```
+
+| Field | What it is | From |
+|---|---|---|
+| `window` | `from`, `to`, `days` | the request |
+| `jobs` | count per ledger state (queued, running, done, failed, quarantined) and `finished`, for jobs accepted in the window | job ledger |
+| `delivered` | `count` and `share` of finished jobs that are done with a pull request or a pushed branch ("no changes" and holds do not count) | job ledger result line |
+| `quarantined`, `heldAtGate` | quarantined jobs; runs whose last event is a gate wait | job ledger; run events |
+| `attempts` | finished runs, median verify tries per run, and `healedShare`: finished runs that succeeded after more than one try | run events |
+| `cycleTime` | median minutes from accepted to finished, and `stepMedianMinutes` per step (first start to last end) | job ledger; run events |
+| `cost` | `currency`, `total`, `runs`, `medianPerRun`, `medianPerDeliveredChange`, `estimatedShare` | run costs |
+| `autonomy` | always `null`: it needs merge data from the code host, and the factory never merges | — |
+| `reasons` | why a figure is null or partial, keyed by its path, for example `"cost": "cost tracking is off (COST_PRICING_PATH)"` | — |
+
+The window cannot reach past what is kept: finished jobs leave the ledger after `JOB_LEDGER_RETENTION_DAYS` and events after `EVENTS_RETENTION_DAYS`. The console does not show these figures yet.
+
 ## Planned
 
-Autonomy (the share of merged pull requests that needed no human code change), cycle time per stage, median cost per pull request with the most expensive listed, run-level scorer results, and one "waiting on you" inbox. See [How we build it](02-how-we-build-it.md#where-it-is-going).
+Autonomy (the share of merged pull requests that needed no human code change, which needs merge data from the code host), Last 30 days tiles on the Dashboard, the most expensive changes listed, run-level scorer results, and one "waiting on you" inbox. See [How we build it](02-how-we-build-it.md#where-it-is-going).

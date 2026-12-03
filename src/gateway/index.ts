@@ -152,7 +152,7 @@ function main(): void {
     bodyLimit: config.REQUEST_BODY_LIMIT,
     isReady: () => !shuttingDown && repoReady && memory.isHealthy(),
     templates: intake.templates,
-    events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress() },
+    events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress(), metrics: { jobs: durability.ledger, runEvents: intake.eventLog, costs: config.COST_PRICING_PATH === undefined ? undefined : cost } },
     inbound: { sources: edges.sources, submit: edges.submitEvent },
     extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, costRouter(cost), prTemplatesRouter(config.PR_TEMPLATES_DIR)],
     intake: durability.intake,

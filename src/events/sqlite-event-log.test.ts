@@ -44,6 +44,14 @@ describe('SqliteEventLog', () => {
     ]);
   });
 
+  it('should return every event of a run that touched the window, including its earlier events, when asked for a window', () => {
+    log.emit(makeMockRunEventInput({ runId: 'run-1', timestamp: '2026-10-01T09:00:00.000Z' }));
+    log.emit(makeMockRunEventInput({ runId: 'run-1', type: 'run.finished', step: undefined, outcome: 'succeeded', timestamp: '2026-10-21T09:00:00.000Z' }));
+    log.emit(makeMockRunEventInput({ runId: 'run-2', timestamp: '2026-10-02T09:00:00.000Z' }));
+
+    expect(log.runsTouchedBetween('2026-10-20T00:00:00.000Z', '2026-10-22T00:00:00.000Z', 100).map((event) => `${event.runId} ${event.type}`)).toEqual(['run-1 step.started', 'run-1 run.finished']);
+  });
+
   it('should store the redacted payload when the payload holds a secret and an email', () => {
     log.emit(makeMockRunEventInput({ payload: { token: 'abc', note: 'asked carol@example.test' } }));
 

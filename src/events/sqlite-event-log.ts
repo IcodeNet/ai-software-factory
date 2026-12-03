@@ -156,6 +156,14 @@ export class SqliteEventLog implements EventSink, RunEventReader {
     return { summary: toSummary(summary), events };
   }
 
+  /** Every event of each run that has an event from `fromIso` to `toIso`, oldest first, at most `limit`. */
+  runsTouchedBetween(fromIso: string, toIso: string, limit: number): RunEvent[] {
+    return this.db
+      .prepare<[string, string, number], EventRow>('SELECT * FROM run_events WHERE run_id IN (SELECT DISTINCT run_id FROM run_events WHERE timestamp >= ? AND timestamp <= ?) ORDER BY seq LIMIT ?')
+      .all(fromIso, toIso, limit)
+      .map(toEvent);
+  }
+
   subscribe(listener: (event: RunEvent) => void): () => void {
     this.listeners.add(listener);
     return () => {

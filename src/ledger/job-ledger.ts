@@ -234,6 +234,11 @@ export class SqliteJobLedger implements JobLedgerPort {
     return { counts, jobs: rows.map(toJobSummary) };
   }
 
+  /** Jobs accepted from `fromIso` to `toIso`, oldest first, payload left out: the metrics summary's window. */
+  createdBetween(fromIso: string, toIso: string): JobSummary[] {
+    return this.db.prepare<[string, string], Row>('SELECT * FROM job_ledger WHERE created_at >= ? AND created_at <= ? ORDER BY created_at, id').all(fromIso, toIso).map(toJobSummary);
+  }
+
   /** Deletes finished rows last touched before `now - days`. Unfinished rows are never purged. */
   purgeFinished(days: number): number {
     if (!(Number.isInteger(days) && days > 0)) throw new RangeError('retention days must be a positive whole number');
