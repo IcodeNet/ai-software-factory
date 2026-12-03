@@ -60,6 +60,14 @@ describe('extractJson', () => {
 });
 
 describe('runDefectResponder', () => {
+  it('should fence the reported title and body as untrusted when it asks the model', async () => {
+    const model = new ScriptedModel([CITED_DIAGNOSIS]);
+
+    await runDefectResponder(makeMockDefectEvent(), makeMockDefectResponderDeps({ model }), OPTIONS);
+
+    expect(model.prompts[0]).toContain('<<<UNTRUSTED defect report\nDefect: Stale prices shown after region switch\nDetails: Customers in the north region see south region prices from the cache.');
+  });
+
   it('should not trigger when the event is a ticket', async () => {
     const result = await runDefectResponder(makeMockDefectEvent({ kind: 'ticket' }), makeMockDefectResponderDeps(), OPTIONS);
 

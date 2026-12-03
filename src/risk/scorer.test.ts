@@ -49,5 +49,6 @@ describe('scoreSignal', () => {
   it('should send only the masked excerpt and the taxonomy labels when it prompts the model', () => {
     expect(scoringPrompt(INPUT, TAXONOMY)).toContain('Likelihood, lowest first: rare, unlikely, possible, likely, almost_certain');
     expect(scoringPrompt(INPUT, TAXONOMY)).toContain('Excerpt: Ships three weeks late.');
+    expect(scoringPrompt(INPUT, TAXONOMY)).toContain('<<<UNTRUSTED risk signal\nSignal: Casing supplier delay\nExcerpt: Ships three weeks late.\nUNTRUSTED>>>');
   });
 });

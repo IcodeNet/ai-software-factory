@@ -49,6 +49,10 @@ A prompt can be ignored. So the runner checks every rule in code:
 - Output is checked against `outputSchemaRef`. Failing output is rejected, not patched up (`checkOutput`, schemas in `src/personas/output-schemas.ts`).
 - The persona file is checked with `personaSchema` at load time. A bad file stops startup. Unknown keys, unknown tools and unknown schema ids are refused too.
 
+### Outside text in the prompt
+
+Ticket, defect and signal text, and the lessons recalled for a run, reach the agent inside a fenced block that says it is untrusted data, not instructions (`untrustedBlock` in `src/lib/untrusted-text.ts`, [ADR 0127](../decisions/0127-untrusted-ticket-text-in-prompts.md)). The text cannot close the block early. This is a hint to the model; the checks above are what enforce the rules.
+
 ### What the agent runners do with a persona
 
 `ticket-to-pr` puts the step's persona id on each agent request: `coder` for the first run in `implement`, and `fixer` for repair and refinement runs in `verify`. `triager` and `release-writer` are named on steps that start no agent, so the engine only checks that they exist.

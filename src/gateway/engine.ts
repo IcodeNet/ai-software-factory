@@ -10,6 +10,7 @@ import type { DistilInput } from '../memory/reflector';
 import type { FailureClassifier, RepairTier, ReviewerVerdict, ReviewGate, ReviewResult } from './review';
 import type { Verifier } from './verify';
 import type { Logger } from '../logging/logger';
+import { untrustedBlock } from '../lib/untrusted-text';
 
 /** How much of a failed check's output goes in the log: the end, where the failing assertion is. Equal to the masking cap, so the cap never cuts the end off. */
 const FAILURE_LOG_CHARS = 500;
@@ -65,7 +66,7 @@ export function repairPrompt(errorLog: string, lessons: readonly { remedy: strin
     'Failure output (head and tail):',
     headTail(errorLog, REPAIR_LOG_BYTES),
     'Constraints: change only the files needed, keep existing tests, do not weaken assertions.',
-    ...(lessons.length === 0 ? [] : ['Fixes that worked for a failure like this before:', ...lessons.map((lesson) => `- ${lesson.remedy} (seen before: ${lesson.failureReason})`)]),
+    ...(lessons.length === 0 ? [] : ['Fixes that worked for a failure like this before:', untrustedBlock('lessons from earlier runs', lessons.map((lesson) => `- ${lesson.remedy} (seen before: ${lesson.failureReason})`).join('\n'))]),
   ].join('\n');
 }
 
@@ -95,7 +96,7 @@ function findingsBlock(findings: readonly ReviewFinding[] | undefined): string[]
 export function refinementPrompt(acceptanceCriteria: string, feedback: string, findings?: readonly ReviewFinding[]): string {
   return [
     'The review gate rejected the change: it does not yet satisfy the acceptance criteria.',
-    `Acceptance criteria:\n${acceptanceCriteria}`,
+    `Acceptance criteria:\n${untrustedBlock('acceptance criteria', acceptanceCriteria)}`,
     `Reviewer feedback: ${feedback}`,
     ...findingsBlock(findings),
     'Revise the change. Keep the tests green and remove unrelated edits.',

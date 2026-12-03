@@ -11,6 +11,10 @@ describe('blindTestTask', () => {
     expect(task).toContain('Requirements:\nGroup run costs by day.');
   });
 
+  it('should fence the ticket text as untrusted when it builds the task', () => {
+    expect(blindTestTask(ITEM, BLIND_TEST_FILE)).toContain('<<<UNTRUSTED ticket\nTicket T-1: Add a cost summary\nRequirements:\nGroup run costs by day.\nUNTRUSTED>>>');
+  });
+
   it('should use the acceptance criteria instead of the description when the ticket has them', () => {
     const task = blindTestTask({ ...ITEM, acceptanceCriteria: 'Return exactly 0.3 for 0.1 plus 0.2.' }, BLIND_TEST_FILE);
 
