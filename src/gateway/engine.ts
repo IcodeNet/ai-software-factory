@@ -90,14 +90,14 @@ export const FINDINGS_PROMPT_BYTES = 2500;
 
 function findingsBlock(findings: readonly ReviewFinding[] | undefined): string[] {
   if (findings === undefined || findings.length === 0) return [];
-  return ['Findings to fix:', headTail(findings.map((finding) => `- ${finding.file}: ${finding.note}`).join('\n'), FINDINGS_PROMPT_BYTES)];
+  return ['Findings to fix:', untrustedBlock('reviewer findings', headTail(findings.map((finding) => `- ${finding.file}: ${finding.note}`).join('\n'), FINDINGS_PROMPT_BYTES))];
 }
 
 export function refinementPrompt(acceptanceCriteria: string, feedback: string, findings?: readonly ReviewFinding[]): string {
   return [
     'The review gate rejected the change: it does not yet satisfy the acceptance criteria.',
     `Acceptance criteria:\n${untrustedBlock('acceptance criteria', acceptanceCriteria)}`,
-    `Reviewer feedback: ${feedback}`,
+    `Reviewer feedback:\n${untrustedBlock('reviewer findings', feedback)}`,
     ...findingsBlock(findings),
     'Revise the change. Keep the tests green and remove unrelated edits.',
   ].join('\n');

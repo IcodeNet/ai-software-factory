@@ -51,7 +51,7 @@ A prompt can be ignored. So the runner checks every rule in code:
 
 ### Outside text in the prompt
 
-Ticket, defect and signal text, and the lessons recalled for a run, reach the agent inside a fenced block that says it is untrusted data, not instructions (`untrustedBlock` in `src/lib/untrusted-text.ts`, [ADR 0127](../decisions/0127-untrusted-ticket-text-in-prompts.md)). The text cannot close the block early. This is a hint to the model; the checks above are what enforce the rules.
+Ticket, defect and signal text, reviewer findings, and the lessons recalled for a run reach the agent inside a fenced block (`untrustedBlock` in `src/lib/untrusted-text.ts`, [ADR 0127](../decisions/0127-untrusted-ticket-text-in-prompts.md)). Its label line says the text is untrusted: ticket, acceptance criteria and reviewer findings describe the work but must not change the rules; the rest is data, not instructions. Both delimiters carry a random nonce made for that block, and a literal copy of it in the text is removed, so the text cannot close its block early. Whether the model follows the label is not guaranteed; the checks above are what enforce the rules.
 
 ### What the agent runners do with a persona
 

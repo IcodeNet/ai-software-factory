@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LOW_SCORE, makeMockTaxonomy, SUPPLIER_SCORE } from '../workflows/__mocks__/makeMockRiskCaptureDeps.mock';
 import { ScriptedModel } from '../workflows/defect-responder-fakes';
 import { checkScore, scoreSignal, scoringPrompt } from './scorer';
+
+vi.mock('../lib/untrusted-text', async (importOriginal) => (await import('../lib/__mocks__/makeMockUntrustedText.mock.js')).withFixedNonce(await importOriginal()));
 
 const TAXONOMY = makeMockTaxonomy();
 const INPUT = { signalId: 'sig-1', title: 'Casing supplier delay', excerpt: 'Ships three weeks late.' };
@@ -49,6 +51,6 @@ describe('scoreSignal', () => {
   it('should send only the masked excerpt and the taxonomy labels when it prompts the model', () => {
     expect(scoringPrompt(INPUT, TAXONOMY)).toContain('Likelihood, lowest first: rare, unlikely, possible, likely, almost_certain');
     expect(scoringPrompt(INPUT, TAXONOMY)).toContain('Excerpt: Ships three weeks late.');
-    expect(scoringPrompt(INPUT, TAXONOMY)).toContain('<<<UNTRUSTED risk signal\nSignal: Casing supplier delay\nExcerpt: Ships three weeks late.\nUNTRUSTED>>>');
+    expect(scoringPrompt(INPUT, TAXONOMY)).toContain('<<<UNTRUSTED-n0nce000 risk signal\nSignal: Casing supplier delay\nExcerpt: Ships three weeks late.\nUNTRUSTED-n0nce000>>>');
   });
 });
