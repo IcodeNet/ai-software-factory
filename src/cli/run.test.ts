@@ -62,7 +62,7 @@ describe('runCli', () => {
 
 describe('help registry', () => {
   it('should list every command the task names when help runs', () => {
-    expect(COMMANDS.map((command) => command.usage)).toEqual(['doctor', 'config show', 'config check', 'config schema', 'config init [--set KEY=VALUE]... [--force]', 'config set KEY=VALUE', 'config unset KEY', 'demo', 'scan run', 'resume --ticket FILE [--from BRANCH]', 'pr status --pr N', 'pr fix --ticket FILE --pr N', 'ui [--port N]', 'help']);
+    expect(COMMANDS.map((command) => command.usage)).toEqual(['doctor', 'config show', 'config check', 'config schema', 'config init [--set KEY=VALUE]... [--force]', 'config set KEY=VALUE', 'config unset KEY', 'definition validate [--file PATH]', 'definition schema', 'demo', 'scan run', 'resume --ticket FILE [--from BRANCH]', 'pr status --pr N', 'pr fix --ticket FILE --pr N', 'ui [--port N]', 'help']);
   });
 });
 

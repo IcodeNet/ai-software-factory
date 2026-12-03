@@ -4,6 +4,7 @@ import { configInit } from './commands/config-init';
 import { configSchema } from './commands/config-schema';
 import { configSet, configUnset } from './commands/config-set';
 import { configShow } from './commands/config-show';
+import { definitionSchema, definitionValidate } from './commands/definition';
 import { demoCommand } from './commands/demo';
 import { doctorCommand } from './commands/doctor';
 import { helpCommand } from './commands/help';
@@ -86,6 +87,11 @@ const CONFIG_HANDLERS: Record<string, Handler> = {
   unset: exact(3, 'config unset KEY', (cli) => configUnset(cli.context, cli.words[2] ?? '')),
 };
 
+const DEFINITION_HANDLERS: Record<string, Handler> = {
+  validate: exact(2, 'definition validate [--file PATH]', (cli) => definitionValidate(cli.context, { file: cli.values.file })),
+  schema: exact(2, 'definition schema', () => definitionSchema()),
+};
+
 const HANDLERS: Record<string, Handler> = {
   doctor: exact(1, 'doctor', (cli) => doctorCommand(cli.context)),
   demo: exact(1, 'demo', (cli) => demoCommand(cli.context)),
@@ -102,6 +108,12 @@ const HANDLERS: Record<string, Handler> = {
     const sub = cli.words[1];
     const handler = sub === undefined ? undefined : Object.hasOwn(CONFIG_HANDLERS, sub) ? CONFIG_HANDLERS[sub] : undefined;
     if (handler === undefined) throw new UsageError(`unknown config command "${sub ?? ''}"; use show, check, schema, init, set or unset`, 'npm run factory -- help');
+    return handler(cli);
+  },
+  definition: (cli) => {
+    const sub = cli.words[1];
+    const handler = sub === undefined ? undefined : Object.hasOwn(DEFINITION_HANDLERS, sub) ? DEFINITION_HANDLERS[sub] : undefined;
+    if (handler === undefined) throw new UsageError(`unknown definition command "${sub ?? ''}"; use validate or schema`, 'npm run factory -- help');
     return handler(cli);
   },
 };
