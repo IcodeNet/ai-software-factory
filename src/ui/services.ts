@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig, ConfigError } from '../config/env';
 import { redactText } from '../events/redact';
-import { settingsEnv } from '../cli/env-file';
+import { effectiveEnv, readEnvFile } from '../cli/env-file';
+import { layerDefinition } from '../definition/apply';
 import { listSettings } from '../cli/settings';
 
 export const SERVICE_IDS = ['gateway'] as const;
@@ -183,9 +184,12 @@ const SYSTEM_ENV = ['PATH', 'HOME', 'LANG', 'TMPDIR', 'USER', 'SHELL', 'NODE_OPT
  * problem the same checks would report, so the page can show the usual Fix.
  */
 export function gatewayEnv(envFile: string, cwd: string, shell: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const merged = settingsEnv(envFile, shell);
+  // The gateway layers FACTORY_DEFINITION itself, so it is handed the settings without it and checked with it.
+  const merged = effectiveEnv(readEnvFile(envFile), shell);
+  const layer = layerDefinition(merged, cwd);
+  if (layer.state === 'invalid') throw new ServiceRefusal(layer.problems[0] ?? 'FACTORY_DEFINITION: not valid', 'npm run factory -- config check', 422);
   try {
-    loadConfig(merged);
+    loadConfig(layer.env);
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
     const first = error.issues[0] ?? 'the settings are not valid';

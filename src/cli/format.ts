@@ -44,7 +44,7 @@ const FORMATTERS: Record<string, (data: never) => string> = {
   'pr status': (data: PrStatusData) => (data.status === undefined ? '' : formatPrStatus(data.pullRequest, data.status)),
   'pr fix': (data: PrFixData) => [data.status === undefined ? '' : formatPrStatus(data.pullRequest, data.status), data.nothingToFix === true ? 'nothing to fix: no agent ran' : data.outcome === undefined ? '' : `outcome: ${data.outcome.status}`].filter((line) => line !== '').join('\n'),
   'scan run': formatScanRun,
-  'definition validate': (data: DefinitionValidateData) => (data.valid ? `ok: ${data.file} is a valid factory definition (${data.name ?? ''}); the gateway does not read it yet` : ''),
+  'definition validate': (data: DefinitionValidateData) => (data.valid ? `ok: ${data.file} is a valid factory definition (${data.name ?? ''}); set FACTORY_DEFINITION to it for the gateway to read it` : ''),
   'definition schema': (data: { schema: Record<string, unknown> }) => JSON.stringify(data.schema, null, 2),
   usage: () => '',
 };
@@ -58,5 +58,6 @@ export function formatText(result: CommandResult<unknown>): string {
   const formatter = FORMATTERS[result.command] as ((data: unknown) => string) | undefined;
   const body = formatter === undefined ? '' : formatter(result.data);
   const problems = result.problems.flatMap((problem) => [`FAIL ${problem.message}`, `  Fix: ${problem.fix}`]);
-  return [body, ...problems].filter((part) => part.length > 0).join('\n');
+  const notes = (result.notes ?? []).flatMap((note) => [`NOTE ${note.message}`, `  Fix: ${note.fix}`]);
+  return [body, ...problems, ...notes].filter((part) => part.length > 0).join('\n');
 }

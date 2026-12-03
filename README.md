@@ -202,6 +202,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `PR_TEMPLATE` | when `PR_TEMPLATES_DIR` is set | not set | Name (without `.md`) of the active template. Pick it from the Setup page. |
 | `REFUSED_WORK_DIR` | no | `./data/refused-work` | Where the patch of a run a persona refused is saved. Local only; never pushed. |
 | `SHUTDOWN_TIMEOUT_MS` | no | `25000` | How long SIGTERM waits for the running ticket. |
+| `FACTORY_DEFINITION` | no | unset | Path to a `factory.json` (ADR 0126), relative to the folder the factory starts in. Its values are the lowest layer: the shell and `.env` win, and a blank `.env` line counts as unset. `HOOKS_ENABLED` is the union of both. An invalid file stops startup. |
 | `DECISION_PROVIDER` | no | `keyword` | Decision adapter id (see Adapters). |
 | `DECISION_CHAIN` | no | unset | Comma-separated adapter ids tried in order. `keyword` is always added last. |
 | `DECISION_URL` | no | adapter default | Decision endpoint. |

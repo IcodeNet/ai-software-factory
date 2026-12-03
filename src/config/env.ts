@@ -278,6 +278,8 @@ const configSchema = z.object({
     .regex(/^\d+(b|kb|mb)$/i, 'must look like 256kb or 1mb')
     .default('256kb'),
   SHUTDOWN_TIMEOUT_MS: positiveInt(25_000),
+  /** A factory.json read at startup as the lowest settings layer (ADR 0126); `src/definition/apply.ts` merges it before this schema runs. */
+  FACTORY_DEFINITION: optionalText,
   WEBHOOK_SECRET: z.string().min(16, 'must be at least 16 characters long'),
 
   DECISION_PROVIDER: z.enum(DECISION_PROVIDERS).default('keyword'),

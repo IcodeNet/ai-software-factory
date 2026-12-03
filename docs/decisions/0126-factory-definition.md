@@ -1,6 +1,6 @@
 # 0126. Factory as code: one versioned factory.json
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-03
 
 ## Context
@@ -14,8 +14,18 @@ Today the factory is set up through a flat list of environment settings in the s
 3. **Only what maps onto an existing setting.** Each field has exactly one setting it fills (see the table in [factory-definition.md](../architecture/factory-definition.md)). A field with no setting behind it is not added. `limits.protectedPaths` also turns on the `protected-paths` hook, because the paths do nothing without it.
 4. **No secrets, ever.** There is no field for a key, token or webhook secret; model tiers take a provider, model and URL only. Any string the repo's redactor would mask (key shapes, `token=…`, bearer values, credentials in a URL, signed tokens, email addresses) is refused. Secrets stay in the shell or `.env`.
 5. **Settings format.** `definitionToSettings` turns a definition into env-style strings in exactly the format `loadConfig` reads: lists joined with `,`, commands with `;`, booleans `true`/`false`. A command holding `;` or a list item holding `,` is refused so it cannot split.
-6. **This change adds the schema, an example, the mapping, a JSON Schema export and `factory definition validate|schema` only.** The gateway does not read `factory.json` yet.
-7. **Next, in a later change:** the gateway maps the definition onto the settings at startup. The shell and `.env` win on a clash, and `doctor` reports each clash, so a local override is always visible. `HOOKS_ENABLED` is the exception: the hooks from the definition and from `.env` are merged as a union, so a `.env` line can never silently drop the `protected-paths` hook that `limits.protectedPaths` turns on.
+6. **First change: the schema, an example, the mapping, a JSON Schema export and `factory definition validate|schema`.**
+7. **Second change:** the gateway maps the definition onto the settings at startup. The shell and `.env` win on a clash, and `doctor` reports each clash, so a local override is always visible. `HOOKS_ENABLED` is the exception: the hooks from the definition and from `.env` are merged as a union, so a `.env` line can never silently drop the `protected-paths` hook that `limits.protectedPaths` turns on.
+
+## Implementation notes (second change)
+
+- **Off by default.** The setting `FACTORY_DEFINITION` names the file, relative to the folder the factory starts in. Blank means no definition, and then the merged settings are the same object as before, so nothing changes (a test checks `loadConfig` output is identical).
+- **Order:** shell, then `.env`, then `factory.json`, then code defaults. `mergeDefinitionSettings` in `src/definition/apply.ts` is the one pure merge; `layerDefinition` reads the file and calls it.
+- **Blank means unset.** A blank shell or `.env` value does not count as set, the same as `optionalText` in `env.ts`, so the blank lines copied from `.env.example` let the definition fill them. `none` is a real value and wins (for `COST_PRICING_PATH` it turns cost tracking off).
+- **Invalid file stops startup** with every problem listed as `FACTORY_DEFINITION: <field path>: <reason>`, the same style as bad settings.
+- **One merge everywhere.** The gateway, `config show`, `config check`, `doctor` and the console (`settingsEnv`) all use `layerDefinition`, so `config show` prints what the gateway uses (ADR 0122). `config show` marks such values `definition` in the FROM column (`file+definition` or `shell+definition` for the `HOOKS_ENABLED` union).
+- **Clashes are notes, not failures.** `config check` and `doctor` print a `NOTE` line for each key the shell or `.env` sets over the definition, with a Fix that removes the local value. An invalid definition is a `FAIL`.
+- **Startup log** `factory definition loaded` carries the definition name and the counts of settings applied and overridden, never a value.
 
 ## Consequences
 
@@ -23,12 +33,13 @@ Today the factory is set up through a flat list of environment settings in the s
 - Editors can complete and check the file from `npm run factory -- definition schema`.
 - Two places can name the same setting once the gateway reads the file. The "shell and `.env` win, `doctor` reports it" rule must ship with that change.
 - A new setting does not appear in the definition until someone adds a field and a row to the mapping. The test that every produced key is a known setting catches a renamed setting.
-- Until the gateway reads it, a valid `factory.json` changes nothing at run time. The command and the docs say so.
+- A valid `factory.json` changes nothing at run time until `FACTORY_DEFINITION` names it.
 
 ## Where it lives in code
 
 - `src/definition/schema.ts`: `factoryDefinitionSchema`.
 - `src/definition/to-settings.ts`: `definitionToSettings`.
 - `src/definition/load.ts`: reads one regular file of at most 64 KB.
+- `src/definition/apply.ts`: `mergeDefinitionSettings` and `layerDefinition`; used by `src/gateway/index.ts` and `src/cli/env-file.ts`.
 - `src/cli/commands/definition.ts`: `definition validate` and `definition schema`.
 - `examples/factory/factory.example.json`: an invented Acme Widgets definition.

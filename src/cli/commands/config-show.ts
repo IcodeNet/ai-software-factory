@@ -1,8 +1,10 @@
-import { readEnvFile } from '../env-file';
+import { effectiveEnv, readEnvFile } from '../env-file';
+import { layerDefinition } from '../../definition/apply';
+import { definitionFindings } from '../definition-findings';
 import { listSettings, maskUrlCredentials } from '../settings';
 import type { CliContext, CommandResult, Problem } from '../types';
 
-export type ValueSource = 'shell' | 'file' | 'default';
+export type ValueSource = 'shell' | 'file' | 'definition' | `${'shell' | 'file'}+definition` | 'default';
 
 export interface ShownSetting {
   name: string;
@@ -26,19 +28,24 @@ function isSecretSet(raw: string | undefined): boolean {
   return raw !== undefined && raw.trim() !== '' && raw.trim() !== 'none';
 }
 
-function sourceOf(name: string, shell: NodeJS.ProcessEnv, file: Record<string, string>): ValueSource {
-  if (shell[name] !== undefined) return 'shell';
-  if (file[name] !== undefined) return 'file';
-  return 'default';
+/** HOOKS_ENABLED is the only key the definition adds to a set local value: it is the union of both lists. */
+function sourceOf(name: string, shell: NodeJS.ProcessEnv, file: Record<string, string>, fromDefinition: ReadonlySet<string>): ValueSource {
+  const local = shell[name] !== undefined ? 'shell' : file[name] !== undefined ? 'file' : 'default';
+  if (!fromDefinition.has(name)) return local;
+  const localSet = (shell[name] ?? file[name] ?? '').trim() !== '';
+  return localSet && local !== 'default' ? `${local}+definition` : 'definition';
 }
 
 export function configShow(context: CliContext): CommandResult<ConfigShowData> {
   const file = readEnvFile(context.envFile);
   const fileValues = file.values;
-  const merged = { ...fileValues, ...context.env };
+  // The same merge the gateway runs, so this prints what the gateway uses (ADR 0122).
+  const layer = layerDefinition(effectiveEnv(file, context.env), context.cwd);
+  const merged = layer.env;
+  const fromDefinition = new Set(layer.state === 'loaded' ? layer.applied : []);
   const settings = listSettings().map((setting): ShownSetting => {
     const raw = merged[setting.name];
-    const source = sourceOf(setting.name, context.env, fileValues);
+    const source = sourceOf(setting.name, context.env, fileValues, fromDefinition);
     const hasValue = raw !== undefined && raw.trim() !== '';
     const plainValue = hasValue ? maskUrlCredentials(raw) : '(default)';
     return {
@@ -52,6 +59,7 @@ export function configShow(context: CliContext): CommandResult<ConfigShowData> {
       ...(setting.default === undefined ? {} : { default: setting.default }),
     };
   });
-  const problems: Problem[] = file.error === undefined ? [] : [{ message: `cannot read ${file.path} (${file.error})`, fix: `ls -l ${file.path}` }];
-  return { command: 'config show', exitCode: problems.length > 0 ? 1 : 0, data: { envFile: { path: file.path, exists: file.exists }, settings }, problems };
+  const definition = definitionFindings(layer, context.env);
+  const problems: Problem[] = [...(file.error === undefined ? [] : [{ message: `cannot read ${file.path} (${file.error})`, fix: `ls -l ${file.path}` }]), ...definition.problems];
+  return { command: 'config show', exitCode: problems.length > 0 ? 1 : 0, data: { envFile: { path: file.path, exists: file.exists }, settings }, problems, notes: definition.notes };
 }

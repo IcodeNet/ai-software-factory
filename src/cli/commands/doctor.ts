@@ -8,7 +8,8 @@ import { checkRiskCapture, realRiskCheckDeps, type RiskCheckDeps } from '../../d
 import { checkRoutingRules, realRoutingCheckDeps, type RoutingCheckDeps } from '../../doctor/routing-checks';
 import { runCommand } from '../../lib/run-command';
 import { loadTemplates } from '../../templates/load';
-import { contextEnv, readEnvFile } from '../env-file';
+import { definitionFindings } from '../definition-findings';
+import { readEnvFile, settingsLayers } from '../env-file';
 import { placeProblems } from './config-check';
 import { setFix, unsetFix } from '../fixes';
 import type { CliContext, CommandResult, Problem } from '../types';
@@ -75,7 +76,9 @@ function fixFor(name: string): string {
 
 export async function doctorCommand(context: CliContext, deps: DoctorCommandDeps = realDoctorCommandDeps): Promise<CommandResult<DoctorData>> {
   const file = readEnvFile(context.envFile);
-  const env = contextEnv(context);
+  const layer = settingsLayers(context.envFile, context.env, context.cwd);
+  const env = layer.env;
+  const definition = definitionFindings(layer, context.env);
   const envFile = { path: file.path, exists: file.exists };
   let config;
   try {
@@ -83,7 +86,7 @@ export async function doctorCommand(context: CliContext, deps: DoctorCommandDeps
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
     const problems = error.issues.map((issue): Problem => ({ message: issue, fix: 'npm run factory -- config check' }));
-    return { command: 'doctor', exitCode: 1, data: { envFile, checks: [], report: '' }, problems };
+    return { command: 'doctor', exitCode: 1, data: { envFile, checks: [], report: '' }, problems: [...definition.problems, ...problems], notes: definition.notes };
   }
   const checks = await runDoctor(config, { ...deps.tools, cwd: context.cwd });
   checks.push(
@@ -94,11 +97,12 @@ export async function doctorCommand(context: CliContext, deps: DoctorCommandDeps
     ...checkScans({ SCAN_ENABLED: env.SCAN_ENABLED, SCAN_ADAPTERS: env.SCAN_ADAPTERS, SCAN_COMMAND: env.SCAN_COMMAND, SCAN_SCHEDULE: env.SCAN_SCHEDULE, SCAN_DRY_RUN: env.SCAN_DRY_RUN, SCAN_TICKET_PROJECT: env.SCAN_TICKET_PROJECT, TICKET_ADAPTER: env.TICKET_ADAPTER, PATH: env.PATH }, deps.scan),
     ...checkDefectResponderPaths({ RETRIEVAL_DOCS_DIR: env.RETRIEVAL_DOCS_DIR, OWNER_STATIC_MAP: env.OWNER_STATIC_MAP }, deps.defect),
   );
-  const problems = [...placeProblems(file.path, context.cwd), ...checks.filter((check) => check.required && !check.ok).map((check): Problem => ({ message: `${check.name}: ${check.detail}`, fix: fixFor(check.name) }))];
+  const problems = [...definition.problems, ...placeProblems(file.path, context.cwd), ...checks.filter((check) => check.required && !check.ok).map((check): Problem => ({ message: `${check.name}: ${check.detail}`, fix: fixFor(check.name) }))];
   return {
     command: 'doctor',
-    exitCode: hasFailure(checks) ? 1 : 0,
+    exitCode: hasFailure(checks) || definition.problems.length > 0 ? 1 : 0,
     data: { envFile, runner: config.AGENT_RUNNER, vcs: config.VCS_PROVIDER, checks, report: formatReport(checks) },
     problems,
+    notes: definition.notes,
   };
 }

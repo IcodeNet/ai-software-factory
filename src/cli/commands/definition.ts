@@ -20,7 +20,7 @@ function quote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-/** Checks the file against the schema only; the gateway does not read it yet. */
+/** Checks the file against the schema only; `config check` also checks the one FACTORY_DEFINITION names. */
 export function definitionValidate(context: CliContext, options: { file?: string | undefined }): CommandResult<DefinitionValidateData> {
   const file = path.resolve(context.cwd, options.file ?? DEFAULT_DEFINITION_FILE);
   const result = loadDefinition(file);

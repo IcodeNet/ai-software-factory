@@ -21,6 +21,10 @@ describe('loadConfig', () => {
     expect(() => loadConfig({})).toThrow('WEBHOOK_SECRET: is required');
   });
 
+  it('should leave FACTORY_DEFINITION unset when the value is blank', () => {
+    expect(loadConfig({ ...BASE, FACTORY_DEFINITION: '  ' }).FACTORY_DEFINITION).toBeUndefined();
+  });
+
   it('should treat an API key as unset when the value is blank or the none placeholder', () => {
     expect(loadConfig({ ...BASE, DECISION_API_KEY: '' }).DECISION_API_KEY).toBeUndefined();
     expect(loadConfig({ ...BASE, MODEL_HIGH_API_KEY: 'none' }).models.high.apiKey).toBeUndefined();

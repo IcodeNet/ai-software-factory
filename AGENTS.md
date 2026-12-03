@@ -51,8 +51,8 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | The Docs, Services, Pipeline screens or the ticket form | ADRs 0092, 0093, 0096 and 0097; `src/ui/docs.ts`, `src/ui/services.ts`, `src/ui/ticket-form.ts`, `ui/src/pipeline-page.tsx`, `ui/src/ticket-form.tsx`; `docs/tickets.md` |
 | A check before the agent starts, or what a job produced | ADRs 0094 and 0095; `BASELINE_CHECK`, `src/gateway/job-result.ts`, `src/ledger/job-ledger.ts` |
 | Branch or folder names from a ticket id | `src/lib/ticket-slug.ts` |
-| The factory definition (`factory.json`) | ADR 0126; `docs/architecture/factory-definition.md`; `src/definition/`, `src/cli/commands/definition.ts` |
-| Which settings file the gateway reads | `src/lib/load-env.ts` (shell, then `.env`; `factory.env` is no longer read, ADR 0122) |
+| The factory definition (`factory.json`) | ADR 0126; `docs/architecture/factory-definition.md`; `src/definition/` (`apply.ts` is the merge), `src/cli/commands/definition.ts`; `FACTORY_DEFINITION` |
+| Which settings file the gateway reads | `src/lib/load-env.ts` (shell, then `.env`, then `FACTORY_DEFINITION`; `factory.env` is no longer read, ADR 0122) |
 | Local stand-ins for manual testing | ADR 0082; `src/standins/`, `scripts/standins.ts` |
 | A human gate | `docs/architecture/human-gates.md`; `src/gate/` |
 | The risk-capture workflow | `docs/architecture/risk-capture.md`; `src/risk/` |
