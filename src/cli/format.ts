@@ -32,7 +32,7 @@ const FORMATTERS: Record<string, (data: never) => string> = {
     [envFileLine(data.envFile), '', table([['NAME', 'VALUE', 'FROM', 'REQUIRED', 'GROUP'], ...data.settings.map((setting) => [setting.name, setting.value, setting.source, requiredText(setting), setting.group])])].join('\n'),
   'config schema': (data: { settings: Setting[] }) =>
     table([['NAME', 'TYPE', 'DEFAULT', 'DESCRIPTION'], ...data.settings.map((setting) => [setting.name, setting.secret ? `${setting.type} (secret)` : setting.type, setting.default ?? '-', setting.description])]),
-  'config check': (data: ConfigCheckData) => [envFileLine(data.envFile), data.valid ? `ok: loadConfig accepted all ${data.checked} settings` : 'loadConfig rejected the settings:'].join('\n'),
+  'config check': (data: ConfigCheckData) => [envFileLine(data.envFile), data.valid ? `ok: loadConfig accepted all ${data.checked} settings` : data.definitionValid ? 'loadConfig rejected the settings:' : 'the factory definition is not valid; the other settings were checked without it:'].join('\n'),
   'config init': (data: ConfigInitData) =>
     data.written.length === 0 && data.secretPlaceholders.length === 0 ? '' : [`wrote ${data.path}${data.overwrote ? ' (replaced)' : ''}`, `  settings: ${data.written.join(', ') || '(none; all defaults)'}`, `  secret placeholders (names only): ${data.secretPlaceholders.join(', ')}`].join('\n'),
   'config set': (data: ConfigSetData) => (data.refused || data.value === undefined ? '' : `${data.changed ? 'set' : 'unchanged'} ${data.key}=${data.value} in ${data.path}`),

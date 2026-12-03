@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
 import { makeMockDefinitionFile } from '../__mocks__/makeMockDefinitionFile.mock';
@@ -55,9 +56,14 @@ describe('doctorCommand', () => {
     });
   });
 
-  it('should exit 1 when FACTORY_DEFINITION names a missing file', async () => {
-    const result = await doctorCommand(makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json' } }), makeMockDoctorCommandDeps());
+  it('should exit 1 with a shell unset Fix when the shell names a missing definition', async () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json' } });
 
-    expect({ exitCode: result.exitCode, message: result.problems[0]?.message }).toEqual({ exitCode: 1, message: 'FACTORY_DEFINITION: (root): file not found' });
+    const result = await doctorCommand(context, makeMockDoctorCommandDeps());
+
+    expect({ exitCode: result.exitCode, problem: result.problems[0] }).toEqual({
+      exitCode: 1,
+      problem: { key: 'FACTORY_DEFINITION', message: `FACTORY_DEFINITION (${path.join(context.cwd, 'factory.json')}): (root): file not found`, fix: 'unset FACTORY_DEFINITION   # or create the file it names' },
+    });
   });
 });

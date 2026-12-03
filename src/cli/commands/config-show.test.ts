@@ -49,8 +49,16 @@ describe('configShow', () => {
   it('should mark HOOKS_ENABLED as both when .env and the definition each add hooks', () => {
     const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json' } });
     makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","limits":{"protectedPaths":["infra/**"]}}');
+    fs.writeFileSync(context.envFile, 'HOOKS_ENABLED=other-hook\n');
+
+    expect(configShow(context).data.settings.find((setting) => setting.name === 'HOOKS_ENABLED')).toMatchObject({ value: 'other-hook,protected-paths', source: 'file+definition' });
+  });
+
+  it('should mark HOOKS_ENABLED as from the file when .env already lists every definition hook', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json' } });
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","limits":{"protectedPaths":["infra/**"]}}');
     fs.writeFileSync(context.envFile, 'HOOKS_ENABLED=protected-paths\n');
 
-    expect(configShow(context).data.settings.find((setting) => setting.name === 'HOOKS_ENABLED')).toMatchObject({ value: 'protected-paths', source: 'file+definition' });
+    expect(configShow(context).data.settings.find((setting) => setting.name === 'HOOKS_ENABLED')).toMatchObject({ value: 'protected-paths', source: 'file' });
   });
 });

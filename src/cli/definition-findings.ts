@@ -12,7 +12,8 @@ const quote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
 export function definitionFindings(layer: DefinitionLayer, shell: NodeJS.ProcessEnv): { problems: Problem[]; notes: Problem[] } {
   if (layer.state === 'off') return { problems: [], notes: [] };
   if (layer.state === 'invalid') {
-    const fix = `edit ${layer.file}, then ${CLI} definition validate --file ${quote(layer.file)}`;
+    const notFound = shell.FACTORY_DEFINITION !== undefined ? 'unset FACTORY_DEFINITION' : unsetFix('FACTORY_DEFINITION');
+    const fix = layer.missing ? `${notFound}   # or create the file it names` : `${CLI} definition validate --file ${quote(layer.file)}   # lists each field to change`;
     return { problems: layer.problems.map((message) => ({ key: 'FACTORY_DEFINITION', message, fix })), notes: [] };
   }
   const notes = layer.overridden.map((key): Problem => {

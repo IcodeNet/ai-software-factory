@@ -4,7 +4,7 @@ One versioned JSON file that says what the factory runs: the repository and its 
 
 ## Using it
 
-Set `FACTORY_DEFINITION=factory.json` (in the shell or `.env`; relative to the folder the factory starts in). Blank, the default, means the gateway reads no definition. When it is set, the gateway reads the file at startup and fills the settings from it before checking them. An invalid file stops the gateway with every problem listed.
+Set `FACTORY_DEFINITION=factory.json` in the shell or `.env`. A relative path is taken from the current folder of the command that reads it: the folder you run `npm start`, `npm run dev` or `npm run factory -- …` in. The console (`npm run ui`) resolves it from the folder `npm run ui` starts in and hands the gateway the absolute path. Blank, the default, means the gateway reads no definition. When it is set, the gateway reads the file at startup and fills the settings from it before checking them. An invalid file stops the gateway with every problem listed as `FACTORY_DEFINITION (/absolute/path/factory.json): <field path>: <reason>`. The other settings are checked only after the file is fixed, so their errors show on the next start. `config check` checks both at once.
 
 | Order (first wins) | Source |
 | --- | --- |

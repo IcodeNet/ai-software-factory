@@ -113,11 +113,28 @@ describe('configCheck with FACTORY_DEFINITION', () => {
 
     const result = configCheck(context);
 
-    expect({ exitCode: result.exitCode, messages: result.problems.map((problem) => problem.message), fix: result.problems[0]?.fix }).toEqual({
+    expect({ exitCode: result.exitCode, valid: result.data.valid, messages: result.problems.map((problem) => problem.message), fix: result.problems[0]?.fix }).toEqual({
       exitCode: 1,
-      messages: ['FACTORY_DEFINITION: schemaVersion: Invalid input: expected 1', 'FACTORY_DEFINITION: name: must be a plain id: 1 to 100 letters, digits, dots, dashes or underscores'],
-      fix: `edit ${file}, then npm run factory -- definition validate --file '${file}'`,
+      valid: false,
+      messages: [`FACTORY_DEFINITION (${file}): schemaVersion: Invalid input: expected 1`, `FACTORY_DEFINITION (${file}): name: must be a plain id: 1 to 100 letters, digits, dots, dashes or underscores`],
+      fix: `npm run factory -- definition validate --file '${file}'   # lists each field to change`,
     });
+  });
+
+  it('should not print ok above the definition problems when only the definition is invalid', () => {
+    const context = makeMockCliContext({ env: { WEBHOOK_SECRET: VALID_SECRET, FACTORY_DEFINITION: 'factory.json' } });
+    makeMockDefinitionFile(context.cwd, '{}');
+
+    expect(formatText(configCheck(context)).split('\n')[1]).toBe('the factory definition is not valid; the other settings were checked without it:');
+  });
+
+  it('should give a config unset Fix when the settings file names a missing definition', () => {
+    const context = makeMockCliContext({ env: { WEBHOOK_SECRET: VALID_SECRET } });
+    fs.writeFileSync(context.envFile, 'FACTORY_DEFINITION=factory.json\n', { mode: 0o600 });
+
+    expect(configCheck(context).problems).toEqual([
+      { key: 'FACTORY_DEFINITION', message: `FACTORY_DEFINITION (${path.join(context.cwd, 'factory.json')}): (root): file not found`, fix: 'npm run factory -- config unset FACTORY_DEFINITION   # or create the file it names' },
+    ]);
   });
 });
 

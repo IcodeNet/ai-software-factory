@@ -19,13 +19,14 @@ Today the factory is set up through a flat list of environment settings in the s
 
 ## Implementation notes (second change)
 
-- **Off by default.** The setting `FACTORY_DEFINITION` names the file, relative to the folder the factory starts in. Blank means no definition, and then the merged settings are the same object as before, so nothing changes (a test checks `loadConfig` output is identical).
+- **Off by default.** The setting `FACTORY_DEFINITION` names the file. A relative path is taken from the current folder of the command that reads it: the folder you run `npm start`, `npm run dev` or `npm run factory -- …` in. The console (`npm run ui`) resolves it from the folder `npm run ui` starts in and hands the gateway the absolute path. Blank means no definition, and then the merged settings are the same object as before, so nothing changes (a test checks `loadConfig` output is identical).
 - **Order:** shell, then `.env`, then `factory.json`, then code defaults. `mergeDefinitionSettings` in `src/definition/apply.ts` is the one pure merge; `layerDefinition` reads the file and calls it.
 - **Blank means unset.** A blank shell or `.env` value does not count as set, the same as `optionalText` in `env.ts`, so the blank lines copied from `.env.example` let the definition fill them. `none` is a real value and wins (for `COST_PRICING_PATH` it turns cost tracking off).
-- **Invalid file stops startup** with every problem listed as `FACTORY_DEFINITION: <field path>: <reason>`, the same style as bad settings.
-- **One merge everywhere.** The gateway, `config show`, `config check`, `doctor` and the console (`settingsEnv`) all use `layerDefinition`, so `config show` prints what the gateway uses (ADR 0122). `config show` marks such values `definition` in the FROM column (`file+definition` or `shell+definition` for the `HOOKS_ENABLED` union).
+- **Invalid file stops startup** with every problem listed as `FACTORY_DEFINITION (<absolute path>): <field path>: <reason>`, the same style as bad settings. The other settings are checked after the file is fixed. The Fix for a missing file unsets the setting; for an invalid file it is `definition validate --file <path>`.
+- **One merge everywhere.** The gateway, `config show`, `config check`, `doctor` and the console all use `layerDefinition` (the CLI through `settingsLayers` in `src/cli/env-file.ts`; the console's gateway start through `gatewayEnv` in `src/ui/services.ts`, which checks the merged settings but passes the gateway only the shell and `.env` values plus the absolute `FACTORY_DEFINITION`, so the gateway layers the file once), so `config show` prints what the gateway uses (ADR 0122). `config show` marks such values `definition` in the FROM column (`file+definition` or `shell+definition` when the definition adds a hook to a local `HOOKS_ENABLED`).
 - **Clashes are notes, not failures.** `config check` and `doctor` print a `NOTE` line for each key the shell or `.env` sets over the definition, with a Fix that removes the local value. An invalid definition is a `FAIL`.
-- **Startup log** `factory definition loaded` carries the definition name and the counts of settings applied and overridden, never a value.
+- **Startup log** `factory definition loaded` carries the definition name and the counts of settings applied and overridden, never a value. `HOOKS_ENABLED` counts as applied only when the definition adds a hook.
+- **Follow-up:** the setup page (`npm run ui`) does not yet show which values came from the definition; `config show` does.
 
 ## Consequences
 

@@ -1,12 +1,12 @@
 import path from 'node:path';
-import { loadDefinition } from './load';
+import { FILE_NOT_FOUND, loadDefinition } from './load';
 import { definitionToSettings } from './to-settings';
 
 type Env = Record<string, string | undefined>;
 
 export interface DefinitionMerge {
   env: Env;
-  /** Keys whose value now comes from the definition (HOOKS_ENABLED counts when the definition adds to it). */
+  /** Keys whose value now comes from the definition; HOOKS_ENABLED counts only when the definition adds a hook to it. */
   applied: string[];
   /** Keys the definition names but the shell or `.env` already set, so theirs is kept. */
   overridden: string[];
@@ -14,7 +14,7 @@ export interface DefinitionMerge {
 
 export type DefinitionLayer =
   | { state: 'off'; env: Env }
-  | { state: 'invalid'; file: string; problems: string[]; env: Env }
+  | { state: 'invalid'; file: string; missing: boolean; problems: string[]; env: Env }
   | ({ state: 'loaded'; file: string; name: string } & DefinitionMerge);
 
 /** Blank means unset, as for optionalText in env.ts, so a blank `.env` line copied from `.env.example` lets the definition fill it. */
@@ -33,8 +33,10 @@ export function mergeDefinitionSettings(env: Env, settings: Record<string, strin
   for (const [key, value] of Object.entries(settings)) {
     const current = env[key];
     if (key === 'HOOKS_ENABLED') {
-      merged[key] = [...new Set([...items(current), ...items(value)])].join(',');
-      applied.push(key);
+      const local = items(current);
+      const union = [...new Set([...local, ...items(value)])];
+      merged[key] = union.join(',');
+      if (union.length > new Set(local).size) applied.push(key);
     } else if (isSet(current)) {
       overridden.push(key);
     } else {
@@ -45,12 +47,15 @@ export function mergeDefinitionSettings(env: Env, settings: Record<string, strin
   return { env: merged, applied, overridden };
 }
 
-/** Reads FACTORY_DEFINITION (relative to cwd) and layers it under env. Off returns env itself, so nothing changes. */
+/**
+ * Reads FACTORY_DEFINITION, a relative path taken from cwd (the folder the command starts in), and layers it under env.
+ * Off returns env itself, so nothing changes. Problems carry the absolute path, which is a file name and not a secret.
+ */
 export function layerDefinition(env: Env, cwd: string): DefinitionLayer {
   const setting = env.FACTORY_DEFINITION;
   if (!isSet(setting)) return { state: 'off', env };
   const file = path.resolve(cwd, setting.trim());
   const loaded = loadDefinition(file);
-  if (!loaded.ok) return { state: 'invalid', file, problems: loaded.problems.map((problem) => `FACTORY_DEFINITION: ${problem}`), env };
+  if (!loaded.ok) return { state: 'invalid', file, missing: loaded.problems[0] === FILE_NOT_FOUND, problems: loaded.problems.map((problem) => `FACTORY_DEFINITION (${file}): ${problem}`), env };
   return { state: 'loaded', file, name: loaded.definition.name, ...mergeDefinitionSettings(env, definitionToSettings(loaded.definition)) };
 }

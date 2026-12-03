@@ -5,6 +5,7 @@ import { loadConfig, ConfigError } from '../config/env';
 import { redactText } from '../events/redact';
 import { effectiveEnv, readEnvFile } from '../cli/env-file';
 import { layerDefinition } from '../definition/apply';
+import { definitionFindings } from '../cli/definition-findings';
 import { listSettings } from '../cli/settings';
 
 export const SERVICE_IDS = ['gateway'] as const;
@@ -187,7 +188,8 @@ export function gatewayEnv(envFile: string, cwd: string, shell: NodeJS.ProcessEn
   // The gateway layers FACTORY_DEFINITION itself, so it is handed the settings without it and checked with it.
   const merged = effectiveEnv(readEnvFile(envFile), shell);
   const layer = layerDefinition(merged, cwd);
-  if (layer.state === 'invalid') throw new ServiceRefusal(layer.problems[0] ?? 'FACTORY_DEFINITION: not valid', 'npm run factory -- config check', 422);
+  const [definitionProblem] = definitionFindings(layer, shell).problems;
+  if (definitionProblem !== undefined) throw new ServiceRefusal(definitionProblem.message, definitionProblem.fix, 422);
   try {
     loadConfig(layer.env);
   } catch (error) {
@@ -202,5 +204,7 @@ export function gatewayEnv(envFile: string, cwd: string, shell: NodeJS.ProcessEn
   for (const name of SYSTEM_ENV) if (shell[name] !== undefined) env[name] = shell[name];
   /** Without this the gateway would load `.env` from its own folder instead of the file the person picked. */
   env.FACTORY_ENV_FILE = path.resolve(cwd, envFile);
+  /** The gateway starts in the factory's own folder, so a relative definition path is made absolute here. */
+  if (layer.state === 'loaded') env.FACTORY_DEFINITION = layer.file;
   return env;
 }
