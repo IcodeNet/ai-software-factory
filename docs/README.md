@@ -31,6 +31,7 @@ Living docs for the AI Software Factory. Each page states only what the code doe
 - [architecture/chaos-testing.md](architecture/chaos-testing.md): how each link is broken on purpose, what was found, and what is not tested.
 - [architecture/standins.md](architecture/standins.md): the local model server, git sandbox, ticket sender and UI launcher used to test without a paid service. Start with `npm run standins`.
 - [architecture/risk-capture.md](architecture/risk-capture.md): the two-gate risk workflow, its taxonomy and privacy controls.
+- [architecture/factory-definition.md](architecture/factory-definition.md): `factory.json`, one versioned definition of what the factory runs, its fields and the settings each fills. Checked by `definition validate`; the gateway does not read it yet.
 
 ### Decisions
 

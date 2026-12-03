@@ -2,6 +2,7 @@ import type { ConfigCheckData } from './commands/config-check';
 import type { ConfigInitData } from './commands/config-init';
 import type { ConfigSetData } from './commands/config-set';
 import type { ConfigShowData } from './commands/config-show';
+import type { DefinitionValidateData } from './commands/definition';
 import type { DemoData } from './commands/demo';
 import type { DoctorData } from './commands/doctor';
 import type { HelpCommand } from './commands/help';
@@ -43,6 +44,8 @@ const FORMATTERS: Record<string, (data: never) => string> = {
   'pr status': (data: PrStatusData) => (data.status === undefined ? '' : formatPrStatus(data.pullRequest, data.status)),
   'pr fix': (data: PrFixData) => [data.status === undefined ? '' : formatPrStatus(data.pullRequest, data.status), data.nothingToFix === true ? 'nothing to fix: no agent ran' : data.outcome === undefined ? '' : `outcome: ${data.outcome.status}`].filter((line) => line !== '').join('\n'),
   'scan run': formatScanRun,
+  'definition validate': (data: DefinitionValidateData) => (data.valid ? `ok: ${data.file} is a valid factory definition (${data.name ?? ''}); the gateway does not read it yet` : ''),
+  'definition schema': (data: { schema: Record<string, unknown> }) => JSON.stringify(data.schema, null, 2),
   usage: () => '',
 };
 

@@ -14,6 +14,8 @@ export const COMMANDS: HelpCommand[] = [
   { usage: 'config init [--set KEY=VALUE]... [--force]', summary: 'Write a starter env file with non-secret values only.' },
   { usage: 'config set KEY=VALUE', summary: 'Change one non-secret setting in the env file.' },
   { usage: 'config unset KEY', summary: 'Remove one non-secret setting from the env file.' },
+  { usage: 'definition validate [--file PATH]', summary: 'Check a factory.json definition (default ./factory.json) against its schema. The gateway does not read it yet.' },
+  { usage: 'definition schema', summary: 'Print the JSON Schema of factory.json, for editors and review tools.' },
   { usage: 'demo', summary: 'Run the offline sample ticket and say where to see the result.' },
   { usage: 'scan run', summary: 'Run every gap scanner once, now. A dry run by default: it shows the tickets it would make and sends none.' },
   { usage: 'resume --ticket FILE [--from BRANCH]', summary: 'Continue a quarantined ticket from its branch: no first agent run; prepare, verify, review and PR run again.' },
@@ -25,7 +27,7 @@ export const COMMANDS: HelpCommand[] = [
 
 export const GLOBAL_FLAGS = [
   '--json             one JSON object on stdout',
-  '--file <path>      settings file to read and write (default ./.env, or $FACTORY_ENV_FILE)',
+  '--file <path>      settings file to read and write (default ./.env, or $FACTORY_ENV_FILE); for definition validate, the definition file',
   '--port, --runner, --vcs, --decision, --repo-path  shortcuts for config init',
 ];
 

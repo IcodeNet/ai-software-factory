@@ -1,0 +1,72 @@
+# Factory definition (`factory.json`)
+
+One versioned JSON file that says what the factory runs: the repository and its checks, intake, agents, review, models, automations and limits. A team keeps it in the repository and changes it by pull request. See [ADR 0126](../decisions/0126-factory-definition.md).
+
+**The gateway does not read it yet.** Today you can write it, check it and export its JSON Schema. The settings in the shell and `.env` are still what the gateway uses. A later change will map the file onto those settings at startup, with the shell and `.env` winning on a clash and `doctor` reporting each clash.
+
+## Rules
+
+- `schemaVersion` must be `1`, and `name` a plain id (1 to 100 letters, digits, `.`, `-`, `_`). Everything else is optional.
+- Unknown keys are refused.
+- No secrets. There is no field for a key or token, and any value that looks like one (or like an email address, or a URL with a user and password) is refused. Secrets stay in the shell or `.env`.
+- JSON has no comments, so use the `description` field.
+- The file must be a regular file of at most 64 KB.
+
+Start from [`examples/factory/factory.example.json`](../../examples/factory/factory.example.json).
+
+## Commands
+
+```sh
+npm run factory -- definition validate                 # checks ./factory.json; exit 0 ok, 1 problems
+npm run factory -- definition validate --file acme.json
+npm run factory -- definition schema > factory.schema.json
+```
+
+Each problem names the field path, such as `agents.runner`. `definition schema` prints the JSON Schema for editors and review tools; it carries the shape and the allowed ids, while the secret and separator checks run only in `validate`.
+
+## Fields and the settings they fill
+
+| Field | Setting | Format |
+| --- | --- | --- |
+| `repository.path` | `REPO_PATH` | text |
+| `repository.verify` | `VERIFY_COMMANDS` | list of commands, joined with `;` |
+| `repository.prepare` | `PREPARE_COMMANDS` | list of commands, joined with `;` |
+| `repository.deliveryChecks` | `DELIVERY_CHECK_COMMANDS` | list of commands, joined with `;` |
+| `repository.baselineCheck` | `BASELINE_CHECK` | `true` / `false` |
+| `repository.codeHost` | `VCS_PROVIDER` | `none`, `github`, `azure_devops` |
+| `intake.sources` | `SOURCE_ADAPTERS` | list of source ids, joined with `,` |
+| `intake.ticketTemplateDir` | `TICKET_TEMPLATE_DIR` | path |
+| `intake.routingRulesPath` | `ROUTING_RULES_PATH` | path |
+| `intake.dedupeWindowMinutes` | `DEDUPE_WINDOW_MINUTES` | whole number |
+| `agents.runner` | `AGENT_RUNNER` | runner id |
+| `agents.implementRunner` | `AGENT_RUNNER_IMPLEMENT` | runner id |
+| `agents.repairRunner` | `AGENT_RUNNER_REPAIR` | runner id |
+| `agents.reviewRunner` | `AGENT_RUNNER_REVIEW` | runner id |
+| `agents.personasDir` | `PERSONAS_DIR` | path |
+| `agents.resources` | `AGENT_RESOURCES` | list of repo paths, joined with `,` |
+| `agents.timeoutMs` | `AGENT_TIMEOUT_MS` | whole number |
+| `review.adapter` | `REVIEWER_ADAPTER` | reviewer id |
+| `review.panel` | `REVIEW_PANEL` | list of reviewer personas, joined with `,` |
+| `models.low.provider`, `.model`, `.url` | `MODEL_LOW_PROVIDER`, `MODEL_LOW_MODEL`, `MODEL_LOW_URL` | id, text, URL |
+| `models.high.provider`, `.model`, `.url` | `MODEL_HIGH_PROVIDER`, `MODEL_HIGH_MODEL`, `MODEL_HIGH_URL` | id, text, URL |
+| `automations.scans.enabled` | `SCAN_ENABLED` | `true` / `false` |
+| `automations.scans.adapters` | `SCAN_ADAPTERS` | list of scanner ids, joined with `,` |
+| `automations.scans.schedule` | `SCAN_SCHEDULE` | `testing=weekly,security=daily` |
+| `automations.scans.dryRun` | `SCAN_DRY_RUN` | `true` / `false` |
+| `automations.scans.maxTicketsPerRun` | `SCAN_MAX_TICKETS_PER_RUN` | 1 to 50 |
+| `automations.selfImprove` | `SELF_IMPROVE_MODE` | `draft`, `auto` |
+| `limits.cost.limit` | `COST_LIMIT` | 0.01 or more, at most two decimals |
+| `limits.cost.period` | `COST_LIMIT_PERIOD` | `day`, `week`, `month` |
+| `limits.cost.pricingPath` | `COST_PRICING_PATH` | path, or `none` |
+| `limits.changeRisk` | `CHANGE_RISK_MODE` | `off`, `note`, `hold` |
+| `limits.protectedPaths` | `HOOK_PROTECTED_PATHS`, and `HOOKS_ENABLED=protected-paths` when the list is not empty | list of `dir/**` or plain paths |
+| `limits.gateExpiryHours` | `GATE_EXPIRY_HOURS` | whole number |
+
+Model keys, webhook secrets and tokens have no field on purpose.
+
+## In code
+
+- `src/definition/schema.ts`: `factoryDefinitionSchema`. Ids come from the same lists the settings use.
+- `src/definition/to-settings.ts`: `definitionToSettings`, the mapping above. A test feeds the example's output through `loadConfig`.
+- `src/definition/load.ts`: `loadDefinition` and `parseDefinition`.
+- `src/cli/commands/definition.ts`: the two commands.

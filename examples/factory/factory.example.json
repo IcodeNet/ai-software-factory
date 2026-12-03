@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "name": "acme-widgets",
+  "description": "Factory definition for the Acme Widgets shop. Copy to factory.json and change it by pull request. Secrets (keys, tokens, webhook secrets) never go here: they stay in the shell or .env. Check it with: npm run factory -- definition validate",
+  "repository": {
+    "path": "../acme-widgets",
+    "verify": ["npm run --if-present lint", "npm test", "npm run build"],
+    "prepare": ["npm ci"],
+    "deliveryChecks": ["npm run typecheck"],
+    "baselineCheck": true,
+    "codeHost": "github"
+  },
+  "intake": {
+    "sources": ["generic-json", "file"],
+    "ticketTemplateDir": "./templates",
+    "dedupeWindowMinutes": 30
+  },
+  "agents": {
+    "runner": "codex",
+    "reviewRunner": "claude-code",
+    "personasDir": "./personas",
+    "resources": ["AGENTS.md", "docs/glossary.md"],
+    "timeoutMs": 900000
+  },
+  "review": {
+    "adapter": "persona-agent",
+    "panel": ["reviewer", "verifier"]
+  },
+  "models": {
+    "low": { "provider": "ollama", "model": "qwen2.5-coder:1.5b-instruct", "url": "http://127.0.0.1:11434" },
+    "high": { "provider": "ollama", "model": "qwen2.5-coder:7b-instruct" }
+  },
+  "automations": {
+    "scans": {
+      "enabled": true,
+      "adapters": ["agent"],
+      "schedule": "testing=weekly,security=daily",
+      "dryRun": true,
+      "maxTicketsPerRun": 3
+    },
+    "selfImprove": "draft"
+  },
+  "limits": {
+    "cost": { "limit": 25, "period": "month" },
+    "changeRisk": "note",
+    "protectedPaths": ["infra/**", "deploy/**"],
+    "gateExpiryHours": 72
+  }
+}

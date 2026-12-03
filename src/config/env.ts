@@ -46,6 +46,7 @@ export const DECISION_PROVIDERS = ['keyword', 'local-model', 'jev', 'microsoft-d
 export const MODEL_PROVIDERS = ['openai-compatible', 'ollama', 'litellm', 'anthropic', 'fake'] as const;
 export const AGENT_RUNNER_ROLES = ['implement', 'repair', 'review'] as const;
 export const AGENT_RUNNERS = ['codex', 'claude-code', 'scion', 'hermes', 'scripted'] as const;
+export const VCS_PROVIDER_IDS = ['none', 'github', 'azure_devops'] as const;
 
 const tierSchema = (tier: 'LOW' | 'HIGH', defaultModel: string) => ({
   [`MODEL_${tier}_PROVIDER`]: z.enum(MODEL_PROVIDERS).default('ollama'),
@@ -340,7 +341,7 @@ const configSchema = z.object({
     .regex(/^[^\s@<>]+@[^\s@<>]+$/, 'must look like name@example.com')
     .default('factory@users.noreply.local'),
 
-  VCS_PROVIDER: z.enum(['none', 'github', 'azure_devops']).default('github'),
+  VCS_PROVIDER: z.enum(VCS_PROVIDER_IDS).default('github'),
   VCS_TOKEN: optionalSecret,
   VCS_ORG_URL: optionalUrl,
   VCS_PROJECT: optionalText,
