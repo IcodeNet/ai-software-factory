@@ -20,6 +20,7 @@ import { formatCitation } from '../retrieval/fts5-retriever';
 import { runWorkflow, type RunOptions, type RunResult } from './engine';
 import { runTicketToPr, type PipelineDeps, type TicketOutcome } from './ticket-to-pr';
 import type { EngineStepResult, StepContext, WorkflowRuntime } from './types';
+import { untrustedBlock } from '../lib/untrusted-text';
 
 const DEFECT_CHANNEL = 'defects';
 const RETRIEVAL_LIMIT = 8;
@@ -169,9 +170,7 @@ export function diagnosisPrompt(event: RedactedWorkEvent, hits: readonly Retriev
     'You diagnose a reported defect. Use only the numbered evidence below.',
     'Reply with one JSON object: {"summary": string, "claims": [{"text": string, "citations": number[], "hypothesis": boolean}], "proposal": string, "files": string[], "confidence": number}.',
     'Every claim must cite evidence numbers. A claim you cannot cite must set "hypothesis": true. "files" are repository-relative paths a fix would touch. "confidence" is 0 to 1.',
-    `Defect: ${event.title}`,
-    `Details: ${event.body}`,
-    event.service ? `Service: ${event.service}` : '',
+    untrustedBlock('defect report', [`Defect: ${event.title}`, `Details: ${event.body}`, ...(event.service ? [`Service: ${event.service}`] : [])].join('\n')),
     `Evidence:\n${evidence}`,
   ]
     .filter((part) => part.length > 0)

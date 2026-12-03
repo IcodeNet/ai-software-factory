@@ -25,6 +25,7 @@ import { renderPrTemplate } from '../pr-templates/render';
 import { runWorkflow, type RunResult } from './engine';
 import type { RunRegistry } from './run-registry';
 import type { EngineStepResult, QuarantineRequest, StepContext, WorkflowRuntime } from './types';
+import { untrustedBlock } from '../lib/untrusted-text';
 
 export interface Workspace {
   create(workspacePath: string, branchName: string): Promise<void>;
@@ -152,14 +153,13 @@ export function branchNames(ticketId: string): { work: string; quarantine: strin
 export function lessonsSection(lessons: Episode[]): string {
   if (lessons.length === 0) return '';
   const lines = lessons.map((lesson) => `- ${lesson.remedy} (seen before: ${lesson.failureReason})`);
-  return `\nLessons from earlier runs in this repository:\n${lines.join('\n')}`;
+  return `\nLessons from earlier runs in this repository:\n${untrustedBlock('lessons from earlier runs', lines.join('\n'))}`;
 }
 
 export function initialPrompt(item: WorkItem, lessons: Episode[], context = ''): string {
   const requirements = item.acceptanceCriteria || item.description;
   return [
-    `Ticket ${item.id}: ${item.title}`,
-    `Requirements:\n${requirements}`,
+    untrustedBlock('ticket', `Ticket ${item.id}: ${item.title}\nRequirements:\n${requirements}`),
     'Change only what the ticket needs. Add or change a test only when the ticket asks for one or the change needs one. Do not edit any file the ticket does not need.',
     lessonsSection(lessons),
     context,

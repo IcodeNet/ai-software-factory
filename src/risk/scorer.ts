@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ModelPort } from '../ports/model';
 import { priorityBand, scaleIndex, type RiskTaxonomy } from './taxonomy';
+import { untrustedBlock } from '../lib/untrusted-text';
 
 /** What the model must reply with. `unclear: true` is how it says it cannot tell, and is always honoured. */
 export const modelScoreSchema = z.strictObject({
@@ -61,8 +62,7 @@ export function scoringPrompt(input: ScoreInput, taxonomy: RiskTaxonomy): string
     `Impact, lowest first: ${taxonomy.scales.impact.join(', ')}`,
     taxonomy.scales.velocity ? `Velocity, slowest first: ${taxonomy.scales.velocity.join(', ')}` : '',
     taxonomy.scoringHints.length > 0 ? `Scoring hints:\n${taxonomy.scoringHints.map((hint) => `- ${hint}`).join('\n')}` : '',
-    `Signal: ${input.title}`,
-    `Excerpt: ${input.excerpt}`,
+    untrustedBlock('risk signal', `Signal: ${input.title}\nExcerpt: ${input.excerpt}`),
   ]
     .filter((part) => part.length > 0)
     .join('\n\n');

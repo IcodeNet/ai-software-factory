@@ -4,6 +4,7 @@ import { checkOutput } from '../personas/output-schemas';
 import type { AgentRunnerPort } from '../ports/agent-runner';
 import { MAX_REASKS, type ReviewFinding } from '../ports/reviewer';
 import { DIFF_EXCERPT_BYTES, PARTIAL_DIFF_NOTE, type ReviewContext, type ReviewGate, type ReviewResult } from './review';
+import { untrustedBlock } from '../lib/untrusted-text';
 
 /** Most JSON starting points tried when looking for the verdict in the agent's text. */
 const MAX_JSON_STARTS = 50;
@@ -33,9 +34,9 @@ export function reviewPrompt(acceptanceCriteria: string, diff: string, correctio
   const excerpt = headTail(diff, DIFF_EXCERPT_BYTES);
   return [
     'Review this change. Do not edit any file; a changed file ends the run.',
-    `Acceptance criteria:\n${acceptanceCriteria}`,
+    `Acceptance criteria:\n${untrustedBlock('acceptance criteria', acceptanceCriteria)}`,
     `Diff${excerpt === diff ? '' : ' (head and tail only)'}:\n${excerpt}`,
-    ...(pitfalls.length === 0 ? [] : ['Failures seen before in this repository; reject if the change repeats one:', ...pitfalls.map((pitfall) => `- ${pitfall}`)]),
+    ...(pitfalls.length === 0 ? [] : ['Failures seen before in this repository; reject if the change repeats one:', untrustedBlock('lessons from earlier runs', pitfalls.map((pitfall) => `- ${pitfall}`).join('\n'))]),
     'Answer with one JSON object and nothing after it:',
     '{"approved": true or false, "findings": [{"file": "path", "note": "what is wrong"}], "summary": "one sentence"}',
     'When you reject, list at least one finding with a file and a note.',

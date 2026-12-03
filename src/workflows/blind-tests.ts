@@ -1,4 +1,5 @@
 import type { WorkItem } from '../ports/work-item';
+import { untrustedBlock } from '../lib/untrusted-text';
 
 /** What an independent test run is told. It carries the ticket and nothing else, so the author of the tests can not copy the code's mistakes. */
 export function blindTestTask(item: Pick<WorkItem, 'id' | 'title' | 'description' | 'acceptanceCriteria'>, testFile: string): string {
@@ -9,8 +10,7 @@ export function blindTestTask(item: Pick<WorkItem, 'id' | 'title' | 'description
     `Write the file to exactly this path and nowhere else: ${testFile}`,
     'Import only what the ticket names. If the ticket does not name a function, file or export, write no test for it and say so in one line at the end.',
     '',
-    `Ticket ${item.id}: ${item.title}`,
-    `Requirements:\n${requirements}`,
+    untrustedBlock('ticket', `Ticket ${item.id}: ${item.title}\nRequirements:\n${requirements}`),
   ].join('\n');
 }
 

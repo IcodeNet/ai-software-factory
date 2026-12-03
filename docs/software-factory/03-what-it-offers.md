@@ -24,6 +24,7 @@ Everything below exists in the code today unless it is under "Planned". Each lin
 - Human gates with an audit log, expiry and resume. [Human gates](../guide/human-gates.md)
 - Quarantine branches for work that cannot finish; nothing deleted. [Quarantined branch triage](../runbooks/quarantined-branch-triage.md)
 - Secrets masked before anything is stored, logged or shown.
+- Ticket, defect and signal text fenced in every prompt as untrusted content that cannot change the rules. [ADR 0127](../decisions/0127-untrusted-ticket-text-in-prompts.md)
 
 ## Staying in control
 
