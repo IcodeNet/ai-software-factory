@@ -228,17 +228,21 @@ function gatewayUnreachable(res: Response, gatewayUrl: string): void {
   res.status(502).json({ error: `gateway at ${gatewayUrl} did not answer`, fix: 'npm run factory -- config check   # the gateway will not start until this passes; then: npm run dev   (or set GATEWAY_URL to where it listens)' });
 }
 
+function requireUiReadToken(options: ProxyOptions, screen: string): express.RequestHandler {
+  return (_req, res, next) => {
+    if (readToken(options.envFile, options.env) === undefined) {
+      res.status(503).json({ error: `EVENTS_READ_TOKEN is not set in .env or the shell that started the ui, so the ${screen} cannot read the gateway`, fix: secretFix('EVENTS_READ_TOKEN') });
+      return;
+    }
+    next();
+  };
+}
+
 function monitorRouter(options: ProxyOptions): express.Router {
   const router = express.Router();
   const base = options.gatewayUrl.replace(/\/$/, '');
 
-  router.use((_req, res, next) => {
-    if (readToken(options.envFile, options.env) === undefined) {
-      res.status(503).json({ error: 'EVENTS_READ_TOKEN is not set in .env or the shell that started the ui, so the monitor cannot read the gateway', fix: secretFix('EVENTS_READ_TOKEN') });
-      return;
-    }
-    next();
-  });
+  router.use(requireUiReadToken(options, 'monitor'));
 
   const fetchUpstream = (url: string, req: Request, extraSignal?: AbortSignal): Promise<globalThis.Response> => {
     const token = readToken(options.envFile, options.env) ?? '';
@@ -325,6 +329,25 @@ function monitorRouter(options: ProxyOptions): express.Router {
     }
   });
 
+  return router;
+}
+
+/** The gateway's `/cost/summary` sits behind the read token, so the Cost screen sends it the same way the Monitor does. */
+function costProxyRouter(options: ProxyOptions): express.Router {
+  const router = express.Router();
+  const base = options.gatewayUrl.replace(/\/$/, '');
+  router.use(requireUiReadToken(options, 'cost screen'));
+  router.get('/summary', async (req, res) => {
+    const query = new URLSearchParams();
+    if (typeof req.query.period === 'string') query.set('period', req.query.period);
+    if (typeof req.query.days === 'string') query.set('days', req.query.days);
+    const token = readToken(options.envFile, options.env) ?? '';
+    try {
+      await relayJson(res, await options.fetchImpl(`${base}/cost/summary?${query.toString()}`, { headers: upstreamHeaders(token, undefined), signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) }));
+    } catch {
+      gatewayUnreachable(res, options.gatewayUrl);
+    }
+  });
   return router;
 }
 
@@ -497,18 +520,7 @@ export function createUiApp(options: UiServerOptions): express.Express {
   });
 
   app.use('/api/monitor', monitorRouter({ gatewayUrl: options.gatewayUrl, env: options.context.env, envFile: options.context.envFile, cwd: options.context.cwd, fetchImpl: options.fetchImpl ?? fetch }));
-  app.get('/api/cost/summary', async (req, res) => {
-    const fetchImpl = options.fetchImpl ?? fetch;
-    const query = new URLSearchParams();
-    if (typeof req.query.period === 'string') query.set('period', req.query.period);
-    if (typeof req.query.days === 'string') query.set('days', req.query.days);
-    try {
-      const upstream = await fetchImpl(`${options.gatewayUrl.replace(/\/$/, '')}/cost/summary?${query.toString()}`, { signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) });
-      res.status(upstream.status).json(await upstream.json());
-    } catch {
-      res.status(502).json({ error: 'could not reach the gateway' });
-    }
-  });
+  app.use('/api/cost', costProxyRouter({ gatewayUrl: options.gatewayUrl, env: options.context.env, envFile: options.context.envFile, cwd: options.context.cwd, fetchImpl: options.fetchImpl ?? fetch }));
   app.get('/api/pr-templates', async (_req, res) => {
     const fetchImpl = options.fetchImpl ?? fetch;
     try {

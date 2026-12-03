@@ -26,7 +26,7 @@ import { JobQueue } from './job-queue';
 import { processTicket, type PipelineDeps } from './pipeline';
 import { AzureStorageQueueAdapter } from '../adapters/queue/azure-storage-queue';
 import { runBlindTests } from '../workflows/blind-test-run';
-import { costRouter } from '../cost/http';
+import { costRouters } from '../cost/http';
 import { loadPrTemplate } from '../pr-templates/loader';
 import { prTemplatesRouter } from '../pr-templates/http';
 import type { QueuePort } from '../ports/queue';
@@ -154,7 +154,7 @@ function main(): void {
     templates: intake.templates,
     events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress() },
     inbound: { sources: edges.sources, submit: edges.submitEvent },
-    extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, costRouter(cost), prTemplatesRouter(config.PR_TEMPLATES_DIR)],
+    extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), prTemplatesRouter(config.PR_TEMPLATES_DIR)],
     intake: durability.intake,
     submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item)),
   });

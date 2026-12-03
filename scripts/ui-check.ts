@@ -518,6 +518,24 @@ async function main(): Promise<void> {
       return equal([text.total.startsWith('Total: 1.75 (XTS)'), text.split, text.bars, heights.length, stackShare >= 90, text.limit, text.cache], [true, "Coding agents: 1.00. The factory's own model calls: 0.75.", 2, 2, true, limitWords, 'Agent cache hits: 60% of agent input (6 of 10 tokens).']) ?? `heights=${heights.join(',')} plot=${plot}`;
     });
 
+    await check('Cost: with EVENTS_READ_TOKEN missing from .env, the screen shows the read-token message and its (i) Fix, and recovers once it is back', async () => {
+      fs.writeFileSync(envFile, `WEBHOOK_SECRET=${WEBHOOK_SECRET}\n`, { mode: 0o600 });
+      try {
+        await open.eval("location.hash='#/dashboard'");
+        await open.eval("location.hash='#/cost'");
+        await open.waitFor("!!document.querySelector('.cost-error .issue-title')", 10000);
+        const shown = await open.eval<{ text: string; info: boolean }>("({text: document.querySelector('.cost-error .issue-title').innerText, info: !!document.querySelector('.cost-error button.info')})");
+        await shoot('cost-no-token');
+        fs.writeFileSync(envFile, SECRET_LINES, { mode: 0o600 });
+        await open.eval("location.hash='#/dashboard'");
+        await open.eval("location.hash='#/cost'");
+        await open.waitFor("!!document.querySelector('.cost-split')", 10000);
+        return equal([shown.text.includes('EVENTS_READ_TOKEN is not set in .env or the shell that started the ui, so the cost screen cannot read the gateway'), shown.info], [true, true]);
+      } finally {
+        fs.writeFileSync(envFile, SECRET_LINES, { mode: 0o600 });
+      }
+    });
+
     await check('Dashboard: the five state tiles are rounded cards with a coloured edge and a bold count', async () => {
       await open.eval("location.hash='#/dashboard'");
       await open.waitFor("document.querySelectorAll('.tile').length === 5", 10000);

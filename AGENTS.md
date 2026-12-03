@@ -20,7 +20,7 @@ npm run hooks:install      # git hooks from .agents/hooks
 npm run build:ui           # the browser pages into dist/ui; `npm run ui` refuses to start without it
 npm run typecheck:ui       # tsc for ui/
 npm run ui                 # the local setup, monitor and cost pages
-npm run ui:check           # drives the pages in a real browser (37 checks); needs Chrome
+npm run ui:check           # drives the pages in a real browser (38 checks); needs Chrome
 npm run standins           # local fake ticket sender, tracker and agent, for testing by hand
 ```
 
