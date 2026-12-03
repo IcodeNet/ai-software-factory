@@ -39,6 +39,9 @@ export interface JobRow {
 /** A job as the dashboard sees it: everything but the payload, which can hold ticket text. */
 export type JobSummary = Omit<JobRow, 'payload'>;
 
+/** A job in a metrics window; `ticket` is false for defects, alerts, changes and signals. */
+export type WindowJob = JobSummary & { ticket: boolean };
+
 export interface JobListing {
   /** One count per state, zero included, so the page never has to guess a missing key. */
   counts: Record<JobState, number>;
@@ -108,7 +111,7 @@ interface Row {
   result: string | null;
 }
 
-function toJobSummary(row: Row): JobSummary {
+function toJobSummary(row: Omit<Row, 'payload'>): JobSummary {
   return {
     id: row.id,
     key: row.job_key,
@@ -232,6 +235,18 @@ export class SqliteJobLedger implements JobLedgerPort {
     const args = options.state === undefined ? [options.limit] : [options.state, options.limit];
     const rows = this.db.prepare<unknown[], Row>(`SELECT * FROM job_ledger ${where} ORDER BY created_at DESC, id DESC LIMIT ?`).all(...args);
     return { counts, jobs: rows.map(toJobSummary) };
+  }
+
+  /** Jobs accepted from `fromIso` to `toIso`, oldest first. The payload is read only inside SQLite, for the ticket flag. */
+  createdBetween(fromIso: string, toIso: string): WindowJob[] {
+    return this.db
+      .prepare<[string, string], Omit<Row, 'payload'> & { is_ticket: number }>(
+        `SELECT id, job_key, source, summary, state, attempts, recoveries, created_at, updated_at, last_error, result,
+           (json_extract(payload, '$.kind') = 'work-item' OR json_extract(payload, '$.event.kind') = 'ticket') AS is_ticket
+         FROM job_ledger WHERE created_at >= ? AND created_at <= ? ORDER BY created_at, id`,
+      )
+      .all(fromIso, toIso)
+      .map((row) => ({ ...toJobSummary(row), ticket: row.is_ticket === 1 }));
   }
 
   /** Deletes finished rows last touched before `now - days`. Unfinished rows are never purged. */

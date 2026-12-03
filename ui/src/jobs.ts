@@ -13,6 +13,8 @@ export interface JobSummary {
   updatedAt: string;
   lastError?: string;
   result?: string;
+  /** Set by the gateway: done with a pull request or a pushed branch (`isDeliveredJob`), the same rule as `/metrics/summary`. */
+  delivered?: boolean;
   /** Running jobs only: when the agent last printed or a call last finished. */
   lastOutputAt?: string;
   /** The steps of the job's newest run, when the gateway still holds its events. */
@@ -188,9 +190,9 @@ export function nextStep(job: Pick<JobSummary, 'state' | 'recoveries'>): string 
 
 const FINISHED_STATES: ReadonlySet<JobState> = new Set(['done', 'failed', 'quarantined']);
 
-/** A finished job that left something a person can use: a pull request, a pushed branch, or a clean "no changes". */
-export function isDelivered(job: Pick<JobSummary, 'state' | 'result'>): boolean {
-  return job.state === 'done' && job.result !== undefined && !job.result.startsWith('held');
+/** A job the gateway marked delivered: done with a pull request or a pushed branch. "No changes" and holds are not delivered. */
+export function isDelivered(job: Pick<JobSummary, 'delivered'>): boolean {
+  return job.delivered === true;
 }
 
 /** Which rows the table shows. Finished rows stay folded until asked for, unless a state tile or Delivered was picked. */

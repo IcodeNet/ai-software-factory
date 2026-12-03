@@ -1,6 +1,6 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { pinoHttp } from 'pino-http';
-import { createEventsRouter, type JobListReader, type ScanListReader } from '../events/http';
+import { createEventsRouter, type JobListReader, type MetricsSources, type ScanListReader } from '../events/http';
 import type { Logger } from '../logging/logger';
 import type { RunEventReader } from '../ports/run-event';
 import { SourceAuthError, SourcePayloadError, type LabelledWorkEvent, type SourcePort } from '../ports/source';
@@ -20,7 +20,7 @@ export interface AppDeps {
   /** Unset means no template check, as before. */
   templates?: TemplateSet;
   /** Unset means the read-only event routes are not mounted at all. */
-  events?: { reader: RunEventReader; readToken: string; jobs?: JobListReader | undefined; scans?: ScanListReader | undefined; queuePausedBy?: () => string | undefined; liveProgress?: () => readonly { runId: string; at: string }[] };
+  events?: { reader: RunEventReader; readToken: string; jobs?: JobListReader | undefined; scans?: ScanListReader | undefined; queuePausedBy?: () => string | undefined; liveProgress?: () => readonly { runId: string; at: string }[]; metrics?: MetricsSources | undefined; now?: () => Date };
   /** Unset means `POST /sources/:id` is not mounted. Each source checks its own signature. */
   inbound?: { sources: ReadonlyMap<string, SourcePort>; submit: (event: LabelledWorkEvent) => EnqueueResult };
   /** Mounted as is; the router itself answers nothing when its token is unset. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resultOf } from './job-result';
+import { deliversChange, isDeliveredJob, resultOf } from './job-result';
 
 const PR = { status: 'completed', outputs: { dispatch: { status: 'pr_created', ticketId: 'T-1', attempts: 1, pullRequest: 'https://github.com/o/r/pull/7' } } };
 const BRANCH = { status: 'completed', outputs: { dispatch: { status: 'branch_pushed', ticketId: 'T-1', attempts: 3, branch: 'ai-factory/t-1' } } };
@@ -48,5 +48,33 @@ describe('resultOf', () => {
 
   it.each([[undefined], [null], ['text'], [{ trail: [], results: [] }], [{ trail: [], results: [{ status: 'not_triggered' }] }], [{ trail: [], results: [{ status: 'completed', outputs: {} }] }]])('should give nothing for %j', (outcome) => {
     expect(resultOf(outcome)).toBeUndefined();
+  });
+});
+
+describe('deliversChange', () => {
+  it('should count a pull request line as a change when the line names one', () => {
+    expect(deliversChange('pull request https://example.test/acme/widgets/pull/7')).toBe(true);
+  });
+
+  it('should count a pushed branch as a change when it sits inside a joined line', () => {
+    expect(deliversChange('held (BASELINE_RED): red | branch ai-factory/t-1 pushed (no pull request provider)')).toBe(true);
+  });
+
+  it('should not count a change when the line says no changes or a hold', () => {
+    expect(deliversChange('no changes were needed | held (BASELINE_RED): red; kept on quarantine/t-1')).toBe(false);
+  });
+
+  it('should not count a change when there is no result', () => {
+    expect(deliversChange(undefined)).toBe(false);
+  });
+});
+
+describe('isDeliveredJob', () => {
+  it('should count a job as delivered when it is done with a pushed branch', () => {
+    expect(isDeliveredJob({ state: 'done', result: 'branch ai-factory/t-1 pushed (no pull request provider)' })).toBe(true);
+  });
+
+  it('should not count a job as delivered when it is quarantined, even with a branch line', () => {
+    expect(isDeliveredJob({ state: 'quarantined', result: 'branch ai-factory/t-1 pushed (no pull request provider)' })).toBe(false);
   });
 });

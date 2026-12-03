@@ -16,6 +16,7 @@ The Dashboard table listed every job, finished or not, so the work still waiting
 
 ## Consequences
 
+- ADR 0128 replaces the Delivered rule in point 3: the gateway marks a job delivered only when it is done with a pull request or a pushed branch, so a clean "no changes" no longer counts.
 - The table shows live work first; nothing is hidden for good, and the count of folded rows is always shown.
 - "Delivered" and its line count only the rows the page fetched (the newest 50 by default), not the whole ledger. A full count would need a ledger query.
 - One factory serves one repository (`REPO_PATH`), so the per-repo line is one line.
