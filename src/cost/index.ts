@@ -18,7 +18,7 @@ export interface CostTracking {
   spend(): SpendStatus | undefined;
   wrapSink(sink: EventSink): EventSink;
   /** Rows finished in the last `days` days, for the cost dashboard; [] when cost tracking is off. */
-  since(days: number): RunCostRow[];
+  since(days: number, now?: Date): RunCostRow[];
   close(): void;
 }
 
@@ -44,7 +44,7 @@ export function wireCostTracking(config: CostConfig, logger: { warn(fields: Reco
     },
     spend: () => (limit === undefined ? undefined : statusOf(limit)),
     wrapSink: (sink) => withCostSink(sink, { recorder, store, logger }),
-    since: (days) => store.since(days),
+    since: (days, now) => store.since(days, now),
     close: () => store.close(),
   };
 }

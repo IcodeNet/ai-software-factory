@@ -2,7 +2,8 @@ import type { Request, Response } from 'express';
 import express from 'express';
 import { secretsMatch } from '../lib/secret-compare';
 import type { Logger } from '../logging/logger';
-import { JOB_STATES, type JobListing, type JobState, type JobSummary } from '../ledger/job-ledger';
+import { JOB_STATES, type JobListing, type JobState, type WindowJob } from '../ledger/job-ledger';
+import { isDeliveredJob } from '../gateway/job-result';
 import type { ScanRunRecord } from '../scan/schedule';
 import { eventIdOf, RUN_ID_PATTERN, type RunEvent, type RunEventReader, type RunSummary } from '../ports/run-event';
 import { runTrail, type RunTrail } from './run-trail';
@@ -21,9 +22,11 @@ export interface ScanListReader {
 
 /** What `/metrics/summary` reads; each part absent when its store is off. */
 export interface MetricsSources {
-  jobs?: { createdBetween: (fromIso: string, toIso: string) => JobSummary[] } | undefined;
+  jobs?: { createdBetween: (fromIso: string, toIso: string) => WindowJob[] } | undefined;
   runEvents?: { runsTouchedBetween: (fromIso: string, toIso: string, limit: number) => RunEvent[] } | undefined;
-  costs?: { since: (days: number) => RunCostRow[] } | undefined;
+  costs?: { since: (days: number, now?: Date) => RunCostRow[] } | undefined;
+  /** JOB_LEDGER_RETENTION_DAYS and EVENTS_RETENTION_DAYS, so a window longer than what is kept says so. */
+  retention?: { jobsDays?: number | undefined; eventsDays?: number | undefined };
 }
 
 export interface EventsRouterOptions {
@@ -143,7 +146,7 @@ export function createEventsRouter(options: EventsRouterOptions): express.Router
       return;
     }
     const listing = options.jobs.list({ ...(state === undefined ? {} : { state }), limit });
-    const trailed = withTrail(listing.jobs, options.reader.listRuns(MAX_RUN_LIMIT), (runId) => options.reader.getRun(runId));
+    const trailed = withTrail(listing.jobs.map((job) => ({ ...job, delivered: isDeliveredJob(job) })), options.reader.listRuns(MAX_RUN_LIMIT), (runId) => options.reader.getRun(runId));
     res.json({ enabled: true, pausedBy, ...listing, jobs: withLastOutput(trailed, options.liveProgress?.() ?? []) });
   });
 
@@ -171,8 +174,8 @@ export function createEventsRouter(options: EventsRouterOptions): express.Router
     const [fromIso, toIso] = [from.toISOString(), to.toISOString()];
     const sources = options.metrics ?? {};
     const events = sources.runEvents?.runsTouchedBetween(fromIso, toIso, MAX_METRIC_EVENTS + 1) ?? [];
-    const costs = sources.costs?.since(days).filter((row) => row.finishedAt >= fromIso && row.finishedAt <= toIso);
-    res.json(summariseMetrics({ from, to, days, jobs: sources.jobs?.createdBetween(fromIso, toIso), events: events.slice(0, MAX_METRIC_EVENTS), eventsTruncated: events.length > MAX_METRIC_EVENTS, costs }));
+    const costs = sources.costs?.since(days, to).filter((row) => row.finishedAt >= fromIso && row.finishedAt <= toIso);
+    res.json(summariseMetrics({ from, to, days, jobs: sources.jobs?.createdBetween(fromIso, toIso), events: events.slice(-MAX_METRIC_EVENTS), eventsTruncated: events.length > MAX_METRIC_EVENTS, costs, retention: sources.retention }));
   });
 
   router.get('/runs/:id', (req, res) => {

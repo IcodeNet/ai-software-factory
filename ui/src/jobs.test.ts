@@ -95,16 +95,17 @@ describe('lastOutputText', () => {
 
 const ROW: JobSummary = { id: 'j', key: 'K', source: 's', summary: 'x', state: 'done', attempts: 1, recoveries: 0, createdAt: '2026-10-30T09:00:00.000Z', updatedAt: '2026-10-30T09:00:00.000Z' };
 const RUNNING: JobSummary = { ...ROW, id: 'run', key: 'RUN-1', state: 'running' };
-const SHIPPED: JobSummary = { ...ROW, id: 'ok', key: 'OK-1', result: 'branch ai-factory/ok-1 pushed (no pull request provider)' };
+const SHIPPED: JobSummary = { ...ROW, id: 'ok', key: 'OK-1', result: 'branch ai-factory/ok-1 pushed (no pull request provider)', delivered: true };
+const UNCHANGED: JobSummary = { ...ROW, id: 'same', key: 'SAME-1', result: 'no changes were needed', delivered: false };
 const HELD: JobSummary = { ...ROW, id: 'held', key: 'HELD-1', state: 'quarantined', result: 'held (VERIFY_FAILED): verify failed' };
 const NO_RESULT: JobSummary = { ...ROW, id: 'bare', key: 'BARE-1' };
 
 describe('isDelivered', () => {
-  it('should count a done job that has a result line', () => {
+  it('should count a job when the gateway marked it delivered', () => {
     expect(isDelivered(SHIPPED)).toBe(true);
   });
 
-  it.each([[HELD], [NO_RESULT], [RUNNING]])('should not count %j', (job) => {
+  it.each([[HELD], [NO_RESULT], [RUNNING], [UNCHANGED]])('should not count %j when the gateway did not mark it delivered', (job) => {
     expect(isDelivered(job)).toBe(false);
   });
 });

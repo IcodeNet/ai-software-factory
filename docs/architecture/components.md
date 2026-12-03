@@ -32,7 +32,7 @@ Each module has one job. Outside calls (HTTP, child processes) are passed in as 
 
 ## `src/metrics`
 
-- **`summary.ts`**: `summariseMetrics`, pure figures over the job ledger, the run events and the run costs (delivered share, quarantined, held at a gate, tries and healed share, cycle time and per-step medians, cost per run and per delivered change). Each null figure carries a reason; autonomy is always null because the factory never merges. Served read-only as `GET /metrics/summary?days=N` from `src/events/http.ts` behind `EVENTS_READ_TOKEN` ([ADR 0128](../decisions/0128-metrics-summary.md)).
+- **`summary.ts`**: `summariseMetrics`, pure figures over the job ledger, the run events and the run costs (delivered share, quarantined, held at a gate, tries and the share that needed a repair, cycle time and per-step medians, cost per run and per delivered change). Each null figure carries a reason; autonomy is always null because the factory never merges. Served read-only as `GET /metrics/summary?days=N` from `src/events/http.ts` behind `EVENTS_READ_TOKEN` ([ADR 0128](../decisions/0128-metrics-summary.md)).
 
 ## `src/change-risk`
 

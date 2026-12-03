@@ -42,16 +42,17 @@ curl -s -H "Authorization: Bearer $EVENTS_READ_TOKEN" "http://127.0.0.1:3000/met
 | Field | What it is | From |
 |---|---|---|
 | `window` | `from`, `to`, `days` | the request |
-| `jobs` | count per ledger state (queued, running, done, failed, quarantined) and `finished`, for jobs accepted in the window | job ledger |
-| `delivered` | `count` and `share` of finished jobs that are done with a pull request or a pushed branch ("no changes" and holds do not count) | job ledger result line |
+| `jobs` | count per ledger state (queued, running, done, failed, quarantined), `finished`, and `finishedTickets`, for jobs accepted in the window | job ledger |
+| `delivered` | `count` and `share` of finished tickets that are done with a pull request or a pushed branch. "No changes" and holds do not count; defects, alerts, changes and signals are left out. The Dashboard's Delivered filter uses the same rule | job ledger result line |
 | `quarantined`, `heldAtGate` | quarantined jobs; runs whose last event is a gate wait | job ledger; run events |
-| `attempts` | finished runs, median verify tries per run, and `healedShare`: finished runs that succeeded after more than one try | run events |
-| `cycleTime` | median minutes from accepted to finished, and `stepMedianMinutes` per step (first start to last end) | job ledger; run events |
+| `attempts` | finished runs, median tries per run (the highest try count of any step), and `repairedShare`: finished runs that succeeded but needed a repair (more than one try) | run events |
+| `cycleTime` | median minutes from accepted to finished for tickets, and `stepMedianMinutes` per step (first start to last end) | job ledger; run events |
 | `cost` | `currency`, `total`, `runs`, `medianPerRun`, `medianPerDeliveredChange`, `estimatedShare` | run costs |
 | `autonomy` | always `null`: it needs merge data from the code host, and the factory never merges | — |
+| `coverage`, `partial` | days each source still holds (`jobsDays`, `runsDays`, `costDays`), and whether any figure used part of the data | retention settings; event read limit |
 | `reasons` | why a figure is null or partial, keyed by its path, for example `"cost": "cost tracking is off (COST_PRICING_PATH)"` | — |
 
-The window cannot reach past what is kept: finished jobs leave the ledger after `JOB_LEDGER_RETENTION_DAYS` and events after `EVENTS_RETENTION_DAYS`. The console does not show these figures yet.
+The window cannot reach past what is kept: finished jobs leave the ledger after `JOB_LEDGER_RETENTION_DAYS` and events after `EVENTS_RETENTION_DAYS`; a longer window says so in `coverage` and `reasons`. At most 100 000 run events are read, the newest first. The console does not show these figures yet.
 
 ## Planned
 
