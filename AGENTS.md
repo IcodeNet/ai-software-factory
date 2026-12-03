@@ -49,11 +49,12 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | Reading or repairing a pull request, or the Fix popup | ADRs 0089 and 0090; `src/vcs/pull-request-status.ts`, `src/cli/commands/pr.ts`, `ui/src/fix-popup.tsx` |
 | Which repository the factory works on by default | ADR 0091; `src/config/env.ts` (`REPO_PATH` defaults to the factory's own checkout) |
 | The Docs, Services, Pipeline screens or the ticket form | ADRs 0092, 0093, 0096 and 0097; `src/ui/docs.ts`, `src/ui/services.ts`, `src/ui/ticket-form.ts`, `ui/src/pipeline-page.tsx`, `ui/src/ticket-form.tsx`; `docs/tickets.md` |
+| The metrics summary (`GET /metrics/summary`) | ADR 0128; `src/metrics/summary.ts`, `src/events/http.ts` |
 | A check before the agent starts, or what a job produced | ADRs 0094 and 0095; `BASELINE_CHECK`, `src/gateway/job-result.ts`, `src/ledger/job-ledger.ts` |
 | Branch or folder names from a ticket id | `src/lib/ticket-slug.ts` |
 | Putting ticket, defect or signal text into a prompt | ADR 0127; `untrustedBlock` in `src/lib/untrusted-text.ts` |
-| The factory definition (`factory.json`) | ADR 0126; `docs/architecture/factory-definition.md`; `src/definition/`, `src/cli/commands/definition.ts` |
-| Which settings file the gateway reads | `src/lib/load-env.ts` (shell, then `.env`; `factory.env` is no longer read, ADR 0122) |
+| The factory definition (`factory.json`) | ADR 0126; `docs/architecture/factory-definition.md`; `src/definition/` (`apply.ts` is the merge), `src/cli/commands/definition.ts`; `FACTORY_DEFINITION` |
+| Which settings file the gateway reads | `src/lib/load-env.ts` (shell, then `.env`, then `FACTORY_DEFINITION`; `factory.env` is no longer read, ADR 0122) |
 | Local stand-ins for manual testing | ADR 0082; `src/standins/`, `scripts/standins.ts` |
 | A human gate | `docs/architecture/human-gates.md`; `src/gate/` |
 | The risk-capture workflow | `docs/architecture/risk-capture.md`; `src/risk/` |

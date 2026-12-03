@@ -32,7 +32,7 @@ const FORMATTERS: Record<string, (data: never) => string> = {
     [envFileLine(data.envFile), '', table([['NAME', 'VALUE', 'FROM', 'REQUIRED', 'GROUP'], ...data.settings.map((setting) => [setting.name, setting.value, setting.source, requiredText(setting), setting.group])])].join('\n'),
   'config schema': (data: { settings: Setting[] }) =>
     table([['NAME', 'TYPE', 'DEFAULT', 'DESCRIPTION'], ...data.settings.map((setting) => [setting.name, setting.secret ? `${setting.type} (secret)` : setting.type, setting.default ?? '-', setting.description])]),
-  'config check': (data: ConfigCheckData) => [envFileLine(data.envFile), data.valid ? `ok: loadConfig accepted all ${data.checked} settings` : 'loadConfig rejected the settings:'].join('\n'),
+  'config check': (data: ConfigCheckData) => [envFileLine(data.envFile), data.valid ? `ok: loadConfig accepted all ${data.checked} settings` : data.definitionValid ? 'loadConfig rejected the settings:' : 'the factory definition is not valid; the other settings were checked without it:'].join('\n'),
   'config init': (data: ConfigInitData) =>
     data.written.length === 0 && data.secretPlaceholders.length === 0 ? '' : [`wrote ${data.path}${data.overwrote ? ' (replaced)' : ''}`, `  settings: ${data.written.join(', ') || '(none; all defaults)'}`, `  secret placeholders (names only): ${data.secretPlaceholders.join(', ')}`].join('\n'),
   'config set': (data: ConfigSetData) => (data.refused || data.value === undefined ? '' : `${data.changed ? 'set' : 'unchanged'} ${data.key}=${data.value} in ${data.path}`),
@@ -44,7 +44,7 @@ const FORMATTERS: Record<string, (data: never) => string> = {
   'pr status': (data: PrStatusData) => (data.status === undefined ? '' : formatPrStatus(data.pullRequest, data.status)),
   'pr fix': (data: PrFixData) => [data.status === undefined ? '' : formatPrStatus(data.pullRequest, data.status), data.nothingToFix === true ? 'nothing to fix: no agent ran' : data.outcome === undefined ? '' : `outcome: ${data.outcome.status}`].filter((line) => line !== '').join('\n'),
   'scan run': formatScanRun,
-  'definition validate': (data: DefinitionValidateData) => (data.valid ? `ok: ${data.file} is a valid factory definition (${data.name ?? ''}); the gateway does not read it yet` : ''),
+  'definition validate': (data: DefinitionValidateData) => (data.valid ? `ok: ${data.file} is a valid factory definition (${data.name ?? ''}); set FACTORY_DEFINITION to it for the gateway to read it` : ''),
   'definition schema': (data: { schema: Record<string, unknown> }) => JSON.stringify(data.schema, null, 2),
   usage: () => '',
 };
@@ -58,5 +58,6 @@ export function formatText(result: CommandResult<unknown>): string {
   const formatter = FORMATTERS[result.command] as ((data: unknown) => string) | undefined;
   const body = formatter === undefined ? '' : formatter(result.data);
   const problems = result.problems.flatMap((problem) => [`FAIL ${problem.message}`, `  Fix: ${problem.fix}`]);
-  return [body, ...problems].filter((part) => part.length > 0).join('\n');
+  const notes = (result.notes ?? []).flatMap((note) => [`NOTE ${note.message}`, `  Fix: ${note.fix}`]);
+  return [body, ...problems, ...notes].filter((part) => part.length > 0).join('\n');
 }

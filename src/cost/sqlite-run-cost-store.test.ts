@@ -82,4 +82,11 @@ describe('SqliteRunCostStore.since', () => {
 
     expect(store.since(30)).toEqual([]);
   });
+
+  it('should count the window back from the given clock when one is passed', () => {
+    const store = new SqliteRunCostStore(':memory:');
+    store.record({ ...ROW, finishedAt: '2020-01-01T00:00:00.000Z' });
+
+    expect(store.since(30, new Date('2020-01-15T00:00:00.000Z')).map((row) => row.finishedAt)).toEqual(['2020-01-01T00:00:00.000Z']);
+  });
 });

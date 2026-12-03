@@ -230,3 +230,30 @@ describe('gatewayEnv', () => {
     expect(gatewayEnv(file, cwd, { PATH: '/usr/bin' }).PORT).toBeUndefined();
   });
 });
+
+describe('gatewayEnv with FACTORY_DEFINITION', () => {
+  const SECRET = 'svc-test-webhook-secret-not-real-0123456789';
+  function folderWith(envText: string, definition?: string): string {
+    const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'factory-svc-def-'));
+    fs.writeFileSync(path.join(dir, '.env'), envText);
+    if (definition !== undefined) fs.writeFileSync(path.join(dir, 'factory.json'), definition);
+    return dir;
+  }
+
+  it('should hand the gateway the absolute definition path and none of its values', () => {
+    const dir = folderWith(`WEBHOOK_SECRET=${SECRET}\nFACTORY_DEFINITION=factory.json\n`, '{"schemaVersion":1,"name":"acme-widgets","limits":{"changeRisk":"note"}}');
+
+    const env = gatewayEnv(path.join(dir, '.env'), dir, { PATH: '/usr/bin' });
+
+    expect({ definition: env.FACTORY_DEFINITION, changeRisk: env.CHANGE_RISK_MODE }).toEqual({ definition: path.join(dir, 'factory.json'), changeRisk: undefined });
+  });
+
+  it('should refuse with 422 and the validate Fix when the definition is invalid', () => {
+    const dir = folderWith(`WEBHOOK_SECRET=${SECRET}\nFACTORY_DEFINITION=factory.json\n`, '{"schemaVersion":1,"name":"acme-widgets","limits":{"changeRisk":"nope"}}');
+    const file = path.join(dir, 'factory.json');
+
+    expect(() => gatewayEnv(path.join(dir, '.env'), dir, { PATH: '/usr/bin' })).toThrow(
+      expect.objectContaining({ status: 422, message: `FACTORY_DEFINITION (${file}): limits.changeRisk: Invalid option: expected one of "off"|"note"|"hold"`, fix: `npm run factory -- definition validate --file '${file}'   # lists each field to change` }),
+    );
+  });
+});

@@ -1,4 +1,5 @@
-import { contextEnv, readableByOthers, readEnvFile, retiredEnvFile } from '../env-file';
+import { definitionFindings } from '../definition-findings';
+import { readableByOthers, readEnvFile, retiredEnvFile, settingsLayers } from '../env-file';
 import { exampleFor, secretFix, setFix } from '../fixes';
 import { configIssues, findSetting, listSettings, looksSecretByName } from '../settings';
 import type { CliContext, CommandResult, Problem } from '../types';
@@ -6,6 +7,8 @@ import type { CliContext, CommandResult, Problem } from '../types';
 export interface ConfigCheckData {
   envFile: { path: string; exists: boolean };
   valid: boolean;
+  /** False when FACTORY_DEFINITION names a file that cannot be used; the other settings are then checked without it. */
+  definitionValid: boolean;
   checked: number;
 }
 
@@ -70,7 +73,10 @@ export function configCheck(context: CliContext): CommandResult<ConfigCheckData>
   const problems: Problem[] = [];
   if (file.error !== undefined) problems.push({ message: `cannot read ${file.path} (${file.error})`, fix: `ls -l ${file.path}` });
   problems.push(...fileProblems(file.values, file.path), ...placeProblems(file.path, context.cwd));
-  const issues = configIssues(contextEnv(context));
+  const layer = settingsLayers(context.envFile, context.env, context.cwd);
+  const definition = definitionFindings(layer, context.env);
+  problems.push(...definition.problems);
+  const issues = configIssues(layer.env);
   for (const issue of issues) {
     const rule = RULE_FIXES.find((candidate) => candidate.match.test(issue));
     const key = rule?.key ?? keyOf(issue);
@@ -79,7 +85,8 @@ export function configCheck(context: CliContext): CommandResult<ConfigCheckData>
   return {
     command: 'config check',
     exitCode: problems.length > 0 ? 1 : 0,
-    data: { envFile: { path: file.path, exists: file.exists }, valid: issues.length === 0, checked: listSettings().length },
+    data: { envFile: { path: file.path, exists: file.exists }, valid: issues.length === 0 && definition.problems.length === 0, definitionValid: definition.problems.length === 0, checked: listSettings().length },
     problems,
+    notes: definition.notes,
   };
 }

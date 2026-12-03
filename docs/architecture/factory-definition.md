@@ -2,7 +2,21 @@
 
 One versioned JSON file that says what the factory runs: the repository and its checks, intake, agents, review, models, automations and limits. A team keeps it in the repository and changes it by pull request. See [ADR 0126](../decisions/0126-factory-definition.md).
 
-**The gateway does not read it yet.** Today you can write it, check it and export its JSON Schema. The settings in the shell and `.env` are still what the gateway uses. A later change will map the file onto those settings at startup, with the shell and `.env` winning on a clash and `doctor` reporting each clash.
+## Using it
+
+Set `FACTORY_DEFINITION=factory.json` in the shell or `.env`. A relative path is taken from the current folder of the command that reads it: the folder you run `npm start`, `npm run dev` or `npm run factory -- …` in. The console (`npm run ui`) resolves it from the folder `npm run ui` starts in and hands the gateway the absolute path. Blank, the default, means the gateway reads no definition. When it is set, the gateway reads the file at startup and fills the settings from it before checking them. An invalid file stops the gateway with every problem listed as `FACTORY_DEFINITION (/absolute/path/factory.json): <field path>: <reason>`. The other settings are checked only after the file is fixed, so their errors show on the next start. `config check` checks both at once.
+
+| Order (first wins) | Source |
+| --- | --- |
+| 1 | the shell |
+| 2 | `.env` (or `FACTORY_ENV_FILE`) |
+| 3 | `factory.json` named by `FACTORY_DEFINITION` |
+| 4 | the code defaults in `src/config/env.ts` |
+
+- A blank value in the shell or `.env` counts as not set, so the definition fills it. `none` is a value and wins.
+- `HOOKS_ENABLED` is the exception: the hooks from the definition and from the shell or `.env` are merged, so a local line cannot drop the `protected-paths` hook that `limits.protectedPaths` turns on.
+- `npm run factory -- config show` prints `definition` in the FROM column for each value taken from the file. `config check` and `doctor` print a `NOTE` for each setting the shell or `.env` sets over the file, with a Fix line; it is not a failure.
+- The startup log line `factory definition loaded` gives the definition name and how many settings it applied and how many the shell or `.env` overrode. Values are never logged.
 
 ## Rules
 
@@ -69,4 +83,5 @@ Model keys, webhook secrets and tokens have no field on purpose.
 - `src/definition/schema.ts`: `factoryDefinitionSchema`. Ids come from the same lists the settings use.
 - `src/definition/to-settings.ts`: `definitionToSettings`, the mapping above. A test feeds the example's output through `loadConfig`.
 - `src/definition/load.ts`: `loadDefinition` and `parseDefinition`.
+- `src/definition/apply.ts`: `mergeDefinitionSettings`, the one merge the gateway, the CLI and the console use, and `layerDefinition`, which reads `FACTORY_DEFINITION`.
 - `src/cli/commands/definition.ts`: the two commands.

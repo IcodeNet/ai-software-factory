@@ -18,7 +18,7 @@ The sample's first attempt fails on purpose, so you see verify, repair, review, 
 ## B. Run it on your own repository
 
 1. Set up: `cp .env.example .env`, then put a `WEBHOOK_SECRET` (at least 16 characters) in your shell or in `.env`.
-2. Point it at your repository and checks: `REPO_PATH`, `VERIFY_COMMANDS`, and `PREPARE_COMMANDS` if the worktree needs an install first.
+2. Point it at your repository and checks: `REPO_PATH`, `VERIFY_COMMANDS`, and `PREPARE_COMMANDS` if the worktree needs an install first. A team can keep these in a reviewed `factory.json` instead and set `FACTORY_DEFINITION=factory.json` ([factory definition](../architecture/factory-definition.md)).
 3. Choose a model host (a local server by default, see [local models](../runbooks/local-models.md)) and install the coding agent runner you chose.
 4. Choose delivery: a pushed branch only (the default), or a pull request through your code host's CLI.
 5. Check and start:

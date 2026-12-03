@@ -19,6 +19,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
   LOG_LEVEL: { group: 'server', type: 'enum', description: 'Log level, or silent.' },
   REQUEST_BODY_LIMIT: { group: 'server', type: 'size', description: 'Largest webhook body; bigger bodies get 413.' },
   SHUTDOWN_TIMEOUT_MS: { group: 'server', type: 'integer', description: 'How long a stop signal waits for the running ticket.' },
+  FACTORY_DEFINITION: { group: 'server', type: 'path', description: 'A factory.json read at startup under the shell and .env; blank means none.' },
   WEBHOOK_SECRET: { group: 'webhook', type: 'string', secret: true, description: 'Signing key for webhooks, at least 16 characters.' },
 
   DECISION_PROVIDER: { group: 'decision', type: 'enum', description: 'Decision adapter id.' },

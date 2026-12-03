@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { factoryDefinitionSchema, type FactoryDefinition } from './schema';
 
 export const MAX_DEFINITION_FILE_BYTES = 64 * 1024;
+export const FILE_NOT_FOUND = '(root): file not found';
 
 export type DefinitionLoadResult = { ok: true; definition: FactoryDefinition } | { ok: false; problems: string[] };
 
@@ -30,7 +31,7 @@ export function loadDefinition(file: string): DefinitionLoadResult {
   try {
     stat = fs.lstatSync(file);
   } catch {
-    return { ok: false, problems: ['(root): file not found'] };
+    return { ok: false, problems: [FILE_NOT_FOUND] };
   }
   if (!stat.isFile()) return { ok: false, problems: ['(root): not a regular file (links and folders are refused)'] };
   if (stat.size > MAX_DEFINITION_FILE_BYTES) return { ok: false, problems: [`(root): file is ${stat.size} bytes; the limit is ${MAX_DEFINITION_FILE_BYTES}`] };

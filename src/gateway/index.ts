@@ -3,6 +3,7 @@ import { wireScans } from '../scan/wire';
 import '../lib/node-guard';
 import { explainSystemError } from '../lib/explain-error';
 import { loadEnvFiles } from '../lib/load-env';
+import { layerDefinition } from '../definition/apply';
 import type { Server } from 'node:http';
 import { streamCommand } from '../adapters/agent/stream-command';
 import { buildAgentRunner, buildDecision, buildModels } from '../adapters/registry';
@@ -92,8 +93,11 @@ function closeServer(server: Server): Promise<void> {
 
 function main(): void {
   const loaded = loadEnvFiles();
+  const definition = layerDefinition(process.env, process.cwd());
   let config: Config;
   try {
+    if (definition.state === 'invalid') throw new ConfigError(definition.problems);
+    Object.assign(process.env, definition.env);
     config = loadConfig(process.env);
   } catch (error) {
     if (error instanceof ConfigError) {
@@ -104,6 +108,7 @@ function main(): void {
   }
 
   const logger = createLogger(config.LOG_LEVEL);
+  if (definition.state === 'loaded') logger.info({ name: definition.name, applied: definition.applied.length, overridden: definition.overridden.length }, 'factory definition loaded');
   if (loaded.retired !== undefined) logger.warn({ file: loaded.retired.path, fix: loaded.retired.fix }, 'factory.env is no longer read: its settings belong in .env');
   if (config.scansDisabled.length > 0) logger.warn({ problems: config.scansDisabled, fix: 'npm run factory -- doctor' }, 'scans are off: SCAN_ENABLED=true but the scan setup is not finished');
   let wired: ReturnType<typeof wire>;
@@ -152,7 +157,7 @@ function main(): void {
     bodyLimit: config.REQUEST_BODY_LIMIT,
     isReady: () => !shuttingDown && repoReady && memory.isHealthy(),
     templates: intake.templates,
-    events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress() },
+    events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress(), metrics: { jobs: durability.ledger, runEvents: intake.eventLog, costs: config.COST_PRICING_PATH === undefined ? undefined : cost, retention: { jobsDays: config.JOB_LEDGER_ENABLED ? config.JOB_LEDGER_RETENTION_DAYS : undefined, eventsDays: config.EVENTS_RETENTION_DAYS } } },
     inbound: { sources: edges.sources, submit: edges.submitEvent },
     extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), prTemplatesRouter(config.PR_TEMPLATES_DIR)],
     intake: durability.intake,

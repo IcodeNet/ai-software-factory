@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
+import { makeMockDefinitionFile } from '../__mocks__/makeMockDefinitionFile.mock';
 import { makeMockDoctorCommandDeps, makeMockRunner } from '../__mocks__/makeMockDoctorCommandDeps.mock';
 import { doctorCommand } from './doctor';
 
@@ -40,5 +42,28 @@ describe('doctorCommand', () => {
 
     expect(result.exitCode).toBe(1);
     expect(result.problems[0]?.fix).toBe('npm run factory -- config check');
+  });
+
+  it('should note a shell value that wins over the definition and still exit 0', async () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', CHANGE_RISK_MODE: 'hold' } });
+    makeMockDefinitionFile(context.cwd);
+
+    const result = await doctorCommand(context, makeMockDoctorCommandDeps());
+
+    expect({ exitCode: result.exitCode, notes: result.notes }).toEqual({
+      exitCode: 0,
+      notes: [{ key: 'CHANGE_RISK_MODE', message: 'CHANGE_RISK_MODE is set in the shell and wins over factory.json (acme-widgets)', fix: 'unset CHANGE_RISK_MODE   # lets factory.json decide; keep it to override on purpose' }],
+    });
+  });
+
+  it('should exit 1 with a shell unset Fix when the shell names a missing definition', async () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json' } });
+
+    const result = await doctorCommand(context, makeMockDoctorCommandDeps());
+
+    expect({ exitCode: result.exitCode, problem: result.problems[0] }).toEqual({
+      exitCode: 1,
+      problem: { key: 'FACTORY_DEFINITION', message: `FACTORY_DEFINITION (${path.join(context.cwd, 'factory.json')}): (root): file not found`, fix: 'unset FACTORY_DEFINITION   # or create the file it names' },
+    });
   });
 });

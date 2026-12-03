@@ -104,9 +104,9 @@ export class SqliteRunCostStore {
   }
 
   /** Every run finished in the last `days` days, oldest first: the shape a day/week/month chart needs. [] on a fresh file. */
-  since(days: number): RunCostRow[] {
+  since(days: number, now: Date = new Date()): RunCostRow[] {
     if (!tableExists(this.db, 'run_costs')) return [];
-    const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+    const cutoff = new Date(now.getTime() - days * 86_400_000).toISOString();
     return this.db
       .prepare<[string], DbRow>('SELECT * FROM run_costs WHERE finished_at >= ? ORDER BY finished_at ASC, rowid ASC')
       .all(cutoff)
