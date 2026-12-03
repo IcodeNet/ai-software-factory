@@ -1,6 +1,7 @@
 import { parse } from 'dotenv';
 import fs from 'node:fs';
 import path from 'node:path';
+import { layerDefinition, type DefinitionLayer } from '../definition/apply';
 
 export const DEFAULT_ENV_FILE = '.env';
 
@@ -36,14 +37,19 @@ export function effectiveEnv(file: EnvFile, env: NodeJS.ProcessEnv): Record<stri
   return { ...file.values, ...env };
 }
 
-/** The one settings file with the shell on top: the order the gateway, the CLI and the UI all use. */
-export function settingsEnv(envFile: string, shellEnv: NodeJS.ProcessEnv): Record<string, string | undefined> {
-  return effectiveEnv(readEnvFile(envFile), shellEnv);
+/** The shell over the one settings file over FACTORY_DEFINITION: the order the gateway, the CLI and the UI all use. */
+export function settingsLayers(envFile: string, shellEnv: NodeJS.ProcessEnv, cwd: string = process.cwd()): DefinitionLayer {
+  return layerDefinition(effectiveEnv(readEnvFile(envFile), shellEnv), cwd);
 }
 
-/** The merged settings for one CLI or UI context; the shell wins over the file. */
-export function contextEnv(context: { envFile: string; env: NodeJS.ProcessEnv }): Record<string, string | undefined> {
-  return settingsEnv(context.envFile, context.env);
+/** The merged settings; an invalid definition adds nothing here, and `config check` and `doctor` report it. */
+export function settingsEnv(envFile: string, shellEnv: NodeJS.ProcessEnv, cwd: string = process.cwd()): Record<string, string | undefined> {
+  return settingsLayers(envFile, shellEnv, cwd).env;
+}
+
+/** The merged settings for one CLI or UI context. */
+export function contextEnv(context: { envFile: string; env: NodeJS.ProcessEnv; cwd?: string }): Record<string, string | undefined> {
+  return settingsEnv(context.envFile, context.env, context.cwd);
 }
 
 /**

@@ -66,6 +66,6 @@ describe('definition commands through runCli', () => {
 
     const { result } = await runCli(['definition', 'validate'], {}, context.cwd);
 
-    expect({ exitCode: result.exitCode, text: formatText(result) }).toEqual({ exitCode: 0, text: `ok: ${path.join(context.cwd, 'factory.json')} is a valid factory definition (acme-widgets); the gateway does not read it yet` });
+    expect({ exitCode: result.exitCode, text: formatText(result) }).toEqual({ exitCode: 0, text: `ok: ${path.join(context.cwd, 'factory.json')} is a valid factory definition (acme-widgets); set FACTORY_DEFINITION to it for the gateway to read it` });
   });
 });

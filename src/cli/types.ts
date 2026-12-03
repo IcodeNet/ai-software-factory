@@ -18,6 +18,8 @@ export interface CommandResult<T> {
   exitCode: ExitCode;
   data: T;
   problems: Problem[];
+  /** Worth knowing but not a failure, such as a local value winning over factory.json. */
+  notes?: Problem[];
 }
 
 /** Thrown for input the command cannot act on; the runner turns it into exit code 2. */
