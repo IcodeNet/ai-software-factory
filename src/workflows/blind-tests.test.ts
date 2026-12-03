@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BLIND_TEST_FILE, blindTestTask } from './blind-tests';
+
+vi.mock('../lib/untrusted-text', async (importOriginal) => (await import('../lib/__mocks__/makeMockUntrustedText.mock.js')).withFixedNonce(await importOriginal()));
 
 const ITEM = { id: 'T-1', title: 'Add a cost summary', description: 'Group run costs by day.', acceptanceCriteria: '' };
 
@@ -9,6 +11,10 @@ describe('blindTestTask', () => {
 
     expect(task).toContain('Ticket T-1: Add a cost summary');
     expect(task).toContain('Requirements:\nGroup run costs by day.');
+  });
+
+  it('should fence the ticket text as untrusted when it builds the task', () => {
+    expect(blindTestTask(ITEM, BLIND_TEST_FILE)).toContain('<<<UNTRUSTED-n0nce000 ticket\nTicket T-1: Add a cost summary\nRequirements:\nGroup run costs by day.\nUNTRUSTED-n0nce000>>>');
   });
 
   it('should use the acceptance criteria instead of the description when the ticket has them', () => {

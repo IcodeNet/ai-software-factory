@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { DecisionAnswer, DecisionPort, DecisionQuestion } from '../../ports/decision';
 import { DecisionUnavailableError } from '../../ports/decision';
 import type { TieredModels } from '../../ports/model';
+import { untrustedBlock } from '../../lib/untrusted-text';
 
 /**
  * Asks a (local) text model for strict JSON answers to the typed questions.
@@ -19,7 +20,7 @@ export function buildPrompt(state: Record<string, string>, questions: Record<str
   return [
     'You are a strict classifier. Reply with one JSON object only, no prose.',
     'State:',
-    JSON.stringify(state),
+    untrustedBlock('decision state', JSON.stringify(state)),
     'Questions:',
     ...lines,
     `Reply shape: {${Object.keys(questions).map((name) => `"${name}": {...}`).join(', ')}}`,

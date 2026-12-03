@@ -7,6 +7,8 @@ import { CITED_DIAGNOSIS, makeMockDefectEvent, makeMockDefectResponderDeps, MOCK
 import { assertInsideRepo, checkDiagnosis, defectResponderFactory, extractJson, hypothesisTemperature, pickHypothesis, runDefectResponder, WorktreeEscapeError, type DefectFix } from './defect-responder';
 import { FixedRetriever, InMemoryNotify, InMemoryTicket, ScriptedModel } from './defect-responder-fakes';
 
+vi.mock('../lib/untrusted-text', async (importOriginal) => (await import('../lib/__mocks__/makeMockUntrustedText.mock.js')).withFixedNonce(await importOriginal()));
+
 const OPTIONS = { logger: makeMockLogger() };
 
 let gates: SqliteGateStore | undefined;
@@ -60,6 +62,14 @@ describe('extractJson', () => {
 });
 
 describe('runDefectResponder', () => {
+  it('should fence the reported title and body as untrusted when it asks the model', async () => {
+    const model = new ScriptedModel([CITED_DIAGNOSIS]);
+
+    await runDefectResponder(makeMockDefectEvent(), makeMockDefectResponderDeps({ model }), OPTIONS);
+
+    expect(model.prompts[0]).toContain('<<<UNTRUSTED-n0nce000 defect report\nDefect: Stale prices shown after region switch\nDetails: Customers in the north region see south region prices from the cache.');
+  });
+
   it('should not trigger when the event is a ticket', async () => {
     const result = await runDefectResponder(makeMockDefectEvent({ kind: 'ticket' }), makeMockDefectResponderDeps(), OPTIONS);
 
