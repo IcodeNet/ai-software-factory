@@ -52,7 +52,7 @@ One ticket, step by step: the signature is checked and the ticket queued; triage
 The factory is being brought level with the best software factory platforms while keeping the safety layers above. In order:
 
 1. **Factory as code:** one versioned definition file for the repositories, workflows, agents, automations and limits, changed by pull request. `factory.json` has a schema, an example and `npm run factory -- definition validate`, and the gateway reads it at startup when `FACTORY_DEFINITION` names it, under the shell and `.env` ([factory-definition.md](../architecture/factory-definition.md)).
-2. **Stages as data:** workflows as a stage graph with checkpoints, including a plan or spec stage with a person.
+2. **Stages as data:** workflows as a stage graph with checkpoints, including a plan or spec stage with a person. Design proposed in [ADR 0130](../decisions/0130-stages-as-data.md).
 3. **Measurement:** run-level scorers, autonomy and cycle-time figures, and benchmarks that compare models and agents on the same tickets (seeded from the golden replay).
 4. **Self-improvement:** repeated failures turn into proposed pull requests against the factory's own definition.
 5. **Back office:** one "waiting on you" inbox, autonomy and cost-per-PR cards, run trees and scorers in the console.
