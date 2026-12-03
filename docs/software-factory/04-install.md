@@ -43,7 +43,7 @@ The image runs as a non-root user; agents run as child processes inside the cont
 
 ## D. In the cloud
 
-`infra/main.bicep` creates a container app with logs, a registry, a managed identity, a key vault for secrets and a file share for data. It can scale to zero between tickets. The model endpoint is one you run. Steps: [Deploy to Azure](../runbooks/deploy-to-azure.md) (marked unverified until run on a real subscription). Running cost: [ADR 0100](../decisions/0100-running-cost.md).
+`infra/main.bicep` creates a container app with logs, a registry, a managed identity, a key vault for secrets and a file share for data. It can scale to zero between tickets (off by default: one replica, always on; set `scaleQueueName`). The model endpoint is one you run. Steps: [Deploy to Azure](../runbooks/deploy-to-azure.md) (marked unverified until run on a real subscription). Running cost: [ADR 0100](../decisions/0100-running-cost.md).
 
 ## After installing
 

@@ -17,7 +17,7 @@ Screen by screen: [The console](../guide/screens.md). Logs are structured JSON l
 
 ## What to watch each week
 
-1. **Delivered share:** finished tickets that left a branch or pull request you can use. The Dashboard shows it.
+1. **Delivered share:** finished tickets that left a branch or pull request you can use. The Dashboard shows it for the newest 50 jobs it loads.
 2. **Needs a person:** tickets held at a gate or quarantined. Each should have an owner and a decision.
 3. **Repeat faults:** the same fault code again and again usually means a setup gap (a red baseline, a missing install step) rather than a bad ticket.
 4. **Cost per run and the spending limit:** the Cost screen.

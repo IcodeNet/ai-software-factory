@@ -9,9 +9,9 @@ The problem it solves: coding agents make code cheap to write, but reviewing and
 ## Who benefits, and how
 
 - **Engineering leaders and CTOs** get a number to show ROI: cost per PR, cycle time, acceptance rate and intervention rate. They also get one place to govern all agent activity.
-- **Developers** lose the routine tickets and review instead of typing. They can also hand a piece of work from their own coding agent to the factory, take it back to finish locally, and hand it back again.
-- **Ops and SRE**: an alert becomes a diagnosed ticket and then a fix. For example, an error monitor reports a server crash, triage judges the fix to be simple, an agent writes and checks the fix, and a reviewer looks at the PR before it merges. This factory's defect responder already does this.
-- **Regulated clients** (fintech, councils, solicitors) get audit trails, human gates and control over their data: they can run their own models and hosting, and choose that nothing is kept for training.
+- **Developers** lose the routine tickets and review instead of typing. They can also hand a piece of work from their own coding agent to the factory, take it back to finish locally, and hand it back again (offered by some factory platforms; planned here).
+- **Ops and SRE**: an alert becomes a diagnosed ticket and then a fix. For example, an error monitor reports a server crash, triage judges the fix to be simple, an agent writes and checks the fix, and a reviewer looks at the PR before it merges. With a routing rule, this factory's defect responder does a version of this: it diagnoses with citations, a person confirms, then the ticket pipeline makes the fix.
+- **Regulated clients** (fintech, councils, solicitors) get audit trails, human gates and control over their data: they can run their own models and hosting (this factory runs local models by default).
 - **Small businesses**: a small team can keep up with maintenance the way a much bigger one would.
 
 ## Realistic numbers

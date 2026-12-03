@@ -4,7 +4,7 @@ A software factory pays off when a team has a steady backlog of routine, well-de
 
 ## CTO and head of engineering
 
-- **One number for agent ROI.** Cost per delivered change, against the hours a person would have spent. The factory prices every run from your own price list (agents and its own model calls), so the figure comes from your rates, not a vendor's.
+- **Numbers for agent ROI.** Today: cost per run, priced from your own price list (agents and the factory's own model calls), and the share of finished tickets that delivered a usable change. Planned: median cost per pull request and autonomy. Comparing that with the hours a person would have spent is yours to do.
 - **One place to govern agents.** Instead of every developer running their own agent with their own keys, agents run in one place with fenced permissions, an audit trail, a spending limit and a stop switch.
 - **No lock-in.** Model host, coding agent and code host are adapters. A better or cheaper model is a settings change.
 - **Data stays where you put it.** Local models by default; your own cloud if you deploy; secrets masked before anything is stored.
@@ -12,7 +12,7 @@ A software factory pays off when a team has a steady backlog of routine, well-de
 ## Engineering lead
 
 - **The queue moves.** Small tickets (a doc fix, a missing null check, a config tweak) stop waiting for someone with time.
-- **Predictable quality.** Nothing reaches a pull request without your own tests, your own build and a review. A red repository stops the factory before it spends anything.
+- **Predictable quality.** Nothing reaches a pull request without your own tests, your own build and a review (with the default rule-based review, the pull request tells a person to review it in full). A red repository stops the factory before it spends anything.
 - **A clear hand-off.** Every ticket ends with one line: the pull request, the branch, or why it was held, and on what step.
 
 ## Developer
@@ -35,7 +35,7 @@ A software factory pays off when a team has a steady backlog of routine, well-de
 ## Finance and the business owner
 
 - **Known cost.** A spending limit per day, week or month, and a cost screen split by agents and the factory's own calls.
-- **Low running cost.** Free local defaults; in the cloud the service can scale to zero between tickets.
+- **Low running cost.** Free local defaults; in the cloud the service can scale to zero between tickets (off by default; set `scaleQueueName`).
 - **Small teams punch above their weight:** routine maintenance keeps moving without new hires.
 
 ## How to measure it
@@ -53,7 +53,7 @@ A software factory pays off when a team has a steady backlog of routine, well-de
 
 ## Adopting it in stages
 
-1. **Crawl:** one safe use, such as review-only or the defect responder's diagnosis, on one repository, with branch-only delivery.
+1. **Crawl:** one safe use on one repository, such as the defect responder's diagnosis behind a human gate, or branch-only ticket-to-PR on a docs repository.
 2. **Walk:** the full ticket-to-PR loop on a low-risk repository (docs, an internal tool), with templates and a review panel.
 3. **Run:** more repositories, routing rules for alerts, scans that find work, and a spending limit per team.
 

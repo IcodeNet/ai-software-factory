@@ -37,7 +37,7 @@ One ticket, step by step: the signature is checked and the ticket queued; triage
 2. **Baseline check.** If your checks already fail, no agent starts.
 3. **Fenced agents.** The agent gets no gateway secrets, works in its own worktree, and a change outside its persona's allowed paths is refused.
 4. **Your tests and build.** They must pass after the change.
-5. **Review gate.** A score, or a panel of reviewer agents, must approve the diff. A second model can review the first.
+5. **Review gate.** A score, or a panel of reviewer agents, must approve the diff. A different agent can review the first. With the default rule-based decision adapter, review only blocks empty diffs and obvious secrets, and the pull request says a person must review it in full.
 6. **A person decides.** The factory never merges. Risky steps wait at a human gate. Failed work stays on a quarantine branch.
 
 ## Design choices
@@ -59,6 +59,6 @@ The factory is being brought level with the best software factory platforms whil
 6. **Intake and write-back:** chat tools as sources, results posted back to the ticket, watching the factory's own pull requests after they open, and a way for a local coding agent to hand work to the factory and take it back.
 7. **Scale:** parallel runs, container sandboxes, cached setup per repository and preview links.
 
-## Working with an HQ
+## Working with an HQ (planned)
 
-The factory is built to sit under an "HQ": a repository that holds a company's plans, decisions and status for both people and agents. HQ sends routine, well-shaped work to the factory and keeps complex work for agent sessions; the factory reports finished work and anything waiting on a person back to HQ. Each product also works on its own.
+The factory is planned to sit under an "HQ": a repository that holds a company's plans, decisions and status for both people and agents. HQ sends routine, well-shaped work to the factory and keeps complex work for agent sessions; the factory would report finished work and anything waiting on a person back to HQ. None of this link exists in the code yet; each product works on its own today.
