@@ -13,7 +13,7 @@ import { configSet, configUnset } from '../cli/commands/config-set';
 import { demoCommand } from '../cli/commands/demo';
 import { doctorCommand } from '../cli/commands/doctor';
 import { contextEnv, settingsEnv } from '../cli/env-file';
-import { secretFix } from '../cli/fixes';
+import { gatewaySecretFix, secretFix } from '../cli/fixes';
 import { listSettings, maskUrlCredentials } from '../cli/settings';
 import type { CliContext, CommandResult } from '../cli/types';
 import { secretsMatch } from '../lib/secret-compare';
@@ -211,6 +211,8 @@ function upstreamHeaders(token: string, lastEventId: string | undefined): Record
 
 const TOKEN_MISMATCH_FIX = 'the gateway refused the token: the ui and the gateway must hold the SAME EVENTS_READ_TOKEN. Export the gateway\'s value in the shell that starts the ui, then restart the ui';
 
+const GATEWAY_NO_READ_ROUTES = 'the gateway does not serve its read-only routes: EVENTS_READ_TOKEN is not set in the shell that started the gateway';
+
 /** Upstream body text is passed through as JSON when it parses, so the browser sees the gateway's own `{error}` shapes. */
 async function relayJson(res: Response, upstream: globalThis.Response): Promise<void> {
   const text = await upstream.text();
@@ -218,7 +220,10 @@ async function relayJson(res: Response, upstream: globalThis.Response): Promise<
   try {
     const body: unknown = JSON.parse(text);
     const gatewayRefusedToken = upstream.status === 401 && typeof body === 'object' && body !== null && !('fix' in body);
-    res.json(gatewayRefusedToken ? { ...body, fix: TOKEN_MISMATCH_FIX } : body);
+    /** The gateway's catch-all 404 body: its read routes are only mounted when it holds EVENTS_READ_TOKEN. A route's own 404 (such as `run not found`) is passed through. */
+    const gatewayHasNoReadRoutes = upstream.status === 404 && typeof body === 'object' && body !== null && 'error' in body && body.error === 'not found' && !('fix' in body);
+    if (gatewayHasNoReadRoutes) res.json({ error: GATEWAY_NO_READ_ROUTES, fix: gatewaySecretFix('EVENTS_READ_TOKEN') });
+    else res.json(gatewayRefusedToken ? { ...body, fix: TOKEN_MISMATCH_FIX } : body);
   } catch {
     res.json({ error: `gateway answered ${upstream.status} with a non-JSON body` });
   }
@@ -344,6 +349,22 @@ function costProxyRouter(options: ProxyOptions): express.Router {
     const token = readToken(options.envFile, options.env) ?? '';
     try {
       await relayJson(res, await options.fetchImpl(`${base}/cost/summary?${query.toString()}`, { headers: upstreamHeaders(token, undefined), signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) }));
+    } catch {
+      gatewayUnreachable(res, options.gatewayUrl);
+    }
+  });
+  return router;
+}
+
+/** The gateway's `/pr-templates` sits behind the read token too, so the Setup picker sends it the same way. */
+function prTemplatesProxyRouter(options: ProxyOptions): express.Router {
+  const router = express.Router();
+  const base = options.gatewayUrl.replace(/\/$/, '');
+  router.use(requireUiReadToken(options, 'PR template picker'));
+  router.get('/', async (_req, res) => {
+    const token = readToken(options.envFile, options.env) ?? '';
+    try {
+      await relayJson(res, await options.fetchImpl(`${base}/pr-templates`, { headers: upstreamHeaders(token, undefined), signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) }));
     } catch {
       gatewayUnreachable(res, options.gatewayUrl);
     }
@@ -521,15 +542,7 @@ export function createUiApp(options: UiServerOptions): express.Express {
 
   app.use('/api/monitor', monitorRouter({ gatewayUrl: options.gatewayUrl, env: options.context.env, envFile: options.context.envFile, cwd: options.context.cwd, fetchImpl: options.fetchImpl ?? fetch }));
   app.use('/api/cost', costProxyRouter({ gatewayUrl: options.gatewayUrl, env: options.context.env, envFile: options.context.envFile, cwd: options.context.cwd, fetchImpl: options.fetchImpl ?? fetch }));
-  app.get('/api/pr-templates', async (_req, res) => {
-    const fetchImpl = options.fetchImpl ?? fetch;
-    try {
-      const upstream = await fetchImpl(`${options.gatewayUrl.replace(/\/$/, '')}/pr-templates`, { signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) });
-      res.status(upstream.status).json(await upstream.json());
-    } catch {
-      res.status(502).json({ error: 'could not reach the gateway' });
-    }
-  });
+  app.use('/api/pr-templates', prTemplatesProxyRouter({ gatewayUrl: options.gatewayUrl, env: options.context.env, envFile: options.context.envFile, cwd: options.context.cwd, fetchImpl: options.fetchImpl ?? fetch }));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'no such api route' });

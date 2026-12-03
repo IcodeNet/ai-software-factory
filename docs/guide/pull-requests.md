@@ -39,7 +39,7 @@ A template swaps the built-in body for your company's own wording.
 
 1. Make a folder of Markdown files, one per template. A sample is in `pr-templates/standard.md`. A file named `README.md` is not listed.
 2. Point the factory at it: `npm run factory -- config set PR_TEMPLATES_DIR=./pr-templates`.
-3. Pick one. On the Setup screen, the PR template picker lists the real files in that folder. Or run `npm run factory -- config set PR_TEMPLATE=standard`. Use the file name without `.md`.
+3. Pick one. On the Setup screen, the PR template picker lists the real files in that folder. It reads them from the gateway, so it needs the same `EVENTS_READ_TOKEN` in the shell that starts the gateway and the shell that starts the console; if it is missing, the picker shows the fix. Or run `npm run factory -- config set PR_TEMPLATE=standard`. Use the file name without `.md`.
 4. In the file, write placeholders in double braces. They are filled in as plain text: `{{ticketId}}`, `{{title}}`, `{{attempts}}`, `{{healed}}`, `{{reviewProvider}}`, `{{reviewFeedback}}`, `{{reviewNote}}`, `{{riskNote}}`, `{{hookNotes}}` and `{{blindTestNote}}`.
 5. You do not have to use every placeholder. The "checks that passed" evidence is always added at the end.
 

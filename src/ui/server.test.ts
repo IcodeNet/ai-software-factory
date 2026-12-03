@@ -301,9 +301,27 @@ describe('GET /api/pr-templates', () => {
   it('should return the gateway\'s template list', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ templates: ['compliance', 'standard'] }));
 
-    const response = await request(makeApp({ fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect(response.body).toEqual({ templates: ['compliance', 'standard'] });
+  });
+
+  it('should send the read token as a Bearer header when it calls the gateway', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ templates: [] }));
+
+    await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    const headers = fetchImpl.mock.calls[0]?.[1]?.headers as Record<string, string> | undefined;
+    expect([fetchImpl.mock.calls[0]?.[0], headers?.authorization]).toEqual([`${GATEWAY}/pr-templates`, `Bearer ${READ_TOKEN}`]);
+  });
+
+  it('should answer 503 with a fix and skip the gateway when EVENTS_READ_TOKEN is not set', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+
+    const response = await request(makeApp({ fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect([response.status, response.body.error, fetchImpl.mock.calls.length]).toEqual([503, 'EVENTS_READ_TOKEN is not set in .env or the shell that started the ui, so the PR template picker cannot read the gateway', 0]);
+    expect(response.body.fix).toContain('EVENTS_READ_TOKEN');
   });
 
   it('should answer 502 when the gateway cannot be reached', async () => {
@@ -311,7 +329,7 @@ describe('GET /api/pr-templates', () => {
       throw new Error('connect ECONNREFUSED');
     });
 
-    const response = await request(makeApp({ fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/pr-templates').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect(response.status).toBe(502);
   });
@@ -320,6 +338,35 @@ describe('GET /api/pr-templates', () => {
     const response = await request(makeApp()).get('/api/pr-templates').set('Host', HOST);
 
     expect(response.status).toBe(401);
+  });
+});
+
+describe('a read route the gateway does not serve', () => {
+  const GATEWAY_NO_TOKEN_FIX = 'mkdir -p ~/.config/ai-software-factory && { [ -s ~/.config/ai-software-factory/events_read_token ] || (umask 077 && openssl rand -hex 32 > ~/.config/ai-software-factory/events_read_token); } && export EVENTS_READ_TOKEN="$(cat ~/.config/ai-software-factory/events_read_token)"   # set EVENTS_READ_TOKEN in the shell that starts the gateway and restart it; the ui already has it';
+  const NO_READ_ROUTES = 'the gateway does not serve its read-only routes: EVENTS_READ_TOKEN is not set in the shell that started the gateway';
+
+  it('should tell the Cost screen to set the token in the gateway when the gateway answers its catch-all 404', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ error: 'not found' }, { status: 404 }));
+
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/cost/summary').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect([response.status, response.body]).toEqual([404, { error: NO_READ_ROUTES, fix: GATEWAY_NO_TOKEN_FIX }]);
+  });
+
+  it('should tell the Monitor to set the token in the gateway when the gateway answers its catch-all 404', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ error: 'not found' }, { status: 404 }));
+
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/monitor/runs').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect([response.status, response.body]).toEqual([404, { error: NO_READ_ROUTES, fix: GATEWAY_NO_TOKEN_FIX }]);
+  });
+
+  it('should pass a route\'s own 404 through unchanged when a run is not found', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ error: 'run not found' }, { status: 404 }));
+
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/monitor/runs/ticket-to-pr:CHK-1:a1').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect([response.status, response.body]).toEqual([404, { error: 'run not found' }]);
   });
 });
 

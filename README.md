@@ -165,7 +165,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `NODE_ENV` | no | `development` | `development`, `test` or `production`. |
 | `LOG_LEVEL` | no | `info` | pino level: `fatal` … `trace`, or `silent`. |
 | `REQUEST_BODY_LIMIT` | no | `256kb` | Largest webhook body. Bigger bodies get `413`. |
-| `EVENTS_READ_TOKEN` | no | not set | Turns on the read-only `GET /events`, `/runs`, `/runs/:id`, `/jobs`, `/scans` and `/cost/summary` routes. At least 16 characters and different from `WEBHOOK_SECRET`. Sent as a Bearer header. The gateway and `factory ui` must hold the same value. |
+| `EVENTS_READ_TOKEN` | no | not set | Turns on the read-only `GET /events`, `/runs`, `/runs/:id`, `/jobs`, `/scans`, `/metrics/summary`, `/cost/summary` and `/pr-templates` routes. At least 16 characters and different from `WEBHOOK_SECRET`. Sent as a Bearer header. The gateway and `factory ui` must hold the same value. |
 | `EVENTS_RETENTION_DAYS` | no | `30` | How long run events are kept. Older ones are purged at startup. |
 | `TICKET_TEMPLATE_DIR` | no | not set | Folder of ticket templates. When set, incoming tickets that miss required fields get a `400` and are not queued. See [ticket templates](docs/runbooks/ticket-templates.md). |
 | `SOURCE_ADAPTERS` | no | `generic-json` | Comma list of inbound sources: `generic-json`, `file`, `github-issues`, `sentry`, `incident-io`, `jira`, `azure-devops-boards`. Each one listens on `POST /sources/<id>`. |
@@ -376,7 +376,7 @@ After that, `.github/workflows/deploy.yml` builds, pushes and rolls out each com
 - **Input checks.** The body size is capped. Ticket ids must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, so they cannot build odd paths or branch names.
 - **No shell.** Every external command runs through `execFile` with an argument list. Ticket text cannot inject commands.
 - **Least privilege for generated code.** Agents get only their tier's endpoint, model and key. Verify commands get only `PATH` and `HOME`. The webhook secret and `VCS_TOKEN` stay in the gateway; `gh` and `az` get the token only for the one command they run.
-- **Read-only routes.** The gateway listens on every interface, because webhooks must reach it. So `GET /events`, `/runs`, `/runs/:id`, `/jobs`, `/scans` and `/cost/summary` (spend, token counts, run counts and the spending-limit state) all need `EVENTS_READ_TOKEN` as a Bearer header, compared in constant time. With no token set they are not mounted and answer 404 ([ADR 0129](docs/decisions/0129-cost-route-read-token.md)).
+- **Read-only routes.** The gateway listens on every interface, because webhooks must reach it. So `GET /events`, `/runs`, `/runs/:id`, `/jobs`, `/scans`, `/metrics/summary`, `/cost/summary` (spend, token counts, run counts and the spending-limit state) and `/pr-templates` all need `EVENTS_READ_TOKEN` as a Bearer header, compared in constant time. With no token set they are not mounted and answer 404 ([ADR 0129](docs/decisions/0129-cost-route-read-token.md)).
 - **Logs.** pino redacts `Authorization`, cookies, signature and token headers, and any `apiKey` field. Request logs keep only method, URL and status. Ticket text is never logged; only the ticket id is.
 - **Secrets.** Nothing is hardcoded. On Azure, secrets live in Key Vault and are read by the managed identity.
 - **Human gate.** Failed work goes to `quarantine/<ticket>`, never to a PR. A PR approved by the `keyword` review is marked "needs full human review".

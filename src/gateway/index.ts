@@ -29,7 +29,7 @@ import { AzureStorageQueueAdapter } from '../adapters/queue/azure-storage-queue'
 import { runBlindTests } from '../workflows/blind-test-run';
 import { costRouters } from '../cost/http';
 import { loadPrTemplate } from '../pr-templates/loader';
-import { prTemplatesRouter } from '../pr-templates/http';
+import { prTemplatesRouters } from '../pr-templates/http';
 import type { QueuePort } from '../ports/queue';
 import { createAgentReviewGate } from './agent-review';
 import { createFailureClassifier, createReviewGate } from './review';
@@ -159,7 +159,7 @@ function main(): void {
     templates: intake.templates,
     events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress(), metrics: { jobs: durability.ledger, runEvents: intake.eventLog, costs: config.COST_PRICING_PATH === undefined ? undefined : cost, retention: { jobsDays: config.JOB_LEDGER_ENABLED ? config.JOB_LEDGER_RETENTION_DAYS : undefined, eventsDays: config.EVENTS_RETENTION_DAYS } } },
     inbound: { sources: edges.sources, submit: edges.submitEvent },
-    extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), prTemplatesRouter(config.PR_TEMPLATES_DIR)],
+    extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), ...prTemplatesRouters(config.PR_TEMPLATES_DIR, intake.events?.readToken)],
     intake: durability.intake,
     submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item)),
   });
