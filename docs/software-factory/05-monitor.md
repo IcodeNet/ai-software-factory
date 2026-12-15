@@ -6,6 +6,7 @@
 |---|---|---|
 | Is it alive and ready? | `GET /healthz`, `GET /readyz`; the console sidebar | nothing |
 | What is queued, running, done, failed or waiting on a person? | Console **Dashboard** (count tiles, one result line per ticket, "Delivered" filter); `GET /jobs` | `JOB_LEDGER_ENABLED` (on by default), `EVENTS_READ_TOKEN` |
+| What is waiting on me right now? | Console **Dashboard**, "Waiting on you" panel at the top; `GET /inbox` (JSON, read-only; see [Waiting on you](#waiting-on-you)) | `EVENTS_READ_TOKEN`; held runs need `JOB_LEDGER_ENABLED` |
 | What is a run doing right now, and what did it do? | Console **Monitor** (live steps, replay slider); `GET /events`, `/runs`, `/runs/:id` | `EVENTS_READ_TOKEN`, same value for gateway and console |
 | Why did a ticket stop? | The ticket's step trail on the Dashboard: the failed step, the fault code and one sentence of what to do | — |
 | Is the setup still healthy? | Console **Doctor**; `npm run factory -- doctor` | — |
@@ -19,7 +20,7 @@ Screen by screen: [The console](../guide/screens.md). Logs are structured JSON l
 ## What to watch each week
 
 1. **Delivered share:** finished tickets that left a branch or pull request you can use. The Dashboard shows it for the newest 50 jobs it loads; `GET /metrics/summary` gives it over the whole window.
-2. **Needs a person:** tickets held at a gate or quarantined. Each should have an owner and a decision.
+2. **Needs a person:** the "Waiting on you" panel lists gates, quarantined runs and runs held for change risk, oldest first. Each should have an owner and a decision.
 3. **Repeat faults:** the same fault code again and again usually means a setup gap (a red baseline, a missing install step) rather than a bad ticket.
 4. **Cost per run and the spending limit:** the Cost screen.
 5. **Review catch rate and golden replay:** run them after changing models, personas or thresholds. [Review catch rate](../runbooks/review-catch-rate.md), [Golden replay](../runbooks/golden-replay.md)
@@ -54,6 +55,28 @@ curl -s -H "Authorization: Bearer $EVENTS_READ_TOKEN" "http://127.0.0.1:3000/met
 
 The window cannot reach past what is kept: finished jobs leave the ledger after `JOB_LEDGER_RETENTION_DAYS` and events after `EVENTS_RETENTION_DAYS`; a longer window says so in `coverage` and `reasons`. At most 100 000 run events are read, the newest first. The console does not show these figures yet.
 
+## Waiting on you
+
+`GET /inbox` sends the same bearer token as `/jobs` and lists everything waiting on a person, oldest first, derived from the gate store and the job ledger; nothing new is stored ([ADR 0132](../decisions/0132-waiting-on-you-inbox.md)):
+
+```sh
+curl -s -H "Authorization: Bearer $EVENTS_READ_TOKEN" "http://127.0.0.1:3000/inbox"
+```
+
+The answer is `{ items, counts, notes }`. `counts` has one number per kind; `notes` says what is missing, for example that the job ledger is off. Each item has:
+
+| Field | What it is |
+|---|---|
+| `kind` | `gate` (a decision is needed), `quarantined` (a run stopped and its work was kept) or `held-for-risk` (the change risk was high and `CHANGE_RISK_MODE=hold` kept it back) |
+| `ticket`, `title` | the ticket, defect or signal id, and a plain line saying what the work is |
+| `asks` | what you are asked to do, in one sentence |
+| `since` | when it started waiting |
+| `actions` | how to act: a gate's routes (`GET /gates/:id`, `POST /gates/:id/approve` or `/confirm`, `POST /gates/:id/reject`) with the token they need (`GATE_APPROVE_TOKEN`), or for a held run the triage guide and the `factory resume` command |
+| `gateId`, `expiresAt` | gates only |
+| `branch`, `reason` | held runs only: the branch the work is kept on and why it stopped |
+
+The inbox only reads. Approving or rejecting still happens on the gate routes. An HQ will read this route to build its own approval queue and relay each decision to the gate routes; that link is part 2 and is not built yet.
+
 ## Planned
 
-Autonomy (the share of merged pull requests that needed no human code change, which needs merge data from the code host), Last 30 days tiles on the Dashboard, the most expensive changes listed, run-level scorer results, and one "waiting on you" inbox. See [How we build it](02-how-we-build-it.md#where-it-is-going).
+Autonomy (the share of merged pull requests that needed no human code change, which needs merge data from the code host), Last 30 days tiles on the Dashboard, the most expensive changes listed, and run-level scorer results. HQ reading the inbox for its approval queue is next. See [How we build it](02-how-we-build-it.md#where-it-is-going).

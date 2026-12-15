@@ -505,6 +505,24 @@ describe('monitor scans relay', () => {
   });
 });
 
+describe('monitor inbox relay', () => {
+  const call = (fetchImpl: typeof fetch, env: NodeJS.ProcessEnv = { EVENTS_READ_TOKEN: READ_TOKEN }) => request(makeApp({ env, fetchImpl })).get('/api/monitor/inbox?x=1').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+  it('should answer 503 with the shared-token Fix when EVENTS_READ_TOKEN is not set', async () => {
+    const response = await call(vi.fn<typeof fetch>(), {});
+
+    expect([response.status, response.body.fix]).toEqual([503, expect.stringContaining('events_read_token')]);
+  });
+
+  it('should ask the gateway for its inbox without the query and pass the answer through', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ items: [], counts: {}, notes: [] }), { status: 200 }));
+
+    const response = await call(fetchImpl);
+
+    expect([String(fetchImpl.mock.calls[0]?.[0]), response.body]).toEqual([`${GATEWAY}/inbox`, { items: [], counts: {}, notes: [] }]);
+  });
+});
+
 describe('docs routes', () => {
   function makeDocsApp(files: Record<string, string>) {
     const root = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'factory-ui-docs-'));
