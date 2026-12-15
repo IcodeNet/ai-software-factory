@@ -28,7 +28,7 @@ Every failed or held run is stored with a fault code: a short name for why it st
 
 ## Where you see the result
 
-- In the terminal: the report. Evidence lines hold only values the factory made itself (fault codes, job ids, ticket ids in branch-safe form, branch names). A branch-safe ticket id is lower case with odd characters replaced: `ACME-42` shows as `acme-42`, and `jira:SHOP-1` as `jira-shop-1-14f1682a`, where the last part is a short code that keeps two similar ids apart., never the run's own reason text, which can quote a ticket.
+- In the terminal: the report. Evidence lines hold only values the factory made itself (fault codes, job ids, ticket ids in branch-safe form, branch names), never the run's own reason text, which can quote a ticket. A branch-safe ticket id is lower case with odd characters replaced: `ACME-42` shows as `acme-42`, and `jira:SHOP-1` as `jira-shop-1-14f1682a`, where the last part is a short code that keeps two similar ids apart.
 - A job id matches a row on the console's Dashboard.
 
 ## How to turn it off
