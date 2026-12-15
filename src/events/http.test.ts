@@ -402,6 +402,7 @@ describe('GET /metrics/summary', () => {
     expect(res.body.attempts).toEqual({ finishedRuns: 1, median: 1, repairedShare: 0 });
     expect(res.body.cost).toBeNull();
     expect(res.body.reasons.cost).toBe('cost tracking is off (COST_PRICING_PATH)');
+    expect([res.body.autonomy, res.body.interventions.gateDecisions]).toEqual([{ finished: 1, handsOff: 1, rate: 1 }, null]);
   });
 
   it('should give null job figures when no sources are wired', async () => {

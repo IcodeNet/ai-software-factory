@@ -319,6 +319,15 @@ function monitorRouter(options: ProxyOptions): express.Router {
     }
   });
 
+  router.get('/metrics/summary', async (req, res) => {
+    const days = typeof req.query.days === 'string' && /^\d{1,3}$/.test(req.query.days) ? `?days=${req.query.days}` : '';
+    try {
+      await relayJson(res, await fetchUpstream(`${base}/metrics/summary${days}`, req));
+    } catch {
+      gatewayUnreachable(res, options.gatewayUrl);
+    }
+  });
+
   router.get('/inbox', async (req, res) => {
     try {
       await relayJson(res, await fetchUpstream(`${base}/inbox`, req));
