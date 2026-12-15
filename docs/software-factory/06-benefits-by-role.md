@@ -4,7 +4,7 @@ A software factory pays off when a team has a steady backlog of routine, well-de
 
 ## CTO and head of engineering
 
-- **Numbers for agent ROI.** Today: cost per run, priced from your own price list (agents and the factory's own model calls), and the share of finished tickets that delivered a usable change. Planned: median cost per pull request and autonomy. Comparing that with the hours a person would have spent is yours to do.
+- **Numbers for agent ROI.** On the Dashboard's Last 30 days panel and `GET /metrics/summary`: autonomy (the share of finished tickets that reached a pull request or pushed branch with no person stepping in), how often work needed a person and why (decisions at a gate, resumes, tickets sent again, runs stopped for a person), the typical (median) cost per delivered change in your price list's currency, the time each step of each workflow takes, and the five most expensive runs. The Cost screen splits spend by day, week or month. Comparing that with the hours a person would have spent is yours to do.
 - **One place to govern agents.** Instead of every developer running their own agent with their own keys, agents run in one place with fenced permissions, an audit trail, a spending limit and a stop switch.
 - **No lock-in.** Model host, coding agent and code host are adapters. A better or cheaper model is a settings change.
 - **Data stays where you put it.** Local models by default; your own cloud if you deploy; secrets masked before anything is stored.
@@ -44,11 +44,13 @@ A software factory pays off when a team has a steady backlog of routine, well-de
 |---|---|---|
 | Delivered share | Finished tickets that left a usable branch or pull request | Dashboard |
 | Cost per run | What one ticket costs | Cost screen, `cost:report` |
-| Needs-a-person rate | How often work stops for a decision | Dashboard |
+| Median cost per delivered change | What a usable pull request or branch typically costs, all its runs added up, in the price list's currency | Dashboard, Last 30 days |
+| Needs-a-person rate | How often work stops for a decision: gate decisions, resumes and runs stopped for a person, counted over the window | Dashboard, Last 30 days |
 | Review catch rate | Whether review still finds planted faults | runbook |
 | Golden replay | Whether a change to the factory altered known outcomes | `replay:golden` |
-| Autonomy | Merged pull requests that needed no human code change | planned |
-| Cycle time per stage | Where tickets wait | planned |
+| Autonomy | Finished tickets that reached a pull request or branch with no person stepping in (a gate, a resend or a resume); steering notes are not stored, so they are not counted | Dashboard, Last 30 days |
+| Cycle time per stage | Where tickets wait: median and 90th percentile (nine in ten runs took at most this) minutes per step. Queue time, gate waits and the pull request's review on the code host are not timed | Dashboard, Last 30 days |
+| Merged without changes | Merged pull requests that needed no human code change | planned (needs merge data from the code host) |
 | Acceptance and defect rate | Whether delivered changes stick | planned |
 
 ## Adopting it in stages

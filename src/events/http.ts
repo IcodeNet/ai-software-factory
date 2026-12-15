@@ -25,6 +25,7 @@ export interface MetricsSources {
   jobs?: { createdBetween: (fromIso: string, toIso: string) => WindowJob[] } | undefined;
   runEvents?: { runsTouchedBetween: (fromIso: string, toIso: string, limit: number) => RunEvent[] } | undefined;
   costs?: { since: (days: number, now?: Date) => RunCostRow[] } | undefined;
+  gates?: { answeredBetween: (fromIso: string, toIso: string) => number } | undefined;
   /** JOB_LEDGER_RETENTION_DAYS and EVENTS_RETENTION_DAYS, so a window longer than what is kept says so. */
   retention?: { jobsDays?: number | undefined; eventsDays?: number | undefined };
 }
@@ -180,7 +181,7 @@ export function createEventsRouter(options: EventsRouterOptions): express.Router
     const sources = options.metrics ?? {};
     const events = sources.runEvents?.runsTouchedBetween(fromIso, toIso, MAX_METRIC_EVENTS + 1) ?? [];
     const costs = sources.costs?.since(days, to).filter((row) => row.finishedAt >= fromIso && row.finishedAt <= toIso);
-    res.json(summariseMetrics({ from, to, days, jobs: sources.jobs?.createdBetween(fromIso, toIso), events: events.slice(-MAX_METRIC_EVENTS), eventsTruncated: events.length > MAX_METRIC_EVENTS, costs, retention: sources.retention }));
+    res.json(summariseMetrics({ from, to, days, jobs: sources.jobs?.createdBetween(fromIso, toIso), events: events.slice(-MAX_METRIC_EVENTS), eventsTruncated: events.length > MAX_METRIC_EVENTS, costs, retention: sources.retention, gatesAnswered: sources.gates?.answeredBetween(fromIso, toIso) }));
   });
 
   router.get('/runs/:id', (req, res) => {

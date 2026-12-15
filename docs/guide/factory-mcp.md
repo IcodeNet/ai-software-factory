@@ -9,7 +9,7 @@ MCP (Model Context Protocol) is an open standard that lets a chat app or a codin
 | Tool | What it answers | Where it reads |
 |---|---|---|
 | `waiting_on_you` | Gates waiting for your decision, runs that stopped and kept their work, runs held because the change looked risky | `GET /inbox` on the gateway |
-| `metrics_summary` | Jobs, deliveries, tries per run, time per ticket and cost per change over the last N days (default 30) | `GET /metrics/summary` |
+| `metrics_summary` | Over the last N days (default 30): jobs and deliveries, the hands-off share (delivered with no person stepping in), times work needed a person by kind, time per step for each workflow, cost per delivered change and the most expensive runs, and plain lines saying when only part of the data could be read | `GET /metrics/summary` |
 | `job_status` | The state and result of one ticket's job, found by ticket key (for example `ACME-42`), job key or job id, among the newest 200 jobs | `GET /jobs` |
 | `definition_validate` | Whether a `factory.json` file is valid, and what is wrong if not | a `.json` file inside the folder the server started in; no network |
 

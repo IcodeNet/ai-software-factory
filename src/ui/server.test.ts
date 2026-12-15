@@ -523,6 +523,16 @@ describe('monitor inbox relay', () => {
   });
 });
 
+describe('monitor metrics relay', () => {
+  it('should ask the gateway for the summary with a whole-number days and drop any other query', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ window: { days: 30 } }), { status: 200 }));
+
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl })).get('/api/monitor/metrics/summary?days=30&x=1').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect([String(fetchImpl.mock.calls[0]?.[0]), response.body]).toEqual([`${GATEWAY}/metrics/summary?days=30`, { window: { days: 30 } }]);
+  });
+});
+
 describe('docs routes', () => {
   function makeDocsApp(files: Record<string, string>) {
     const root = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'factory-ui-docs-'));

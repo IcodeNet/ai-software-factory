@@ -82,9 +82,9 @@ describe('factory MCP server', () => {
     const fetchImpl = makeMockFetch({ window: { days: 7 } });
     const { client } = await connect(fetchImpl);
 
-    await client.callTool({ name: 'metrics_summary', arguments: { days: 7 } });
+    const result = await client.callTool({ name: 'metrics_summary', arguments: { days: 7 } });
 
-    expect(fetchImpl.calls[0]?.url).toBe(`${GATEWAY}/metrics/summary?days=7`);
+    expect([fetchImpl.calls[0]?.url, textOf(result).split('\n')[0], bodyOf(result)]).toEqual([`${GATEWAY}/metrics/summary?days=7`, UNTRUSTED_NOTE, { window: { days: 7 } }]);
   });
 
   it('should refuse the call and read nothing when days is out of range', async () => {

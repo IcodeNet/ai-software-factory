@@ -47,4 +47,4 @@ Everything below exists in the code today unless it is under "Planned". Each lin
 
 ## Planned
 
-Factory as code, stages as data with a plan stage, run scorers and benchmarks, self-improving pull requests against the definition, a "waiting on you" inbox with autonomy and cost-per-PR cards, chat intake, creating tickets on Jira and Azure Boards, local hand-off, parallel runs and sandboxes. See [How we build it](02-how-we-build-it.md#where-it-is-going).
+Factory as code, stages as data with a plan stage, run scorers and benchmarks, self-improving pull requests against the definition, chat intake, creating tickets on Jira and Azure Boards, local hand-off, parallel runs and sandboxes. See [How we build it](02-how-we-build-it.md#where-it-is-going).
