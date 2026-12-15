@@ -6,7 +6,7 @@ import { SqliteJobLedger, type JobLedgerOptions } from './job-ledger';
 /** The ledger's `source` for a run started by `factory resume`, so the Dashboard shows where the row came from. */
 export const RESUME_SOURCE = 'factory-resume';
 
-/** A job key that is safe to show in a command and pass to `factory resume --job`: a ticket id or a source's event id such as `tracker:PROJ-1`; no leading dash. */
+/** A job key that is safe to show in a command and pass to `factory resume --job`: a ticket id, or a source's event id such as the tracker source's `<source id>:<ticket key>`; no leading dash. */
 export const JOB_KEY_PATTERN = /^(?!-)[A-Za-z0-9._:/-]{1,200}$/;
 
 export interface ResumedRunSettings {

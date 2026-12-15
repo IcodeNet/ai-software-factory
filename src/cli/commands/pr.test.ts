@@ -76,6 +76,14 @@ describe('prFixCommand', () => {
     expect(resume.mock.calls[0]?.[2]).toMatchObject({ RESUME_PULL_REQUEST: '42', RESUME_FEEDBACK: expect.stringContaining('3 check(s) failed') });
   });
 
+  it('should clear RESUME_JOB_KEY for the repair when the shell exports one', async () => {
+    const resume = vi.fn<ResumeRunner>(async () => DONE);
+
+    await prFixCommand(context({ ...ENV, RESUME_JOB_KEY: 'PROJ-7' }), { pr: '42', ticket: 'ticket.json' }, readerReturning(failing), resume);
+
+    expect(resume.mock.calls[0]?.[2]).toHaveProperty('RESUME_JOB_KEY', undefined);
+  });
+
   it('should run a repair when a reviewer asked for changes', async () => {
     const resume = vi.fn<ResumeRunner>(async () => DONE);
     const asked = { state: 'OPEN', reviewDecision: 'CHANGES_REQUESTED', statusCheckRollup: [] };

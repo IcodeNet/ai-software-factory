@@ -83,7 +83,12 @@ const SCHEMA = `
     updated_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS job_ledger_state ON job_ledger (state, created_at);
+  CREATE INDEX IF NOT EXISTS job_ledger_key ON job_ledger (job_key, created_at);
 `;
+
+/** Held rows with no newer row for the same key; the inner lookup uses `job_ledger_key`. Exported so a test can read its query plan. */
+export const LATEST_HELD_FROM = `FROM job_ledger held WHERE held.state = 'quarantined' AND NOT EXISTS (
+  SELECT 1 FROM job_ledger later WHERE later.job_key = held.job_key AND (later.created_at > held.created_at OR (later.created_at = held.created_at AND later.id > held.id)))`;
 
 const LATER_COLUMNS: ReadonlyArray<[name: string, definition: string]> = [
   ['recoveries', 'INTEGER NOT NULL DEFAULT 0'],
@@ -255,10 +260,8 @@ export class SqliteJobLedger implements JobLedgerPort {
    * again gets a newer row, so its old hold drops out without any row being changed.
    */
   latestHeld(limit: number): { total: number; jobs: JobSummary[] } {
-    const where = `FROM job_ledger held WHERE held.state = 'quarantined' AND NOT EXISTS (
-      SELECT 1 FROM job_ledger later WHERE later.job_key = held.job_key AND (later.created_at > held.created_at OR (later.created_at = held.created_at AND later.id > held.id)))`;
-    const total = this.db.prepare<[], { total: number }>(`SELECT COUNT(*) AS total ${where}`).get()?.total ?? 0;
-    const rows = this.db.prepare<[number], Row>(`SELECT held.* ${where} ORDER BY held.created_at DESC, held.id DESC LIMIT ?`).all(limit);
+    const total = this.db.prepare<[], { total: number }>(`SELECT COUNT(*) AS total ${LATEST_HELD_FROM}`).get()?.total ?? 0;
+    const rows = this.db.prepare<[number], Row>(`SELECT held.* ${LATEST_HELD_FROM} ORDER BY held.created_at DESC, held.id DESC LIMIT ?`).all(limit);
     return { total, jobs: rows.map(toJobSummary) };
   }
 

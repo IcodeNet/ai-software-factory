@@ -57,6 +57,35 @@ describe('resumeCommand', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it('should resume without a job key and say the run is not recorded when the ticket id cannot be a job key and --job is absent', async () => {
+    const run = vi.fn<ResumeRunner>(async () => PR);
+
+    const result = await resumeCommand(contextWithTicket({ ...TICKET, id: 'PROJ 7' }), { ticket: 'ticket.json', from: 'quarantine/proj-7' }, run);
+
+    expect(run.mock.calls[0]?.[2]).toHaveProperty('RESUME_JOB_KEY', undefined);
+    expect([result.exitCode, result.data.jobKey, result.notes?.[0]?.message]).toEqual([
+      0,
+      undefined,
+      'this resume will not be recorded in the job ledger, because the ticket id has characters a job key cannot hold (only letters, digits and ._:/- are allowed). Its "Waiting on you" item stays listed.',
+    ]);
+  });
+
+  it('should clear a RESUME_JOB_KEY exported in the shell when the ticket id cannot be a job key', async () => {
+    const run = vi.fn<ResumeRunner>(async () => PR);
+    const context = makeMockCliContext({ env: { WEBHOOK_SECRET: SECRET, RESUME_JOB_KEY: 'OTHER-1' } });
+    fs.writeFileSync(path.join(context.cwd, 'ticket.json'), JSON.stringify({ ...TICKET, id: 'PROJ 7' }));
+
+    await resumeCommand(context, { ticket: 'ticket.json', from: 'quarantine/proj-7' }, run);
+
+    expect(run.mock.calls[0]?.[2]).toHaveProperty('RESUME_JOB_KEY', undefined);
+  });
+
+  it('should add no note when the ticket id is used as the job key', async () => {
+    const result = await resumeCommand(contextWithTicket(), { ticket: 'ticket.json' }, async () => PR);
+
+    expect(result.notes).toEqual([]);
+  });
+
   it('should exit 0 and report the pull request when the resumed ticket opens one', async () => {
     const result = await resumeCommand(contextWithTicket(), { ticket: 'ticket.json' }, async () => PR);
 

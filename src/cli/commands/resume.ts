@@ -23,6 +23,12 @@ const ticketSchema = z.object({ id: z.string().min(1).max(100), title: z.string(
 /** Letters, digits and `._/-`, no `..` and no leading dash, so the name cannot be read as a git option or climb out of refs/heads. */
 const BRANCH_PATTERN = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
 
+/** The ticket id cannot be a job key, so the run is not recorded; the inbox item has the key to pass instead. */
+const UNRECORDED_NOTE: Problem = {
+  message: 'this resume will not be recorded in the job ledger, because the ticket id has characters a job key cannot hold (only letters, digits and ._:/- are allowed). Its "Waiting on you" item stays listed.',
+  fix: 'npm run factory -- resume --ticket <ticket file> --job <job key>   # the job key is the "ticket" shown on the "Waiting on you" item',
+};
+
 export type ResumeRunner = (ticketFile: string, fromBranch: string, env: NodeJS.ProcessEnv) => Promise<TicketOutcome>;
 
 const outcomeSchema = z.object({ status: z.enum(['ignored', 'pr_created', 'branch_pushed', 'quarantined', 'blocked']), ticketId: z.string() }).passthrough();
@@ -75,25 +81,27 @@ export async function resumeCommand(context: CliContext, options: { ticket?: str
   const item = readTicket(context, options.ticket);
   const fromBranch = options.from ?? branchNames(item.id).quarantine;
   if (!BRANCH_PATTERN.test(fromBranch)) throw new UsageError(`--from "${fromBranch}" is not a safe branch name`, `npm run factory -- resume --ticket ${options.ticket} --from quarantine/${item.id.toLowerCase()}`);
-  const jobKey = options.job ?? item.id;
-  if (!JOB_KEY_PATTERN.test(jobKey)) throw new UsageError(`--job "${jobKey}" is not a job key`, 'copy the job key from the "waiting on you" inbox item (its ticket field), or leave --job out to use the ticket id');
+  if (options.job !== undefined && !JOB_KEY_PATTERN.test(options.job)) throw new UsageError(`--job "${options.job}" is not a job key`, 'copy the job key from the "waiting on you" inbox item (its ticket field), or leave --job out to use the ticket id');
+  const jobKey = options.job ?? (JOB_KEY_PATTERN.test(item.id) ? item.id : undefined);
+  const notes: Problem[] = jobKey === undefined ? [UNRECORDED_NOTE] : [];
+  // Set even when undefined, so a RESUME_JOB_KEY exported in the shell cannot record the run under another key.
   const env = { ...contextEnv(context), RESUME_JOB_KEY: jobKey };
   try {
     loadConfig(env);
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
     const problems = error.issues.map((issue): Problem => ({ message: issue, fix: 'npm run factory -- config check' }));
-    return { command: 'resume', exitCode: 1, data: { ticketId: item.id, fromBranch, jobKey }, problems };
+    return { command: 'resume', exitCode: 1, data: { ticketId: item.id, fromBranch, ...(jobKey === undefined ? {} : { jobKey }) }, problems, notes };
   }
   let outcome: TicketOutcome;
   try {
     outcome = await run(path.resolve(context.cwd, options.ticket), fromBranch, env);
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'unknown error';
-    return { command: 'resume', exitCode: 1, data: { ticketId: item.id, fromBranch, jobKey }, problems: [{ message: `resume could not start: ${reason}`, fix: fixForStartFailure(reason, fromBranch) }] };
+    return { command: 'resume', exitCode: 1, data: { ticketId: item.id, fromBranch, ...(jobKey === undefined ? {} : { jobKey }) }, problems: [{ message: `resume could not start: ${reason}`, fix: fixForStartFailure(reason, fromBranch) }], notes };
   }
   const done = outcome.status === 'pr_created' || outcome.status === 'branch_pushed';
   const fault = 'fault' in outcome ? outcome.fault : undefined;
   const problems: Problem[] = done ? [] : [{ message: `resumed ticket ended as ${outcome.status}${'reason' in outcome ? `: ${outcome.reason}` : ''}${fault === undefined ? '' : ` [${fault.code}]`}`, fix: fault === undefined ? 'fix the branch or the settings, then run the same command again' : fault.action }];
-  return { command: 'resume', exitCode: done ? 0 : 1, data: { ticketId: item.id, fromBranch, jobKey, outcome }, problems };
+  return { command: 'resume', exitCode: done ? 0 : 1, data: { ticketId: item.id, fromBranch, ...(jobKey === undefined ? {} : { jobKey }), outcome }, problems, notes };
 }
