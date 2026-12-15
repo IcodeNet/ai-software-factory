@@ -46,6 +46,7 @@ const FORMATTERS: Record<string, (data: never) => string> = {
   'scan run': formatScanRun,
   'definition validate': (data: DefinitionValidateData) => (data.valid ? `ok: ${data.file} is a valid factory definition (${data.name ?? ''}); set FACTORY_DEFINITION to it for the gateway to read it` : ''),
   'definition schema': (data: { schema: Record<string, unknown> }) => JSON.stringify(data.schema, null, 2),
+  mcp: () => '',
   usage: () => '',
 };
 

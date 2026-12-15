@@ -22,6 +22,7 @@ export const COMMANDS: HelpCommand[] = [
   { usage: 'pr status --pr N', summary: 'Read one GitHub pull request: its checks and reviews, in plain words. Changes nothing.' },
   { usage: 'pr fix --ticket FILE --pr N', summary: 'If a check failed or a reviewer asked for changes, run one repair on the ticket branch and update the same pull request. Does nothing when the pull request is fine.' },
   { usage: 'ui [--port N]', summary: 'Start the local setup page, doctor and live run monitor; prints a private link.' },
+  { usage: 'mcp', summary: 'Start the read-only factory MCP server on stdin and stdout, for a chat app or coding agent to start: what waits on you, metrics, job status, definition check. Prints nothing itself.' },
   { usage: 'help', summary: 'Show this list.' },
 ];
 

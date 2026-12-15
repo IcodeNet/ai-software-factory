@@ -7,6 +7,7 @@
 | Is it alive and ready? | `GET /healthz`, `GET /readyz`; the console sidebar | nothing |
 | What is queued, running, done, failed or waiting on a person? | Console **Dashboard** (count tiles, one result line per ticket, "Delivered" filter); `GET /jobs` | `JOB_LEDGER_ENABLED` (on by default), `EVENTS_READ_TOKEN` |
 | What is waiting on me right now? | Console **Dashboard**, "Waiting on you" panel at the top; `GET /inbox` (JSON, read-only; see [Waiting on you](#waiting-on-you)) | `EVENTS_READ_TOKEN`; held runs need `JOB_LEDGER_ENABLED` |
+| Can I ask from my chat app or coding agent? | `npm run --silent factory -- mcp`, started by the app (read-only tools: waiting on you, metrics, job status, definition check; see [Ask the factory from a chat app](../guide/factory-mcp.md)) | `EVENTS_READ_TOKEN`, same value for gateway and server |
 | What is a run doing right now, and what did it do? | Console **Monitor** (live steps, replay slider); `GET /events`, `/runs`, `/runs/:id` | `EVENTS_READ_TOKEN`, same value for gateway and console |
 | Why did a ticket stop? | The ticket's step trail on the Dashboard: the failed step, the fault code and one sentence of what to do | — |
 | Is the setup still healthy? | Console **Doctor**; `npm run factory -- doctor` | — |

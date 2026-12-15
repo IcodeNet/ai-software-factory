@@ -197,6 +197,8 @@ Plain definitions of the words these docs and the code use. Each entry says what
 
 **journal_mode.** A SQLite setting for how changes are written safely to disk; here `WAL` or `DELETE`. In this project: every store runs `PRAGMA journal_mode = <SQLITE_JOURNAL_MODE>` (default `WAL`). On Azure Files, use `DELETE`, because WAL needs shared memory that a network file share does not give.
 
+**MCP (Model Context Protocol).** An open standard that lets a chat app or coding agent call tools another program offers. In this project `npm run --silent factory -- mcp` offers four read-only tools: what is waiting on you, metrics, job status and a definition check. See [Ask the factory from a chat app](guide/factory-mcp.md) and [ADR 0133](decisions/0133-read-only-factory-mcp-server.md).
+
 **Migration.** A script that changes a database's tables from one version to the next. In this project there are none: tables are created with `IF NOT EXISTS` and grow additively (see **Additive schema**).
 
 **PRAGMA.** A SQLite command that reads or changes a setting of the open database, not its data. In this project: each store runs `journal_mode`, `busy_timeout` and, in some stores, `synchronous` when it opens, through `db.pragma(...)`. `PRAGMA table_info(<table>)` and its query form `pragma_table_info` list a table's columns, so a store can add the ones that are missing.

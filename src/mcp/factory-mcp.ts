@@ -1,0 +1,116 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import { definitionValidate } from '../cli/commands/definition';
+import { settingsEnv } from '../cli/env-file';
+import { gatewaySecretFix, secretFix } from '../cli/fixes';
+import type { CliContext } from '../cli/types';
+import { MAX_METRIC_DAYS } from '../metrics/summary';
+
+/** The gateway's own page cap for `/jobs`; a job older than the newest 200 is not found. */
+export const JOB_SEARCH_LIMIT = 200;
+const TIMEOUT_MS = 10_000;
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
+
+export interface FactoryMcpOptions {
+  context: CliContext;
+  gatewayUrl: string;
+  fetchImpl?: typeof fetch;
+}
+
+const text = (body: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: body }], ...(isError ? { isError: true } : {}) });
+const failure = (problem: string, fix: string): CallToolResult => text(`${problem}\nFix: ${fix}`, true);
+
+/** Read on every call, so a token exported after start-up is picked up; it is sent only as a header and never echoed. */
+function readToken(context: CliContext): string | undefined {
+  const raw = settingsEnv(context.envFile, context.env, context.cwd).EVENTS_READ_TOKEN?.trim();
+  return raw === undefined || raw === '' || raw === 'none' ? undefined : raw;
+}
+
+/** One GET on a read route. The answer is the parsed JSON body, or a tool error with what went wrong and one Fix line. */
+async function readGateway(options: FactoryMcpOptions, route: string): Promise<{ ok: true; body: unknown } | { ok: false; result: CallToolResult }> {
+  const token = readToken(options.context);
+  if (token === undefined) return { ok: false, result: failure('EVENTS_READ_TOKEN is not set in .env or the shell that started this server, so it cannot read the gateway.', `${secretFix('EVENTS_READ_TOKEN')}; then restart your chat app so it starts this server again`) };
+  const base = options.gatewayUrl.replace(/\/$/, '');
+  let response: Response;
+  try {
+    response = await (options.fetchImpl ?? fetch)(`${base}${route}`, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch {
+    return { ok: false, result: failure(`The gateway at ${options.gatewayUrl} did not answer.`, 'npm run dev   # starts the gateway; or set GATEWAY_URL to where it listens') };
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { ok: false, result: failure(`The gateway answered ${response.status} with something that is not JSON.`, `curl -s ${base}/healthz   # check that GATEWAY_URL points at the factory gateway`) };
+  }
+  if (response.ok) return { ok: true, body };
+  if (response.status === 401) return { ok: false, result: failure('The gateway refused the read token (401): this server and the gateway hold different EVENTS_READ_TOKEN values.', 'export the gateway\'s EVENTS_READ_TOKEN in the shell or .env this server reads, then restart your chat app') };
+  if (response.status === 404) return { ok: false, result: failure('The gateway does not serve its read routes (404): EVENTS_READ_TOKEN is not set where the gateway was started.', gatewaySecretFix('EVENTS_READ_TOKEN')) };
+  const detail = typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string' ? `: ${body.error}` : '';
+  return { ok: false, result: failure(`The gateway answered ${response.status}${detail}.`, 'npm run factory -- doctor   # checks the setup and gives a fix for each problem') };
+}
+
+const json = (value: unknown): CallToolResult => text(JSON.stringify(value, null, 2));
+
+const jobListSchema = z.object({ jobs: z.array(z.object({ id: z.string(), key: z.string() }).loose()) }).loose();
+
+/** A tracker source keys a job `<source id>:<ticket key>`, so a bare ticket key also matches the part after the colon. */
+export function matchesJob(job: { id: string; key: string }, wanted: string): boolean {
+  return job.id === wanted || job.key === wanted || job.key.endsWith(`:${wanted}`);
+}
+
+/**
+ * A stdio MCP server with read-only tools over the gateway's read routes and the local definition check.
+ * It has no tool that approves, rejects or sends work: those keep their own tokens and routes.
+ */
+export function createFactoryMcpServer(options: FactoryMcpOptions, version: string): McpServer {
+  const server = new McpServer({ name: 'ai-software-factory', version });
+
+  server.registerTool('waiting_on_you', {
+    title: 'Waiting on you',
+    description: 'Lists everything in the factory that needs a person, oldest first: decisions at a human gate, runs that stopped and kept their work (quarantined), and runs held because the change looked risky. Each item says what the work is, what you are asked to do, and how to do it. Read-only.',
+    annotations: READ_ONLY,
+  }, async () => {
+    const read = await readGateway(options, '/inbox');
+    return read.ok ? json(read.body) : read.result;
+  });
+
+  server.registerTool('metrics_summary', {
+    title: 'Metrics summary',
+    description: 'Figures for the last N days (default 30): jobs by state, how many were delivered, how many stopped (quarantined) or wait at a human gate, how many tries a run took, how long a ticket took from start to end, and the cost per run and per delivered change when a price list is set. A figure the factory cannot work out is empty, with the reason in `reasons`. Read-only.',
+    inputSchema: { days: z.number().int().min(1).max(MAX_METRIC_DAYS).optional().describe(`How many days back to count, from 1 to ${MAX_METRIC_DAYS}. Leave out for 30.`) },
+    annotations: READ_ONLY,
+  }, async ({ days }) => {
+    const read = await readGateway(options, `/metrics/summary${days === undefined ? '' : `?days=${days}`}`);
+    return read.ok ? json(read.body) : read.result;
+  });
+
+  server.registerTool('job_status', {
+    title: 'Job status',
+    description: `Finds one piece of work in the factory's job list and says where it is: queued, running, done, failed or quarantined (stopped, work kept), with what it produced, such as a pull request link. Give the ticket key (for example ACME-42), the job key or the job id. Only the newest ${JOB_SEARCH_LIMIT} jobs are searched. Read-only.`,
+    inputSchema: { ticket: z.string().min(1).max(200).describe('The ticket key (for example ACME-42), the job key (for example tracker:ACME-42) or the job id.') },
+    annotations: READ_ONLY,
+  }, async ({ ticket }) => {
+    const read = await readGateway(options, `/jobs?limit=${JOB_SEARCH_LIMIT}`);
+    if (!read.ok) return read.result;
+    const parsed = jobListSchema.safeParse(read.body);
+    if (!parsed.success) return failure('The gateway sent a job list this server does not recognise.', 'npm run factory -- doctor   # check that GATEWAY_URL points at the factory gateway');
+    const jobs = parsed.data.jobs.filter((job) => matchesJob(job, ticket));
+    if (jobs.length === 0) return text(`No job matches "${ticket}" among the newest ${JOB_SEARCH_LIMIT} jobs. If the job ledger is off (JOB_LEDGER_ENABLED=0), no jobs are recorded at all.`);
+    return json({ jobs });
+  });
+
+  server.registerTool('definition_validate', {
+    title: 'Check a factory definition',
+    description: 'Checks a factory definition file (factory.json: the repositories, workflows, agents and limits) against its schema, on this computer only; nothing is sent to the gateway. Each problem comes with a fix. Read-only.',
+    inputSchema: { file: z.string().min(1).max(1000).optional().describe('Path to the file, from the folder this server was started in. Leave out for ./factory.json.') },
+    annotations: { ...READ_ONLY, openWorldHint: false },
+  }, ({ file }) => {
+    const result = definitionValidate(options.context, { file });
+    if (result.data.valid) return text(`${result.data.file} is a valid factory definition (${result.data.name ?? ''}). Set FACTORY_DEFINITION to it for the gateway to read it.`);
+    return text(result.problems.map((problem) => `${problem.message}\nFix: ${problem.fix}`).join('\n'), true);
+  });
+
+  return server;
+}
