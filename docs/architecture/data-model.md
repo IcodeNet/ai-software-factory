@@ -2,7 +2,7 @@
 
 The lesson store is one SQLite file (`SQLITE_DB_PATH`). `src/memory/sqlite-store.ts` creates the schema on startup with `IF NOT EXISTS`, so no migration step is needed.
 
-The same file also holds `job_ledger` and `delivery_ids` ([ADR 0050](../decisions/0050-durable-job-ledger.md), [ADR 0051](../decisions/0051-delivery-id-idempotency.md)); every text column is listed in `src/lib/redaction-coverage.test.ts` ([ADR 0054](../decisions/0054-redact-before-persist-audit.md)).
+The same file also holds `job_ledger` and `delivery_ids` ([ADR 0050](../decisions/0050-durable-job-ledger.md), [ADR 0051](../decisions/0051-delivery-id-idempotency.md)); every text column is listed in `src/lib/redaction-coverage.test.ts` ([ADR 0054](../decisions/0054-redact-before-persist-audit.md)). `job_ledger` has two indexes (lookup structures that make some queries fast): `job_ledger_state` on `(state, created_at)` for listing jobs by state, and `job_ledger_key` on `(job_key, created_at)` for finding the newest row for a ticket, which the "waiting on you" inbox needs ([ADR 0132](../decisions/0132-waiting-on-you-inbox.md)). Both are created with `CREATE INDEX IF NOT EXISTS`, so older files gain them on the next start.
 
 ## `episodes` table
 

@@ -149,7 +149,7 @@ Plain definitions of the words these docs and the code use. Each entry says what
 
 **`gates`, `gate_items`, `gate_audit` tables.** The saved human gates: one row per gate, one per item to review, and one per decision. In this project: `src/gate/sqlite-gate-store.ts`. Gate states are `open`, `decided`, `confirmed`, `rejected`, `expired` and `cancelled` (`src/ports/gate.ts`). See [ADR 0030](decisions/0030-sqlite-gate-store.md).
 
-**Index (SQL index).** An extra lookup structure that makes some queries fast. In this project: for example `job_ledger_state`, `run_events_run_id` and `delivery_ids_expires`, created with `CREATE INDEX IF NOT EXISTS`. It is not the FTS5 search index.
+**Index (SQL index).** An extra lookup structure that makes some queries fast. In this project: for example `job_ledger_state`, `job_ledger_key`, `run_events_run_id` and `delivery_ids_expires`, created with `CREATE INDEX IF NOT EXISTS`. It is not the FTS5 search index.
 
 **Self-improvement.** The factory looking for small fixes to its own repository while it is idle. An agent scan suggests them; in `draft` mode they become tickets a person sends on, in `auto` mode each becomes a pull request by itself. In this project: `SCAN_ADAPTERS=agent` and `SELF_IMPROVE_MODE`, see ADR 0107.
 

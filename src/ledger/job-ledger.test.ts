@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SqliteJobLedger } from './job-ledger';
+import { LATEST_HELD_FROM, SqliteJobLedger } from './job-ledger';
 
 const START = new Date('2026-10-22T09:00:00.000Z');
 const RECORD = { source: 'jira-or-ado', summary: 'Add greet helper', payload: { kind: 'work-item', item: { id: 'PROJ-1' } } };
@@ -264,5 +264,49 @@ describe('SqliteJobLedger latestHeld', () => {
     ledger.finish(ledger.record('PROJ-2', RECORD), 'quarantined');
 
     expect([ledger.latestHeld(1).total, ledger.latestHeld(1).jobs.length]).toEqual([2, 1]);
+  });
+});
+
+describe('SqliteJobLedger job_key index', () => {
+  const OLD_TABLE = 'CREATE TABLE job_ledger (id TEXT PRIMARY KEY, job_key TEXT NOT NULL, source TEXT NOT NULL, summary TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)';
+  const INDEX_NAMES = "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'job_ledger' AND name NOT LIKE 'sqlite_%' ORDER BY name";
+
+  function tempDbPath(): string {
+    return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-index-')), 'factory.db');
+  }
+
+  it('should create the job_key index when it opens a new database file', () => {
+    const file = tempDbPath();
+    makeLedger(file);
+    const reader = new Database(file, { readonly: true });
+
+    expect(reader.prepare(INDEX_NAMES).all()).toEqual([{ name: 'job_ledger_key' }, { name: 'job_ledger_state' }]);
+    reader.close();
+  });
+
+  it('should add the job_key index and keep the rows when it opens a database made before the index existed', () => {
+    const file = tempDbPath();
+    const old = new Database(file);
+    old.exec(OLD_TABLE);
+    old.exec("INSERT INTO job_ledger VALUES ('job-old', 'PROJ-9', 'jira', 'Old job', 'null', 'quarantined', 1, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')");
+    old.close();
+
+    const ledger = makeLedger(file);
+    const reader = new Database(file, { readonly: true });
+
+    expect(reader.prepare(INDEX_NAMES).all()).toEqual([{ name: 'job_ledger_key' }, { name: 'job_ledger_state' }]);
+    expect(ledger.latestHeld(10)).toMatchObject({ total: 1, jobs: [{ id: 'job-old', key: 'PROJ-9' }] });
+    reader.close();
+  });
+
+  it('should look up newer rows for the same key through the job_key index when counting held jobs', () => {
+    const file = tempDbPath();
+    makeLedger(file);
+    const reader = new Database(file, { readonly: true });
+
+    const plan = reader.prepare<[], { detail: string }>(`EXPLAIN QUERY PLAN SELECT COUNT(*) AS total ${LATEST_HELD_FROM}`).all();
+
+    expect(plan.map((step) => step.detail)).toContain('SEARCH later USING INDEX job_ledger_key (job_key=?)');
+    reader.close();
   });
 });
