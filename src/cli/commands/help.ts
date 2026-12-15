@@ -23,6 +23,7 @@ export const COMMANDS: HelpCommand[] = [
   { usage: 'pr fix --ticket FILE --pr N', summary: 'If a check failed or a reviewer asked for changes, run one repair on the ticket branch and update the same pull request. Does nothing when the pull request is fine.' },
   { usage: 'bench [--definition FILE]... [--overlay KEY=VALUE[;KEY=VALUE]]... [--golden DIR] [--out FILE]', summary: 'Run the golden tickets offline under the defaults and under each definition or overlay, and compare matched tickets, steps, attempts, gate stops and cost. --out saves the report as JSON.' },
   { usage: 'ui [--port N]', summary: 'Start the local setup page, doctor and live run monitor; prints a private link.' },
+  { usage: 'mcp', summary: 'Start the read-only factory MCP server on stdin and stdout, for a chat app or coding agent to start: what waits on you, metrics, job status, definition check. Prints nothing itself.' },
   { usage: 'help', summary: 'Show this list.' },
 ];
 

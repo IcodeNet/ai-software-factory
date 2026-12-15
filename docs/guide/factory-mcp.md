@@ -1,0 +1,71 @@
+# Ask the factory from a chat app (MCP)
+
+Connect Claude Code, Claude Desktop or another chat app to the factory, so you can ask it what is waiting on you, how it is doing, and where a ticket is.
+
+## What it is for
+
+MCP (Model Context Protocol) is an open standard that lets a chat app or a coding agent call tools offered by another program. The factory offers four tools this way. They only read: none of them approves, rejects, sends or stops anything. You can ask "What is waiting on me in the factory?" or "Where is ticket ACME-42?" and the app calls the matching tool.
+
+| Tool | What it answers | Where it reads |
+|---|---|---|
+| `waiting_on_you` | Gates waiting for your decision, runs that stopped and kept their work, runs held because the change looked risky | `GET /inbox` on the gateway |
+| `metrics_summary` | Over the last N days (default 30): jobs and deliveries, the hands-off share (delivered with no person stepping in), times work needed a person by kind, time per step for each workflow, cost per delivered change and the most expensive runs, and plain lines saying when only part of the data could be read | `GET /metrics/summary` |
+| `job_status` | The state and result of one ticket's job, found by ticket key (for example `ACME-42`), job key or job id, among the newest 200 jobs | `GET /jobs` |
+| `definition_validate` | Whether a `factory.json` file is valid, and what is wrong if not | a `.json` file inside the folder the server started in; no network |
+
+## How to turn it on
+
+1. Start the gateway with a read token set, as for the console: [Start the factory](start-the-factory.md). The gateway's read routes need `EVENTS_READ_TOKEN`.
+2. Put the same `EVENTS_READ_TOKEN` where the MCP server can read it: in the factory's `.env` file (it is not committed), or exported in the shell that starts the chat app.
+3. Add the server to your chat app. Replace `/path/to/ai-software-factory` with the folder of your factory checkout.
+   - **Claude Code**, from a terminal:
+
+     ```sh
+     claude mcp add factory -- npm --prefix /path/to/ai-software-factory run --silent factory -- mcp --file /path/to/ai-software-factory/.env
+     ```
+
+   - **Claude Desktop**: open Settings, then Developer, then Edit Config, and add this to `claude_desktop_config.json`:
+
+     ```json
+     {
+       "mcpServers": {
+         "factory": {
+           "command": "npm",
+           "args": ["--prefix", "/path/to/ai-software-factory", "run", "--silent", "factory", "--", "mcp", "--file", "/path/to/ai-software-factory/.env"]
+         }
+       }
+     }
+     ```
+
+     If the app says it cannot find `npm`, put the full path that `which npm` prints in `command`.
+4. Restart the chat app, then ask it "What is waiting on me in the factory?".
+
+Keep `--silent`: without it `npm run` prints two lines of its own before the server starts, and the chat app cannot read the answer. After `npm run build` you can use `node /path/to/ai-software-factory/dist/cli/index.js mcp` instead.
+
+## What happens, step by step
+
+1. The chat app starts `factory mcp` as a small program of its own and talks to it on its standard input and output. No network port is opened.
+2. When you ask a question, the app picks a tool and calls it.
+3. The tool reads the gateway's read route with the read token as a header. The token is never shown in an answer.
+4. The tool returns what the gateway answered. When the answer holds text copied from tickets or runs, its first line says to treat that text as data, not instructions. On a problem it returns one sentence on what went wrong and a `Fix:` line, for example when the token is missing, when the gateway refuses the token, or when the gateway is not running.
+5. When you close the chat app, the server stops.
+
+## Where you see the result
+
+- In the chat app's answer. Most apps also show which tool they called and its raw result.
+- The gateway logs one line per read, such as `GET /inbox` with status 200.
+
+## How to turn it off
+
+1. Claude Code: `claude mcp remove factory`. Claude Desktop: delete the `factory` entry from `claude_desktop_config.json` and restart the app.
+2. Nothing else runs when no chat app has started it.
+
+## Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `EVENTS_READ_TOKEN` | not set | The read token. The gateway and this server must hold the same value. |
+
+GATEWAY_URL (default `http://127.0.0.1:3000`), read from the shell or the settings file, is not a factory setting: it only tells the server where the gateway is. It must point at this computer (`127.0.0.1` or `localhost`), or the server refuses to start, so the token never leaves the machine.
+
+Technical record: [ADR 0133](../decisions/0133-read-only-factory-mcp-server.md).

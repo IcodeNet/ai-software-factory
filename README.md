@@ -108,6 +108,7 @@ npm ci
 npm run sample:ticket        # one ticket through the whole pipeline, offline, no keys
 npm run factory -- doctor    # setup CLI: checks tools; `npm run factory -- help` lists config commands (docs/agent-setup.md)
 npm run ui   # optional local page: setup, doctor, live run monitor (ADR 0071)
+npm run --silent factory -- mcp   # optional, started by a chat app: read-only tools over MCP (docs/guide/factory-mcp.md)
 cp .env.example .env         # then set WEBHOOK_SECRET (openssl rand -hex 32)
 npm run build
 npm run doctor               # checks git, the agent runner, the VCS CLI you chose, and SQLite FTS5
@@ -165,7 +166,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `NODE_ENV` | no | `development` | `development`, `test` or `production`. |
 | `LOG_LEVEL` | no | `info` | pino level: `fatal` … `trace`, or `silent`. |
 | `REQUEST_BODY_LIMIT` | no | `256kb` | Largest webhook body. Bigger bodies get `413`. |
-| `EVENTS_READ_TOKEN` | no | not set | Turns on the read-only `GET /events`, `/runs`, `/runs/:id`, `/jobs`, `/scans`, `/metrics/summary`, `/inbox`, `/cost/summary` and `/pr-templates` routes. At least 16 characters and different from `WEBHOOK_SECRET`. Sent as a Bearer header. The gateway and `factory ui` must hold the same value. |
+| `EVENTS_READ_TOKEN` | no | not set | Turns on the read-only `GET /events`, `/runs`, `/runs/:id`, `/jobs`, `/scans`, `/metrics/summary`, `/inbox`, `/cost/summary` and `/pr-templates` routes. At least 16 characters and different from `WEBHOOK_SECRET`. Sent as a Bearer header. The gateway, `factory ui` and `factory mcp` must hold the same value. |
 | `EVENTS_RETENTION_DAYS` | no | `30` | How long run events are kept. Older ones are purged at startup. |
 | `TICKET_TEMPLATE_DIR` | no | not set | Folder of ticket templates. When set, incoming tickets that miss required fields get a `400` and are not queued. See [ticket templates](docs/runbooks/ticket-templates.md). |
 | `SOURCE_ADAPTERS` | no | `generic-json` | Comma list of inbound sources: `generic-json`, `file`, `github-issues`, `sentry`, `incident-io`, `jira`, `azure-devops-boards`. Each one listens on `POST /sources/<id>`. |

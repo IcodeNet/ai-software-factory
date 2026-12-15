@@ -9,6 +9,7 @@ import { definitionSchema, definitionValidate } from './commands/definition';
 import { demoCommand } from './commands/demo';
 import { doctorCommand } from './commands/doctor';
 import { helpCommand } from './commands/help';
+import { mcpCommand } from './commands/mcp';
 import { prFixCommand, prStatusCommand } from './commands/pr';
 import { resumeCommand } from './commands/resume';
 import { scanRunCommand } from './commands/scan';
@@ -111,6 +112,11 @@ const HANDLERS: Record<string, Handler> = {
   }),
   bench: exact(1, 'bench', (cli) => benchCommand(cli.context, { definitions: cli.values.definition, overlays: cli.values.overlay, golden: cli.values.golden, out: cli.values.out, live: cli.values.live })),
   ui: exact(1, 'ui', (cli) => uiCommand(cli.context, cli.values.port === undefined ? {} : { port: cli.values.port })),
+  mcp: exact(1, 'mcp', (cli) => {
+    // The protocol owns stdout, so a JSON result printed after start-up would break it.
+    if (cli.json) throw new UsageError('mcp takes no --json: it talks to the chat app on stdin and stdout', 'npm run factory -- mcp');
+    return mcpCommand(cli.context);
+  }),
   help: () => helpCommand(),
   config: (cli) => {
     const sub = cli.words[1];

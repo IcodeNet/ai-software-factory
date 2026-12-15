@@ -43,6 +43,12 @@ describe('runCli', () => {
     expect(result.data).toMatchObject({ written: ['PORT', 'VCS_PROVIDER'] });
   });
 
+  it('should exit 2 before starting the server when mcp is given --json', async () => {
+    const { result } = await runCli(['mcp', '--json'], {}, makeMockCliContext().cwd);
+
+    expect(result.problems).toEqual([{ message: 'mcp takes no --json: it talks to the chat app on stdin and stdout', fix: 'npm run factory -- mcp' }]);
+  });
+
   it('should show help when no command is given', async () => {
     const { result } = await runCli([], {}, makeMockCliContext().cwd);
 
@@ -62,7 +68,7 @@ describe('runCli', () => {
 
 describe('help registry', () => {
   it('should list every command the task names when help runs', () => {
-    expect(COMMANDS.map((command) => command.usage)).toEqual(['doctor', 'config show', 'config check', 'config schema', 'config init [--set KEY=VALUE]... [--force]', 'config set KEY=VALUE', 'config unset KEY', 'definition validate [--file PATH]', 'definition schema', 'demo', 'scan run', 'resume --ticket FILE [--from BRANCH] [--job KEY]', 'pr status --pr N', 'pr fix --ticket FILE --pr N', 'bench [--definition FILE]... [--overlay KEY=VALUE[;KEY=VALUE]]... [--golden DIR] [--out FILE]', 'ui [--port N]', 'help']);
+    expect(COMMANDS.map((command) => command.usage)).toEqual(['doctor', 'config show', 'config check', 'config schema', 'config init [--set KEY=VALUE]... [--force]', 'config set KEY=VALUE', 'config unset KEY', 'definition validate [--file PATH]', 'definition schema', 'demo', 'scan run', 'resume --ticket FILE [--from BRANCH] [--job KEY]', 'pr status --pr N', 'pr fix --ticket FILE --pr N', 'bench [--definition FILE]... [--overlay KEY=VALUE[;KEY=VALUE]]... [--golden DIR] [--out FILE]', 'ui [--port N]', 'mcp', 'help']);
   });
 });
 
