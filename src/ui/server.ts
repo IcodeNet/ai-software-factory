@@ -80,6 +80,8 @@ export interface SettingView {
   type: string;
   /** Where the value comes from, by the same merge `config show` prints in its FROM column. */
   source: ValueSource;
+  /** The console's shell exports this variable, even empty, so saving the settings file cannot change it. Never a value. */
+  shellSet: boolean;
 }
 
 /** The read-only picture of FACTORY_DEFINITION; it never holds a value, only names, the path and problems. */
@@ -135,7 +137,7 @@ function definitionView(layer: DefinitionLayer, shell: NodeJS.ProcessEnv): Defin
 
 /** The same picture `config show` gives, grouped for the page; a secret contributes only `isSet`. */
 export function settingsView(context: CliContext): SettingsView {
-  const { layer, sourceFor } = settingSources(context);
+  const { layer, sourceFor, shellSets } = settingSources(context);
   const merged = layer.env;
   const groups = new Map<string, SettingView[]>();
   for (const setting of listSettings()) {
@@ -150,6 +152,7 @@ export function settingsView(context: CliContext): SettingsView {
       default: setting.secret ? null : (setting.default ?? null),
       type: setting.type,
       source: hasValue ? sourceFor(setting.name) : 'default',
+      shellSet: shellSets(setting.name),
       ...(setting.allowed === undefined ? {} : { allowed: setting.allowed }),
       ...(setting.range === undefined ? {} : { range: setting.range }),
     };

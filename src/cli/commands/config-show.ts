@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { effectiveEnv, readEnvFile, type EnvFile } from '../env-file';
 import { layerDefinition, type DefinitionLayer } from '../../definition/apply';
 import { definitionFindings } from '../definition-findings';
@@ -36,12 +37,31 @@ function sourceOf(name: string, shell: NodeJS.ProcessEnv, file: Record<string, s
   return localSet && local !== 'default' ? `${local}+definition` : 'definition';
 }
 
-/** The same merge the gateway runs, plus where each value came from; `config show` and the console both read it. */
-export function settingSources(context: CliContext): { file: EnvFile; layer: DefinitionLayer; sourceFor: (name: string) => ValueSource } {
+/**
+ * The same merge the gateway runs, plus where each value came from; `config show` and the console both read it.
+ * `shellSets` is separate from the source: a variable the shell exports empty shows as `definition` or `default`, yet it
+ * still hides the settings file, because a shell variable is never replaced.
+ */
+export function settingSources(context: CliContext): { file: EnvFile; layer: DefinitionLayer; sourceFor: (name: string) => ValueSource; shellSets: (name: string) => boolean } {
   const file = readEnvFile(context.envFile);
   const layer = layerDefinition(effectiveEnv(file, context.env), context.cwd);
   const fromDefinition = new Set(layer.state === 'loaded' ? layer.applied : []);
-  return { file, layer, sourceFor: (name) => sourceOf(name, context.env, file.values, fromDefinition) };
+  return { file, layer, sourceFor: (name) => sourceOf(name, context.env, file.values, fromDefinition), shellSets: (name) => context.env[name] !== undefined };
+}
+
+/** Only where the empty shell variable hides something: a settings file line, or a value the definition fills. */
+function emptyShellNotes(context: CliContext, file: EnvFile, sourceFor: (name: string) => ValueSource): Problem[] {
+  const fileName = path.basename(file.path);
+  return listSettings().flatMap(({ name, secret }): Problem[] => {
+    const shellValue = context.env[name];
+    if (shellValue === undefined || shellValue.trim() !== '') return [];
+    const fromDefinition = sourceFor(name) === 'definition';
+    if (!fromDefinition && (file.values[name] ?? '').trim() === '') return [];
+    const result = fromDefinition ? 'the factory definition file fills it' : secret ? 'it counts as not set' : 'the built-in default applies';
+    const setClause = secret ? '' : '; npm run factory -- config set has no effect on it while the shell sets it';
+    const gateway = '; a gateway already started from that shell keeps the empty value until it is restarted';
+    return [{ key: name, message: `${name} is set to an empty value in the shell, so any ${name} line in the settings file (${fileName}) is ignored and ${result}${setClause}${gateway}`, fix: `unset ${name}   # lets the settings file (${fileName}) or the factory definition decide` }];
+  });
 }
 
 export function configShow(context: CliContext): CommandResult<ConfigShowData> {
@@ -65,5 +85,5 @@ export function configShow(context: CliContext): CommandResult<ConfigShowData> {
   });
   const definition = definitionFindings(layer, context.env);
   const problems: Problem[] = [...(file.error === undefined ? [] : [{ message: `cannot read ${file.path} (${file.error})`, fix: `ls -l ${file.path}` }]), ...definition.problems];
-  return { command: 'config show', exitCode: problems.length > 0 ? 1 : 0, data: { envFile: { path: file.path, exists: file.exists }, settings }, problems, notes: definition.notes };
+  return { command: 'config show', exitCode: problems.length > 0 ? 1 : 0, data: { envFile: { path: file.path, exists: file.exists }, settings }, problems, notes: [...definition.notes, ...emptyShellNotes(context, file, sourceFor)] };
 }

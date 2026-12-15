@@ -61,4 +61,30 @@ describe('configShow', () => {
 
     expect(configShow(context).data.settings.find((setting) => setting.name === 'HOOKS_ENABLED')).toMatchObject({ value: 'protected-paths', source: 'file' });
   });
+
+  it('should note that the shell still decides when it exports an empty variable the definition fills', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', CHANGE_RISK_MODE: '' } });
+    makeMockDefinitionFile(context.cwd);
+    fs.writeFileSync(context.envFile, 'CHANGE_RISK_MODE=hold\n');
+
+    expect(configShow(context).notes).toEqual([{ key: 'CHANGE_RISK_MODE', message: 'CHANGE_RISK_MODE is set to an empty value in the shell, so any CHANGE_RISK_MODE line in the settings file (.env) is ignored and the factory definition file fills it; npm run factory -- config set has no effect on it while the shell sets it; a gateway already started from that shell keeps the empty value until it is restarted', fix: 'unset CHANGE_RISK_MODE   # lets the settings file (.env) or the factory definition decide' }]);
+  });
+
+  it('should note that the built-in default applies when an empty shell variable hides a settings file line and no definition is set', () => {
+    const context = makeMockCliContext({ env: { CHANGE_RISK_MODE: '' } });
+    fs.writeFileSync(context.envFile, 'CHANGE_RISK_MODE=hold\n');
+
+    expect(configShow(context).notes).toEqual([{ key: 'CHANGE_RISK_MODE', message: 'CHANGE_RISK_MODE is set to an empty value in the shell, so any CHANGE_RISK_MODE line in the settings file (.env) is ignored and the built-in default applies; npm run factory -- config set has no effect on it while the shell sets it; a gateway already started from that shell keeps the empty value until it is restarted', fix: 'unset CHANGE_RISK_MODE   # lets the settings file (.env) or the factory definition decide' }]);
+  });
+
+  it('should say a secret counts as not set when the shell exports it empty over a settings file line', () => {
+    const context = makeMockCliContext({ env: { WEBHOOK_SECRET: '' } });
+    fs.writeFileSync(context.envFile, `WEBHOOK_SECRET=${MOCK_SECRET_VALUE}\n`);
+
+    expect(configShow(context).notes).toEqual([{ key: 'WEBHOOK_SECRET', message: 'WEBHOOK_SECRET is set to an empty value in the shell, so any WEBHOOK_SECRET line in the settings file (.env) is ignored and it counts as not set; a gateway already started from that shell keeps the empty value until it is restarted', fix: 'unset WEBHOOK_SECRET   # lets the settings file (.env) or the factory definition decide' }]);
+  });
+
+  it('should add no note when an empty shell variable hides nothing', () => {
+    expect(configShow(makeMockCliContext({ env: { CHANGE_RISK_MODE: '' } })).notes).toEqual([]);
+  });
 });
