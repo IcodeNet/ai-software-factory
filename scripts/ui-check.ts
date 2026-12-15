@@ -608,6 +608,34 @@ async function main(): Promise<void> {
       }
     });
 
+    /** The ui reads its shell through the same env object it was started with, so setting a key on uiEnv acts as an export. */
+    await check('Setup: when the ui\'s shell exports CHANGE_RISK_MODE empty, its .env line is hidden (source default) and changing it warns that saving has no effect', async () => {
+      const saved = fs.readFileSync(envFile, 'utf8');
+      fs.writeFileSync(envFile, `${saved.trimEnd()}\nCHANGE_RISK_MODE=hold\n`, { mode: 0o600 });
+      uiEnv.CHANGE_RISK_MODE = '';
+      try {
+        await open.eval("location.hash='#/dashboard'");
+        await open.eval("location.hash='#/'");
+        await open.waitFor("!!document.querySelector('.wizard-nav')", 10000);
+        await open.eval(CLICK_TEXT('.wizard-nav button', 'All settings'));
+        await open.waitFor("!!document.querySelector('input.search')", 10000);
+        await open.eval("(()=>{const i=document.querySelector('input.search'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'CHANGE_RISK_MODE'); i.dispatchEvent(new Event('input',{bubbles:true}))})()");
+        await open.waitFor("!!document.getElementById('setting-CHANGE_RISK_MODE')");
+        const source = await open.eval<string>("document.getElementById('setting-CHANGE_RISK_MODE').closest('tr').querySelector('.setting-source').innerText");
+        await open.eval("(()=>{const i=document.getElementById('setting-CHANGE_RISK_MODE'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(i,'note'); i.dispatchEvent(new Event('change',{bubbles:true})); return true})()");
+        await open.waitFor("!!document.querySelector('.definition-warning')");
+        const warning = await open.eval<string>("document.querySelector('.definition-warning').innerText");
+        const envUnchanged = fs.readFileSync(envFile, 'utf8').includes('CHANGE_RISK_MODE=hold');
+        return equal(
+          [source, warning.includes('sets CHANGE_RISK_MODE to an empty value'), warning.includes('Saving writes the settings file (.env), but that has no effect until CHANGE_RISK_MODE is removed from the shell'), envUnchanged],
+          ['default', true, true, true],
+        );
+      } finally {
+        delete uiEnv.CHANGE_RISK_MODE;
+        fs.writeFileSync(envFile, saved, { mode: 0o600 });
+      }
+    });
+
     await check('Monitor: when the ui holds a different EVENTS_READ_TOKEN, the 401 banner keeps its (i) Fix naming the SAME token, and clears once the token matches', async () => {
       const saved = fs.readFileSync(envFile, 'utf8');
       fs.writeFileSync(envFile, envWithToken(saved, 'ui-check-other-token-not-real'), { mode: 0o600 });
