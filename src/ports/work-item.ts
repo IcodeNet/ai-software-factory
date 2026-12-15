@@ -4,4 +4,6 @@ export interface WorkItem {
   title: string;
   description: string;
   acceptanceCriteria: string;
+  /** The ticket's address on the tracker it came from, kept so the result can be posted back there. */
+  origin?: string;
 }

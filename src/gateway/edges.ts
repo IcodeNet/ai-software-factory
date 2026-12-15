@@ -1,7 +1,7 @@
 import type { Router } from 'express';
 import { buildNotifyAdapter } from '../adapters/notify';
 import { buildSources, type SourceId } from '../adapters/source';
-import { buildTicketAdapter, originTicketRef } from '../adapters/ticket';
+import { buildTicketAdapter } from '../adapters/ticket';
 import type { Config } from '../config/env';
 import { SqliteDedupeStore } from '../dedupe/sqlite-dedupe';
 import fs from 'node:fs';
@@ -15,6 +15,7 @@ import { parseTemplate } from '../templates/load';
 import type { ModelPort } from '../ports/model';
 import type { EventSink } from '../ports/run-event';
 import type { LabelledWorkEvent, SourcePort } from '../ports/source';
+import type { WorkItem } from '../ports/work-item';
 import { GateRefusedError } from '../ports/gate';
 import type { Handoff, Workflow } from '../ports/workflow';
 import { Fts5Retriever, formatCitation } from '../retrieval';
@@ -28,7 +29,7 @@ import { createDefectResponderRuntime, DEFECT_RESPONDER_ID, defectResponderFacto
 import { createTicketToPrRuntime, TICKET_TO_PR_ID, ticketToPrWorkflow, workItemFromEvent, type PipelineDeps } from '../workflows/ticket-to-pr';
 import { eventRecord } from '../ledger/wire';
 import type { EnqueueResult, JobQueue } from './job-queue';
-import { createWriteBack } from './write-back';
+import { afterRun, buildWriteBacks, type WriteBack } from './write-back';
 import { createScanRouter } from './scan-router';
 
 export interface EdgeWiring {
@@ -39,6 +40,8 @@ export interface EdgeWiring {
   submitEvent: (event: LabelledWorkEvent) => EnqueueResult;
   /** Runs one event straight through routing; used to run again the events a restart found unfinished. */
   runEvent: (event: LabelledWorkEvent) => Promise<DispatchOutcome>;
+  /** Posts a legacy tracker route ticket's result back on its ticket; undefined unless TICKET_WRITE_BACK=on. */
+  writeBackWorkItem?: WriteBack<WorkItem>;
   /** Empty router unless GATE_APPROVE_TOKEN is set. */
   gateRouter: Router;
   /** Starts a risk scan; empty unless risk-capture is configured and GATE_APPROVE_TOKEN is set. */
@@ -136,12 +139,8 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     },
   });
 
-  const writeBack = config.TICKET_WRITE_BACK === 'on' ? createWriteBack({ ticket, refFor: (event) => originTicketRef(config.TICKET_ADAPTER, event), logger }) : undefined;
-  const runEvent = async (event: LabelledWorkEvent): Promise<DispatchOutcome> => {
-    const outcome = await dispatch(event, { rules, catalog, dedupe, logger, handoffs, events, hooks: pipelineDeps.hooks, personas: pipelineDeps.personas, registry });
-    await writeBack?.(event, outcome);
-    return outcome;
-  };
+  const writeBacks = buildWriteBacks(config, ticket, logger);
+  const runEvent = afterRun((event: LabelledWorkEvent): Promise<DispatchOutcome> => dispatch(event, { rules, catalog, dedupe, logger, handoffs, events, hooks: pipelineDeps.hooks, personas: pipelineDeps.personas, registry }), writeBacks.event);
   const submitEvent = (event: LabelledWorkEvent): EnqueueResult => queue.enqueue(event.id, () => runEvent(event), eventRecord(event));
 
   return {
@@ -149,6 +148,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     sources,
     submitEvent,
     runEvent,
+    ...(writeBacks.workItem === undefined ? {} : { writeBackWorkItem: writeBacks.workItem }),
     gateRouter,
     scanRouter: createScanRouter({ token: riskDeps ? config.GATE_APPROVE_TOKEN : undefined, projects: riskDeps?.projects ?? [], submitEvent }),
     stopRouter: createStopRouter({ registry, queue, token: config.GATE_APPROVE_TOKEN, logger }),

@@ -112,6 +112,10 @@ export function createApp(deps: AppDeps): express.Express {
         return;
       }
       const parsed = parseWorkItem(req.body);
+      if (!parsed.ok && parsed.echo) {
+        res.status(200).json({ status: 'ignored', reason: parsed.error });
+        return;
+      }
       if (!parsed.ok) {
         res.status(400).json({ error: parsed.error });
         return;

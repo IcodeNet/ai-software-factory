@@ -28,6 +28,7 @@ export interface TrackerSourceOptions {
 function trackerEvent(source: string, request: InboundRequest, now: () => Date, wantAdo: boolean): LabelledWorkEvent[] {
   const body = parseJsonBody(source, request);
   const parsed = parseWorkItem(body);
+  if (!parsed.ok && parsed.echo) return [];
   if (!parsed.ok) throw new SourcePayloadError(source, [parsed.error]);
   const isAdo = parsed.item.id.startsWith('ADO-');
   if (isAdo !== wantAdo) throw new SourcePayloadError(source, [`payload is not a ${source} event`]);
@@ -43,7 +44,7 @@ function trackerEvent(source: string, request: InboundRequest, now: () => Date, 
       receivedAt: nowIso(now),
       title: item.title,
       body: description.slice(0, 100_000),
-      links: [],
+      links: item.origin === undefined ? [] : [{ rel: 'origin', url: item.origin }],
       fingerprint: `${source}:${key}`,
       correlationId: `${source}:${key}`,
       hops: 0,

@@ -34,4 +34,20 @@ describe('tracker sources', () => {
 
     await expect(source.handleWebhook(makeMockHexSignedRequest(ADO_BUG_CREATED, 'x-hub-signature', 'sha256='))).rejects.toThrow('payload is not a jira event');
   });
+
+  it('should keep the origin link when the payload names the issue address', async () => {
+    const source = createJiraSource({ secret: MOCK_SOURCE_SECRET, now });
+    const body = { ...JIRA_ISSUE_CREATED, issue: { ...JIRA_ISSUE_CREATED.issue, self: 'https://tracker.acme.example/rest/api/2/issue/10001' } };
+
+    const [event] = await source.handleWebhook(makeMockHexSignedRequest(body, 'x-hub-signature', 'sha256='));
+
+    expect(event?.links).toEqual([{ rel: 'origin', url: 'https://tracker.acme.example/browse/SHOP-12' }]);
+  });
+
+  it('should give no event when the payload reports the factory\'s own comment', async () => {
+    const source = createJiraSource({ secret: MOCK_SOURCE_SECRET, now });
+    const body = { ...JIRA_ISSUE_CREATED, comment: { body: 'Update from the software factory:' } };
+
+    expect(await source.handleWebhook(makeMockHexSignedRequest(body, 'x-hub-signature', 'sha256='))).toEqual([]);
+  });
 });

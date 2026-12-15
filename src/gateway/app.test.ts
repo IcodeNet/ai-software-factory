@@ -67,6 +67,16 @@ describe('createApp', () => {
     expect(response.status).toBe(400);
   });
 
+  it('should return 200 and queue nothing when the tracker echoes the factory\'s own comment', async () => {
+    const { app, submit } = makeApp();
+    const body = JSON.stringify({ comment: { body: 'Update from the software factory:' }, issue: { key: 'PROJ-1', fields: { summary: 'Add greet helper' } } });
+
+    const response = await request(app).post(WEBHOOK_PATH).set('Content-Type', 'application/json').set('X-Factory-Token', SECRET).send(body);
+
+    expect(response.status).toBe(200);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('should return 413 when the body is larger than the limit', async () => {
     const { app } = makeApp();
     const body = JSON.stringify({ issue: { key: 'PROJ-1', fields: { summary: 'x'.repeat(2000) } } });

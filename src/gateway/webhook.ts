@@ -4,6 +4,9 @@ import { z } from 'zod';
 import { selectTemplate, type TemplateSet } from '../templates/load';
 import { ACCEPTANCE_CRITERIA_FIELD, validate } from '../templates/validate';
 import type { WorkItem } from '../ports/work-item';
+import { boardsOriginOf } from '../adapters/ticket/azure-devops-boards';
+import { jiraOriginOf } from '../adapters/ticket/jira';
+import { WRITE_BACK_LEAD } from './job-result';
 
 export const TICKET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const MAX_FIELD_CHARS = 20_000;
@@ -87,8 +90,10 @@ const textField = z.unknown().transform((value) => richTextToPlain(value).slice(
 const typeName = z.string().min(1).max(100).optional().catch(undefined);
 
 const jiraSchema = z.object({
+  comment: z.looseObject({ body: z.unknown() }).optional().catch(undefined),
   issue: z.object({
     key: z.string().regex(TICKET_ID_PATTERN),
+    self: z.unknown().optional(),
     fields: z.looseObject({
       summary: z.string().min(1).max(1000),
       description: textField.optional(),
@@ -108,13 +113,34 @@ const adoSchema = z.object({
   resource: z.object({
     id: z.union([z.number(), z.string()]).optional(),
     workItemId: z.union([z.number(), z.string()]).optional(),
+    url: z.unknown().optional(),
     fields: z.unknown().optional(),
     revision: z.object({ fields: z.unknown() }).optional(),
   }),
 });
 
 /** `workItemType` is the tracker's own type name (for example `Bug`), used only to pick a ticket template. */
-export type ParseResult = { ok: true; item: WorkItem; workItemType?: string } | { ok: false; error: string };
+export type ParseResult = { ok: true; item: WorkItem; workItemType?: string } | { ok: false; error: string; echo?: true };
+
+const ECHO: ParseResult = { ok: false, error: 'the tracker sent back the factory\'s own comment', echo: true };
+
+/**
+ * The tracker's notice of a comment the factory itself posted; running it again would loop. Only an entry that starts
+ * with the lead (after any opening HTML tags) counts, so a person quoting it mid-comment is still handled; a person's
+ * comment that starts with it is ignored on purpose.
+ */
+function isOwnComment(text: unknown): boolean {
+  return typeof text === 'string' && text.replace(/^(?:\s|<[^<>]{0,200}>)*/, '').startsWith(WRITE_BACK_LEAD);
+}
+
+const historySchema = z.looseObject({ 'System.History': z.union([z.string(), z.looseObject({ newValue: z.string() })]) });
+
+function addedHistory(fields: unknown): string | undefined {
+  const parsed = historySchema.safeParse(fields);
+  if (!parsed.success) return undefined;
+  const history = parsed.data['System.History'];
+  return typeof history === 'string' ? history : history.newValue;
+}
 
 function parsed(item: WorkItem, workItemType: string | undefined): ParseResult {
   return workItemType === undefined ? { ok: true, item } : { ok: true, item, workItemType };
@@ -124,13 +150,17 @@ function parsed(item: WorkItem, workItemType: string | undefined): ParseResult {
 export function parseWorkItem(body: unknown): ParseResult {
   const jira = jiraSchema.safeParse(body);
   if (jira.success) {
-    const { key, fields } = jira.data.issue;
-    return parsed({ id: key, title: fields.summary, description: fields.description ?? '', acceptanceCriteria: '' }, fields.issuetype?.name);
+    if (isOwnComment(richTextToPlain(jira.data.comment?.body))) return ECHO;
+    const { key, fields, self } = jira.data.issue;
+    const origin = jiraOriginOf(self, key);
+    return parsed({ id: key, title: fields.summary, description: fields.description ?? '', acceptanceCriteria: '', ...(origin === undefined ? {} : { origin }) }, fields.issuetype?.name);
   }
   const ado = adoSchema.safeParse(body);
   if (ado.success) {
     const { resource } = ado.data;
+    if (isOwnComment(addedHistory(resource.fields))) return ECHO;
     const rawId = String(resource.workItemId ?? resource.id ?? '');
+    const origin = boardsOriginOf(resource.url, rawId);
     const fields = adoFieldsSchema.safeParse(resource.revision?.fields ?? resource.fields);
     if (!TICKET_ID_PATTERN.test(rawId)) return { ok: false, error: 'resource.id or resource.workItemId is missing or invalid' };
     if (!fields.success) return { ok: false, error: 'resource fields are missing System.Title' };
@@ -140,6 +170,7 @@ export function parseWorkItem(body: unknown): ParseResult {
         title: fields.data['System.Title'],
         description: fields.data['System.Description'] ?? '',
         acceptanceCriteria: fields.data['Microsoft.VSTS.Common.AcceptanceCriteria'] ?? '',
+        ...(origin === undefined ? {} : { origin }),
       },
       fields.data['System.WorkItemType'],
     );

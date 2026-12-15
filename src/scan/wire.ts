@@ -16,7 +16,7 @@ export type ScanConfig = Pick<
   Config,
   | 'SCAN_ENABLED' | 'SCAN_ADAPTERS' | 'SCAN_COMMAND' | 'SCAN_COMMAND_DIMENSION' | 'SCAN_SCHEDULE' | 'SCAN_DRY_RUN' | 'SCAN_MAX_TICKETS_PER_RUN'
   | 'SCAN_MIN_SEVERITY' | 'SCAN_TIMEOUT_MS' | 'SCAN_TICKET_PROJECT' | 'SCAN_TICKET_TYPE' | 'SQLITE_DB_PATH' | 'SQLITE_JOURNAL_MODE' | 'REPO_PATH'
-  | 'TICKET_ADAPTER' | 'TICKET_DIR' | 'TICKET_TOKEN' | 'VCS_PROVIDER' | 'SELF_IMPROVE_MODE'
+  | 'TICKET_ADAPTER' | 'TICKET_DIR' | 'TICKET_TOKEN' | 'TICKET_URL' | 'TICKET_USER' | 'VCS_ORG_URL' | 'VCS_PROVIDER' | 'SELF_IMPROVE_MODE'
 >;
 
 /** What only the running gateway can give: the agent, its queue, and whether it is busy. The CLI's `scan run` gives none. */

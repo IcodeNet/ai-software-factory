@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { splitCommand } from '../scan/command-scanner';
 import { parseSchedule } from '../scan/schedule';
+import { COMMENT_ONLY_TICKET_ADAPTERS } from '../adapters/ticket';
 import type { CheckResult } from './checks';
 
 export interface ScanCheckSettings {
@@ -54,11 +55,15 @@ export function checkScans(settings: ScanCheckSettings, deps: ScanCheckDeps): Ch
   }
 
   const dryRun = settings.SCAN_DRY_RUN === undefined || isTrue(settings.SCAN_DRY_RUN);
+  const adapter = settings.TICKET_ADAPTER ?? 'file';
+  if (COMMENT_ONLY_TICKET_ADAPTERS.has(adapter)) {
+    const detail = dryRun ? `TICKET_ADAPTER=${adapter} can only comment on tickets so far: dry-run previews work, but with SCAN_DRY_RUN off no scan ticket could be created` : `TICKET_ADAPTER=${adapter} can only comment on tickets so far, so scan tickets cannot be created`;
+    results.push({ name: 'scan-ticket-adapter', ok: false, required: false, detail });
+  }
   if (dryRun) results.push({ name: 'scan-dry-run', ok: true, required: false, detail: 'SCAN_DRY_RUN is on: findings are shown, no ticket is sent' });
   else {
     const hasProject = (settings.SCAN_TICKET_PROJECT ?? '').trim() !== '';
     results.push({ name: 'scan-ticket-project', ok: hasProject, required: true, detail: hasProject ? (settings.SCAN_TICKET_PROJECT ?? '') : 'SCAN_TICKET_PROJECT is empty' });
-    const adapter = settings.TICKET_ADAPTER ?? 'file';
     if (adapter === 'file' || adapter === 'stdout') results.push({ name: 'scan-ticket-adapter', ok: false, required: false, detail: `TICKET_ADAPTER=${adapter}: scan tickets are written to a local ${adapter === 'file' ? 'folder' : 'log'}, not a tracker` });
   }
   return results;

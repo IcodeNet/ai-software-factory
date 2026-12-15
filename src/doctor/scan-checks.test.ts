@@ -44,6 +44,14 @@ describe('checkScans', () => {
       expect(checkScans({ ...ON, SCAN_DRY_RUN: 'false', SCAN_TICKET_PROJECT: 'SHOP', TICKET_ADAPTER: 'file' }, found).find((check) => check.name === 'scan-ticket-adapter')).toMatchObject({ ok: false, required: false });
     });
 
+    it('should say dry-run previews work when the ticket adapter can only comment and dry run is on', () => {
+      expect(checkScans({ ...ON, TICKET_ADAPTER: 'jira' }, found).find((check) => check.name === 'scan-ticket-adapter')?.detail).toBe('TICKET_ADAPTER=jira can only comment on tickets so far: dry-run previews work, but with SCAN_DRY_RUN off no scan ticket could be created');
+    });
+
+    it('should warn when the ticket adapter can only comment', () => {
+      expect(checkScans({ ...ON, SCAN_DRY_RUN: 'false', SCAN_TICKET_PROJECT: 'SHOP', TICKET_ADAPTER: 'jira' }, found).find((check) => check.name === 'scan-ticket-adapter')).toMatchObject({ ok: false, required: false });
+    });
+
     it('should not warn about the adapter when a tracker is set', () => {
       expect(checkScans({ ...ON, SCAN_DRY_RUN: 'false', SCAN_TICKET_PROJECT: 'SHOP', TICKET_ADAPTER: 'github-issues' }, found).map((check) => check.name)).not.toContain('scan-ticket-adapter');
     });

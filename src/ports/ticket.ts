@@ -51,6 +51,8 @@ export class TicketUnavailableError extends Error {
   constructor(
     readonly provider: string,
     reason: string,
+    /** The HTTP status when the tracker answered with an error. */
+    readonly status?: number,
   ) {
     super(`ticket provider ${provider} unavailable: ${reason}`);
     this.name = 'TicketUnavailableError';

@@ -38,7 +38,7 @@ Everything below exists in the code today unless it is under "Planned". Each lin
 - Run events and job states, readable as a live stream. [Monitor it](05-monitor.md)
 - Golden-ticket replay and a review catch-rate measure, to prove a change did not make the factory worse. [Golden replay](../runbooks/golden-replay.md), [Review catch rate](../runbooks/review-catch-rate.md)
 - Audit export of gate decisions (`npm run audit:export`).
-- Write-back: each ticket's result posted as one comment on the GitHub issue it came from, off by default. [Write-back](../guide/write-back.md)
+- Write-back: each ticket's result posted as one comment on the GitHub issue, Jira issue or Azure Boards work item it came from, off by default. [Write-back](../guide/write-back.md)
 
 ## Running it
 
@@ -46,4 +46,4 @@ Everything below exists in the code today unless it is under "Planned". Each lin
 
 ## Planned
 
-Factory as code, stages as data with a plan stage, run scorers and benchmarks, self-improving pull requests against the definition, a "waiting on you" inbox with autonomy and cost-per-PR cards, chat intake, write-back to Jira and Azure Boards, local hand-off, parallel runs and sandboxes. See [How we build it](02-how-we-build-it.md#where-it-is-going).
+Factory as code, stages as data with a plan stage, run scorers and benchmarks, self-improving pull requests against the definition, a "waiting on you" inbox with autonomy and cost-per-PR cards, chat intake, creating tickets on Jira and Azure Boards, local hand-off, parallel runs and sandboxes. See [How we build it](02-how-we-build-it.md#where-it-is-going).

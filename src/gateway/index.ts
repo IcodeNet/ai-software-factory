@@ -25,6 +25,7 @@ import { guardAgentRunner, wirePersonasAndHooks } from './personas-hooks';
 import { wireEdges } from './edges';
 import { JobQueue } from './job-queue';
 import { processTicket, type PipelineDeps } from './pipeline';
+import { afterRun } from './write-back';
 import { AzureStorageQueueAdapter } from '../adapters/queue/azure-storage-queue';
 import { runBlindTests } from '../workflows/blind-test-run';
 import { costRouters } from '../cost/http';
@@ -152,6 +153,8 @@ function main(): void {
       logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'could not clone the target repository; staying not ready');
     });
 
+  const runWorkItem = afterRun((item: WorkItem) => processTicket(item, eventedDeps), edges.writeBackWorkItem);
+
   const app = createApp({
     logger,
     webhookSecret: config.WEBHOOK_SECRET,
@@ -162,9 +165,9 @@ function main(): void {
     inbound: { sources: edges.sources, submit: edges.submitEvent },
     extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), ...inboxRouters({ gates: edges.gates, jobs: durability.ledger }, intake.events?.readToken), ...prTemplatesRouters(config.PR_TEMPLATES_DIR, intake.events?.readToken)],
     intake: durability.intake,
-    submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item)),
+    submit: (item) => queue.enqueue(item.id, () => runWorkItem(item), workItemRecord(item)),
   });
-  queue.recover(jobRebuilder({ runWorkItem: (item) => processTicket(item, eventedDeps), runEvent: edges.runEvent }));
+  queue.recover(jobRebuilder({ runWorkItem, runEvent: edges.runEvent }));
 
   scans.start();
   const server = app.listen(config.PORT, () => {
