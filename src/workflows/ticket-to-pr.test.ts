@@ -777,6 +777,32 @@ describe('runTicketToPr lesson usefulness', () => {
 
     expect(markMissed).toHaveBeenCalledWith(['ep-1']);
   });
+
+  it('should mark the recalled lessons neither helped nor missed when the baseline check fails', async () => {
+    const markHelped = vi.fn();
+    const markMissed = vi.fn();
+    const lesson = { id: 'ep-1', category: 'test_failure_self_healed', triggerSignature: 's', contextSummary: 'c', failureReason: 'f', remedy: 'r', timestamp: '2026-10-28T00:00:00.000Z' };
+    const deps = makeMockPipelineDeps({ memory: { retrieveRelevantMemories: () => [lesson], markHelped, markMissed }, baselineCheck: vi.fn(async () => ({ passed: false, output: 'main is red' })) });
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), deps);
+
+    expect(outcome).toMatchObject({ status: 'quarantined', branch: 'quarantine/proj-1' });
+    expect(markMissed).not.toHaveBeenCalled();
+    expect(markHelped).not.toHaveBeenCalled();
+  });
+
+  it('should mark the recalled lessons neither helped nor missed when the prepare step fails', async () => {
+    const markHelped = vi.fn();
+    const markMissed = vi.fn();
+    const lesson = { id: 'ep-1', category: 'test_failure_self_healed', triggerSignature: 's', contextSummary: 'c', failureReason: 'f', remedy: 'r', timestamp: '2026-10-28T00:00:00.000Z' };
+    const deps = makeMockPipelineDeps({ memory: { retrieveRelevantMemories: () => [lesson], markHelped, markMissed }, prepare: vi.fn(async () => ({ passed: false, output: 'npm ci failed' })) });
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), deps);
+
+    expect(outcome).toMatchObject({ status: 'quarantined', branch: 'quarantine/proj-1' });
+    expect(markMissed).not.toHaveBeenCalled();
+    expect(markHelped).not.toHaveBeenCalled();
+  });
 });
 
 describe('runTicketToPr reviewed change', () => {

@@ -142,6 +142,19 @@ describe('runTicketToPr with the plan stage', () => {
     expect(deps.workspace.create).not.toHaveBeenCalled();
   });
 
+  it('should mark the recalled lessons neither helped nor missed when the plan step stops the run', async () => {
+    const markHelped = vi.fn();
+    const markMissed = vi.fn();
+    const lesson = { id: 'ep-1', category: 'test_failure_self_healed', triggerSignature: 's', contextSummary: 'c', failureReason: 'f', remedy: 'r', timestamp: '2026-10-28T00:00:00.000Z' };
+    const deps = planDeps(['not a plan'], { memory: { retrieveRelevantMemories: () => [lesson], markHelped, markMissed } });
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), deps, { plan: {} });
+
+    expect(outcome).toMatchObject({ status: 'blocked', stepId: 'plan' });
+    expect(markMissed).not.toHaveBeenCalled();
+    expect(markHelped).not.toHaveBeenCalled();
+  });
+
   it('should remove the read-only checkout when the planner run throws', async () => {
     const deps = planDeps([], { launchAgent: vi.fn(async () => Promise.reject(new Error('agent crashed'))) });
 

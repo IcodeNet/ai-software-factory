@@ -266,7 +266,7 @@ type VerifyOutput = Extract<LoopOutcome, { success: true }>;
 /**
  * Run state shared by the steps of one run. A fresh runtime is built per ticket, so nothing leaks between runs.
  * `implement` reads triage and recall from earlier step outputs, not from here, so a resumed run that skips those
- * steps still gets them; `lessons` keeps what implement used, for marking them helped or missed at the end.
+ * steps still gets them; `lessons` keeps what implement used once setup passed, for marking them helped or missed at the end.
  */
 interface RunState {
   triage?: TriageResult;
@@ -387,7 +387,6 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log }, input);
 
   const implement = async (input: StepContext): Promise<EngineStepResult> => {
-    state.lessons = lessonsFromPrevious(input.previous, log);
     if (options.resumeFromBranch === undefined) await deps.workspace.create(workspacePath, branches.work);
     else await deps.workspace.createFromBranch(workspacePath, branches.work, options.resumeFromBranch);
     state.workspaceCreated = true;
@@ -399,6 +398,8 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
       const baseline = await deps.baselineCheck(workspacePath);
       if (!baseline.passed) return { status: 'failed', reason: `baseline check failed: ${baseline.output}`, retryable: false };
     }
+    /** Kept only once setup has passed, so a failed prepare or a red baseline marks no lesson helped or missed. */
+    state.lessons = lessonsFromPrevious(input.previous, log);
     const gate = await input.hook('beforeAgentRun');
     if (gate.blocked) return blockedBy(gate);
     if (options.resumeFromBranch !== undefined) {
@@ -480,7 +481,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     const message = request.cause === 'blocked' ? `wip(${item.id}): blocked at ${request.stepId}` : request.cause === 'cancelled' ? `wip(${item.id}): stopped by a person at ${request.stepId}` : `wip(${item.id}): quarantined after ${request.attempts} attempt(s)`;
     await deps.workspace.commitAll(workspacePath, message);
     await deps.workspace.push(workspacePath, branches.work, branches.quarantine);
-    /** Only a hold after the checks kept failing counts against the lessons; a stop, a block or a stalled agent is not their fault. */
+    /** Only a hold after the checks kept failing counts against the lessons; a stop, a block, a stalled agent or a failed setup (prepare, baseline, plan) is not their fault, and `state.lessons` is still empty then. */
     const lessonsMissed = request.cause === 'failed';
     if (lessonsMissed && state.lessons.length > 0) deps.memory.markMissed?.(state.lessons.map((lesson) => lesson.id));
     log.warn({ attempts: request.attempts, branch: branches.quarantine, reason: request.reason }, request.cause === 'blocked' ? 'ticket blocked by a hook; work kept for human review' : 'ticket quarantined for human review');
