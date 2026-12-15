@@ -92,6 +92,14 @@ describe('createAgentReviewGate', () => {
     expect(result).toMatchObject({ approved: false, feedback: 'Reviewer reviewer did not return a valid verdict.' });
   });
 
+  it('should reject and mark the review not started when the reviewer program could not start', async () => {
+    const gate = createAgentReviewGate(['reviewer'], runnerReplying({ status: 'failed', reason: 'codex exec could not start: spawn codex ENOENT', retryable: false, notStarted: true }));
+
+    const result = await gate('diff', 'criteria', CONTEXT);
+
+    expect(result).toMatchObject({ approved: false, notStarted: true });
+  });
+
   it('should reject when the reviewer run fails', async () => {
     const gate = createAgentReviewGate(['reviewer'], runnerReplying({ status: 'failed', reason: 'exited with 1', retryable: true }));
 

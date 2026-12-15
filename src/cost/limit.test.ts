@@ -62,11 +62,11 @@ describe('limitAgent', () => {
     expect(await limitAgent(runner, () => under)(REQUEST)).toEqual(AGENT_RUN_OK);
   });
 
-  it('should refuse without running the agent, and not retry, when the limit is reached', async () => {
+  it('should refuse without running the agent, not retry, and mark the run not started when the limit is reached', async () => {
     const runner = vi.fn(async () => AGENT_RUN_OK);
 
     const result = await limitAgent(runner, () => ({ ...under, spent: 10, reached: true }))(REQUEST);
 
-    expect({ result, ran: runner.mock.calls.length }).toEqual({ result: { status: 'failed', reason: 'spending limit reached: 10.00 of 10.00 USD spent this month. Fix: raise COST_LIMIT, or wait for the next month', retryable: false }, ran: 0 });
+    expect({ result, ran: runner.mock.calls.length }).toEqual({ result: { status: 'failed', reason: 'spending limit reached: 10.00 of 10.00 USD spent this month. Fix: raise COST_LIMIT, or wait for the next month', retryable: false, notStarted: true }, ran: 0 });
   });
 });

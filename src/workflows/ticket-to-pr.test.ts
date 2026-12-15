@@ -17,6 +17,7 @@ import { makeMockPipelineDeps } from './__mocks__/makeMockPipelineDeps.mock';
 import { tailRuntime } from '../gate/resume';
 import type { Episode } from '../memory/sqlite-store';
 import { makeMockWorkEvent } from './__mocks__/makeMockWorkEvent.mock';
+import { limitAgent } from '../cost/limit';
 import { runWorkflow } from './engine';
 import type { WorkflowRuntime } from './types';
 import { createTicketToPrRuntime, evidenceSection, lessonsFromPrevious, pullRequestBody, runTicketToPr, stepIdleTimeouts, ticketToPrWorkflow, tierFromPrevious, workEventFromItem, workItemFromEvent, workItemFromStored } from './ticket-to-pr';
@@ -815,6 +816,43 @@ describe('runTicketToPr lesson usefulness', () => {
 
     expect(outcome).toMatchObject({ status: 'quarantined', branch: 'quarantine/proj-1' });
     expect(markMissed).not.toHaveBeenCalled();
+  });
+
+  it('should mark the recalled lessons neither helped nor missed when the spending limit refuses the agent run', async () => {
+    const markHelped = vi.fn();
+    const markMissed = vi.fn();
+    const lesson = { id: 'ep-1', category: 'test_failure_self_healed', triggerSignature: 's', contextSummary: 'c', failureReason: 'f', remedy: 'r', timestamp: '2026-10-28T00:00:00.000Z' };
+    const launchAgent = limitAgent(vi.fn(async () => ({ status: 'ok' as const })), () => ({ spent: 10, limit: 10, currency: 'USD', period: 'month', since: '2026-10-01T00:00:00.000Z', reached: true }));
+    const deps = makeMockPipelineDeps({ memory: { retrieveRelevantMemories: () => [lesson], markHelped, markMissed }, launchAgent });
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), deps);
+
+    expect(outcome).toMatchObject({ status: 'quarantined', branch: 'quarantine/proj-1' });
+    expect(markMissed).not.toHaveBeenCalled();
+    expect(markHelped).not.toHaveBeenCalled();
+  });
+
+  it('should mark the recalled lessons neither helped nor missed when the reviewer program cannot start', async () => {
+    const markMissed = vi.fn();
+    const lesson = { id: 'ep-1', category: 'test_failure_self_healed', triggerSignature: 's', contextSummary: 'c', failureReason: 'f', remedy: 'r', timestamp: '2026-10-28T00:00:00.000Z' };
+    const review = vi.fn(async () => ({ approved: false, feedback: 'Reviewer reviewer could not finish: codex exec could not start: spawn codex ENOENT', provider: 'agent:reviewer', notStarted: true as const }));
+    const deps = makeMockPipelineDeps({ memory: { retrieveRelevantMemories: () => [lesson], markMissed }, review });
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), deps);
+
+    expect(outcome).toMatchObject({ status: 'quarantined', branch: 'quarantine/proj-1' });
+    expect(markMissed).not.toHaveBeenCalled();
+  });
+
+  it('should mark the recalled lessons as missed when the reviewer rejects a change it reviewed', async () => {
+    const markMissed = vi.fn();
+    const lesson = { id: 'ep-1', category: 'test_failure_self_healed', triggerSignature: 's', contextSummary: 'c', failureReason: 'f', remedy: 'r', timestamp: '2026-10-28T00:00:00.000Z' };
+    const review = vi.fn(async () => ({ approved: false, feedback: 'reviewer: misses the criteria', provider: 'agent:reviewer', findings: [{ file: 'src/a.ts', note: 'wrong' }] }));
+    const deps = makeMockPipelineDeps({ memory: { retrieveRelevantMemories: () => [lesson], markMissed }, review });
+
+    await runTicketToPr(makeMockWorkItem(), deps);
+
+    expect(markMissed).toHaveBeenCalledWith(['ep-1']);
   });
 
   it('should mark the recalled lessons as missed when the agent run fails after it started', async () => {

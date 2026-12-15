@@ -47,12 +47,12 @@ export const DAYS_FOR_LIMIT = 32;
 /**
  * Checks the spend before every agent run, so a ticket already under way also stops at its next run. Only finished
  * runs are counted, so the run in progress when the limit is crossed can still overshoot it. A refusal is final
- * (not retryable): another attempt would only be refused again.
+ * (not retryable): another attempt would only be refused again. It is marked `notStarted`: no agent did any work.
  */
 export function limitAgent(runner: AgentRunnerPort, check: () => SpendStatus): AgentRunnerPort {
   return async (request) => {
     const status = check();
-    if (status.reached) return { status: 'failed', reason: limitReason(status), retryable: false };
+    if (status.reached) return { status: 'failed', reason: limitReason(status), retryable: false, notStarted: true };
     return runner(request);
   };
 }

@@ -57,7 +57,7 @@ async function reviewWithPersona(persona: string, launchAgent: AgentRunnerPort, 
   for (let ask = 0; ; ask++) {
     const result = await launchAgent({ agentName: context.agentName, taskInstruction: reviewPrompt(acceptanceCriteria, diff, correction, context.pitfalls), workspacePath: context.workspacePath, tier: 'high', role: 'review', persona, captureOutput: true, onOutput: context.onOutput, signal: context.signal });
     if (result.status === 'policy_refused') throw new PersonaPolicyError(persona, result.reason);
-    if (result.status !== 'ok') return { approved: false, feedback: `Reviewer ${persona} could not finish: ${result.reason}`, provider };
+    if (result.status !== 'ok') return { approved: false, feedback: `Reviewer ${persona} could not finish: ${result.reason}`, provider, ...(result.status === 'failed' && result.notStarted === true ? { notStarted: true as const } : {}) };
     const verdict = extractVerdict(result.output ?? '');
     correction = unusableReason(verdict);
     if (correction === undefined && verdict !== undefined) {
@@ -88,6 +88,7 @@ export function createAgentReviewGate(personas: readonly string[], launchAgent: 
       provider: results.map((result) => result.provider).join('+'),
       findings: results.flatMap((result, index) => (result.findings ?? []).map((finding) => (personas.length > 1 ? { file: finding.file, note: `(${personas[index]}) ${finding.note}` } : finding))),
       verdicts: results.map((result, index) => ({ reviewer: personas[index] ?? result.provider, approved: result.approved, findings: result.findings?.length ?? 0 })),
+      ...(results.some((result) => result.notStarted === true) ? { notStarted: true as const } : {}),
     };
   };
 }

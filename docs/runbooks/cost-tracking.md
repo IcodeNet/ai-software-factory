@@ -43,7 +43,7 @@ The Cost screen shows "Agent cache hits: N% of agent input". It is the share of 
 
 ## Spending limit
 
-Set `COST_LIMIT` (and `COST_LIMIT_PERIOD`, default `month`) to stop spending past an amount ([ADR 0106](../decisions/0106-spending-limit.md)). Before every agent run, the factory adds up the finished runs of the current period, in the price list's currency. Once the sum reaches the limit, the run is refused. The ticket is held on its quarantine branch with fault `COST_LIMIT_REACHED`, and the reason names the amount, the limit and the fix. The Cost screen shows "Spending limit: X of Y this month".
+Set `COST_LIMIT` (and `COST_LIMIT_PERIOD`, default `month`) to stop spending past an amount ([ADR 0106](../decisions/0106-spending-limit.md)). Before every agent run, the factory adds up the finished runs of the current period, in the price list's currency. Once the sum reaches the limit, the run is refused. The ticket is held on its quarantine branch with fault `COST_LIMIT_REACHED`, and the reason names the amount, the limit and the fix. Such a hold does not count against the lessons the ticket was given ([lessons guide](../guide/lessons.md)). The Cost screen shows "Spending limit: X of Y this month".
 
 What it does not do:
 

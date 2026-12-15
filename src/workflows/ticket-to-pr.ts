@@ -278,7 +278,7 @@ interface RunState {
   /** The tail of the check output that passed for the approved diff, redacted; it goes in the PR body as evidence. */
   passingCheck?: string;
   attemptsUsed: number;
-  /** An agent program could not be launched; the run stopped on setup, not on anything a lesson said. */
+  /** An agent program (coder, repair or reviewer) could not be launched, or the spending limit refused it; set for the whole run. */
   agentNotStarted?: boolean;
 }
 
@@ -364,7 +364,12 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     if (result.status === 'failed' && result.notStarted === true) state.agentNotStarted = true;
     return result;
   };
-  const engineDeps: EngineDeps = { ...deps, launchAgent, diff: (path) => deps.workspace.diffAgainstBase(path), recallLessons: (failureText) => deps.memory.retrieveRelevantMemories(failureText, 2) };
+  const review: EngineDeps['review'] = async (diff, criteria, context) => {
+    const result = await deps.review(diff, criteria, context);
+    if (result.notStarted === true) state.agentNotStarted = true;
+    return result;
+  };
+  const engineDeps: EngineDeps = { ...deps, launchAgent, review, diff: (path) => deps.workspace.diffAgainstBase(path), recallLessons: (failureText) => deps.memory.retrieveRelevantMemories(failureText, 2) };
   const maxAttempts = attemptsForTicket(deps.maxAttempts, item.acceptanceCriteria, item.description);
   const retry: RetryContext = { ticketId: item.id, acceptanceCriteria: item.acceptanceCriteria || item.description, workspacePath, agentName, maxAttempts, persona: stepPersona('verify'), stopOnNoProgress: deps.stopOnNoProgress };
   const attemptState: AttemptState = { lastTestFailure: '' };
@@ -490,8 +495,8 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     await deps.workspace.push(workspacePath, branches.work, branches.quarantine);
     /**
      * Only a failure after the agent worked counts against the lessons. Setup stops are not their fault: prepare,
-     * baseline and plan stops leave `state.lessons` empty, and an agent program that could not start sets
-     * `agentNotStarted`. Nor are an idle timeout, a person's stop or a hook block, whose cause is not `failed`.
+     * baseline and plan stops leave `state.lessons` empty, and an agent or reviewer program that could not start, or
+     * that the spending limit refused, sets `agentNotStarted`. Nor are an idle timeout, a person's stop or a hook block, whose cause is not `failed`.
      */
     const lessonsMissed = request.cause === 'failed' && state.agentNotStarted !== true;
     if (lessonsMissed && state.lessons.length > 0) deps.memory.markMissed?.(state.lessons.map((lesson) => lesson.id));
