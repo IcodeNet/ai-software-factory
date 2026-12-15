@@ -18,7 +18,7 @@ export const COMMANDS: HelpCommand[] = [
   { usage: 'definition schema', summary: 'Print the JSON Schema of factory.json, for editors and review tools.' },
   { usage: 'demo', summary: 'Run the offline sample ticket and say where to see the result.' },
   { usage: 'scan run', summary: 'Run every gap scanner once, now. A dry run by default: it shows the tickets it would make and sends none.' },
-  { usage: 'resume --ticket FILE [--from BRANCH]', summary: 'Continue a quarantined ticket from its branch: no first agent run; prepare, verify, review and PR run again.' },
+  { usage: 'resume --ticket FILE [--from BRANCH] [--job KEY]', summary: 'Continue a quarantined ticket from its branch: no first agent run; prepare, verify, review and PR run again. With the job ledger on, the outcome is recorded under KEY (default: the ticket id), which clears the held item.' },
   { usage: 'pr status --pr N', summary: 'Read one GitHub pull request: its checks and reviews, in plain words. Changes nothing.' },
   { usage: 'pr fix --ticket FILE --pr N', summary: 'If a check failed or a reviewer asked for changes, run one repair on the ticket branch and update the same pull request. Does nothing when the pull request is fine.' },
   { usage: 'ui [--port N]', summary: 'Start the local setup page, doctor and live run monitor; prints a private link.' },

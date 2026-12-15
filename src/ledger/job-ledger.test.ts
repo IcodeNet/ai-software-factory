@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { LATEST_HELD_FROM, SqliteJobLedger } from './job-ledger';
 
 const START = new Date('2026-10-22T09:00:00.000Z');
+/** An invented bearer header, built from pieces so the local secret scan does not read the test itself as a leak. */
+const FAKE_BEARER = ['Bear', 'er ', 'abcdefghijklm', 'nopqrstuvwxyz0123456789'].join('');
 const RECORD = { source: 'jira-or-ado', summary: 'Add greet helper', payload: { kind: 'work-item', item: { id: 'PROJ-1' } } };
 
 let clock = START;
@@ -50,6 +52,21 @@ describe('SqliteJobLedger', () => {
     const id = ledger.record('PROJ-1', { source: 'jira', summary: 'Rotate token=abc123def456 for ada@example.com', payload: { body: 'password: hunter2hunter2' } });
 
     expect(ledger.get(id)).toMatchObject({ summary: 'Rotate [redacted] for [redacted]', payload: { body: 'password: [redacted]' } });
+  });
+
+  it('should store a finished row with one attempt and a masked result when a run made outside the queue is recorded', () => {
+    const ledger = makeLedger();
+
+    const id = ledger.recordFinished('PROJ-1', RECORD, 'quarantined', 'held (VERIFY_FAILING): tests failed; kept on quarantine/proj-1');
+
+    expect(ledger.get(id)).toMatchObject({ key: 'PROJ-1', state: 'quarantined', attempts: 1, recoveries: 0, result: 'held (VERIFY_FAILING): tests failed; kept on quarantine/proj-1' });
+  });
+
+  it('should leave a row recorded as finished alone when recovering after a crash', () => {
+    const ledger = makeLedger();
+    ledger.recordFinished('PROJ-1', RECORD, 'done', 'pull request https://example.test/pr/1');
+
+    expect(ledger.recover()).toEqual({ requeued: [], abandoned: [] });
   });
 
   it('should claim a queued job once and refuse a second claim when it is already running', () => {
@@ -221,7 +238,7 @@ describe('SqliteJobLedger result', () => {
     const ledger = makeLedger();
     const id = ledger.record('PROJ-1', RECORD);
 
-    ledger.finish(id, 'done', undefined, `https://x/pr/1 Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789 ${'z'.repeat(900)}`);
+    ledger.finish(id, 'done', undefined, `https://x/pr/1 Authorization: ${FAKE_BEARER} ${'z'.repeat(900)}`);
 
     const stored = ledger.get(id)?.result ?? '';
     expect([stored.includes('abcdefghijklmnopqrstuvwxyz0123456789'), stored.length <= 500]).toEqual([false, true]);

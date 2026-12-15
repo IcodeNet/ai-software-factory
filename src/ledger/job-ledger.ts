@@ -193,6 +193,19 @@ export class SqliteJobLedger implements JobLedgerPort {
     return id;
   }
 
+  /**
+   * Writes a row that is already finished, for a run made outside the gateway's queue (`factory resume`). It is never
+   * `queued` or `running`, so the gateway's start-up recovery never picks it up and runs the ticket a second time.
+   */
+  recordFinished(key: string, input: JobRecordInput, state: FinalJobState, result?: string): string {
+    const id = this.newId();
+    const at = this.now().toISOString();
+    this.db
+      .prepare('INSERT INTO job_ledger (id, job_key, source, summary, payload, state, attempts, recoveries, created_at, updated_at, result) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)')
+      .run(id, key, input.source, redactText(input.summary).slice(0, MAX_SUMMARY_CHARS), JSON.stringify(redactGatePayload(input.payload) ?? null), state, at, at, result === undefined ? null : redactJobError(result));
+    return id;
+  }
+
   claim(id: string): boolean {
     const result = this.db.prepare(`UPDATE job_ledger SET state = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued'`).run(this.now().toISOString(), id);
     return result.changes === 1;

@@ -1,5 +1,5 @@
-import { resultOf } from './job-result';
-import { redactJobError, type FinalJobState, type JobLedgerPort, type JobRecordInput, type JobRow } from '../ledger/job-ledger';
+import { finalStateOf, resultOf } from './job-result';
+import { redactJobError, type JobLedgerPort, type JobRecordInput, type JobRow } from '../ledger/job-ledger';
 import type { Logger } from '../logging/logger';
 import type { QueuePort } from '../ports/queue';
 
@@ -25,13 +25,6 @@ interface Pending {
   key: string;
   job: Job;
   ledgerId?: string;
-}
-
-/** A run that ends held (quarantined or blocked) is kept apart from a clean finish, so the ledger shows it. A dispatch outcome holds its runs in `results`. */
-function finalStateOf(result: unknown): FinalJobState {
-  const runs = typeof result === 'object' && result !== null && 'results' in result && Array.isArray(result.results) ? result.results : [result];
-  const isHeld = runs.some((run) => typeof run === 'object' && run !== null && 'status' in run && (run.status === 'quarantined' || run.status === 'blocked'));
-  return isHeld ? 'quarantined' : 'done';
 }
 
 function errorReason(error: unknown): string {

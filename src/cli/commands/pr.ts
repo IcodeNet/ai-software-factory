@@ -71,7 +71,8 @@ export async function prFixCommand(context: CliContext, options: { pr?: string; 
   }
   const needsWork = status.state === 'open' && (status.checks.some((check) => check.result === 'failed') || status.review === 'changes_requested');
   if (!needsWork) return { command: 'pr fix', exitCode: 0, data: { pullRequest, status, nothingToFix: true }, problems: [] };
-  const env = { ...contextEnv(context), RESUME_FEEDBACK: status.summary, RESUME_PULL_REQUEST: pullRequest };
+  // RESUME_JOB_KEY is cleared so a value exported in the shell cannot make a repair write a job-ledger row.
+  const env = { ...contextEnv(context), RESUME_FEEDBACK: status.summary, RESUME_PULL_REQUEST: pullRequest, RESUME_JOB_KEY: undefined };
   let outcome: TicketOutcome;
   try {
     outcome = await resume(path.resolve(context.cwd, options.ticket), branchNames(item.id).work, env);

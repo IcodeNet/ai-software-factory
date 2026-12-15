@@ -1,5 +1,6 @@
 import type { Gate } from '../ports/gate';
 import type { JobSummary } from '../ledger/job-ledger';
+import { JOB_KEY_PATTERN } from '../ledger/resumed-run';
 
 /** What a person is asked for: a gate to decide, a quarantined run to look at, or a change held because its risk is high. */
 export const INBOX_KINDS = ['gate', 'quarantined', 'held-for-risk'] as const;
@@ -120,11 +121,13 @@ function heldItem(job: JobSummary, holds: readonly HeldPart[]): InboxItem {
   const branches = holds.flatMap((hold) => (hold.branch === undefined ? [] : [hold.branch]));
   const risky = holds.every((hold) => hold.fault === RISK_FAULT);
   const reason = holds.map((hold) => hold.reason).filter((text) => text !== '').join('; ') || 'no reason was recorded';
+  // --job makes the resumed run's ledger row replace this hold even when the job key is an event id, not the ticket id.
+  const jobFlag = JOB_KEY_PATTERN.test(job.key) ? ` --job ${job.key}` : '';
   const actions: InboxAction[] = [
     { label: 'How to look at a held branch', guide: TRIAGE_GUIDE },
     ...branches.map((branch) => ({
-      label: "After fixing the branch, carry on from it (<ticket file> is a JSON file you write with the ticket's id, title, description and acceptanceCriteria)",
-      command: `npm run factory -- resume --ticket <ticket file> --from ${branch}`,
+      label: "After fixing the branch, carry on from it (<ticket file> is a JSON file you write with the ticket's id, title, description and acceptanceCriteria; --job records the result against this item, so the item leaves this list)",
+      command: `npm run factory -- resume --ticket <ticket file> --from ${branch}${jobFlag}`,
     })),
   ];
   return {

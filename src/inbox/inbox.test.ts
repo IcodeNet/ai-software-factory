@@ -3,7 +3,7 @@ import { buildInbox, countByKind } from './inbox';
 import { makeMockHeldJob } from './__mocks__/makeMockHeldJob.mock';
 import { makeMockPendingGate } from './__mocks__/makeMockPendingGate.mock';
 
-const RESUME_LABEL = "After fixing the branch, carry on from it (<ticket file> is a JSON file you write with the ticket's id, title, description and acceptanceCriteria)";
+const RESUME_LABEL = "After fixing the branch, carry on from it (<ticket file> is a JSON file you write with the ticket's id, title, description and acceptanceCriteria; --job records the result against this item, so the item leaves this list)";
 
 describe('buildInbox', () => {
   it('should list an open gate with its ticket, plain title, ask and readable routes when a gate is pending', () => {
@@ -58,7 +58,7 @@ describe('buildInbox', () => {
       reason: 'tests failed 3 times',
       actions: [
         { label: 'How to look at a held branch', guide: 'runbooks/quarantined-branch-triage.md' },
-        { label: RESUME_LABEL, command: 'npm run factory -- resume --ticket <ticket file> --from quarantine/acme-7' },
+        { label: RESUME_LABEL, command: 'npm run factory -- resume --ticket <ticket file> --from quarantine/acme-7 --job ACME-7' },
       ],
     });
   });
@@ -79,8 +79,20 @@ describe('buildInbox', () => {
       'quarantined',
       'tests failed; change risk is high: auth',
       ['quarantine/a', 'quarantine/b'],
-      [undefined, 'npm run factory -- resume --ticket <ticket file> --from quarantine/a', 'npm run factory -- resume --ticket <ticket file> --from quarantine/b'],
+      [undefined, 'npm run factory -- resume --ticket <ticket file> --from quarantine/a --job ACME-7', 'npm run factory -- resume --ticket <ticket file> --from quarantine/b --job ACME-7'],
     ]);
+  });
+
+  it('should pass an event job key to the resume command when the job came from a source event', () => {
+    const [item] = buildInbox({ gates: [], heldJobs: [makeMockHeldJob({ key: 'tracker:ACME-7' })] });
+
+    expect(item?.actions[1]?.command).toBe('npm run factory -- resume --ticket <ticket file> --from quarantine/acme-7 --job tracker:ACME-7');
+  });
+
+  it('should leave --job out of the resume command when the job key is not safe to put in a command', () => {
+    const [item] = buildInbox({ gates: [], heldJobs: [makeMockHeldJob({ key: 'ACME 7; rm' })] });
+
+    expect(item?.actions[1]?.command).toBe('npm run factory -- resume --ticket <ticket file> --from quarantine/acme-7');
   });
 
   it('should use the ledger error and give no resume command when a run was parked with no result line', () => {
