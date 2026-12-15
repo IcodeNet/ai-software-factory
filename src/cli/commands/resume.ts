@@ -6,12 +6,15 @@ import { runCommand, type CommandRunner } from '../../lib/run-command';
 import { findPackageRoot } from './demo';
 import { branchNames, type TicketOutcome } from '../../workflows/ticket-to-pr';
 import type { WorkItem } from '../../ports/work-item';
+import { JOB_KEY_PATTERN } from '../../ledger/resumed-run';
 import { contextEnv } from '../env-file';
 import { UsageError, type CliContext, type CommandResult, type Problem } from '../types';
 
 export interface ResumeData {
   ticketId: string;
   fromBranch: string;
+  /** The job ledger key the outcome is recorded under when the ledger is on: `--job`, or the ticket id. */
+  jobKey?: string;
   outcome?: TicketOutcome;
 }
 
@@ -63,30 +66,34 @@ export function readTicket(context: CliContext, file: string): WorkItem {
 /**
  * Continues a ticket that was quarantined or blocked. The work stays on its quarantine branch, so a person can fix it
  * there first. The resumed run makes no triage call and no first agent run; prepare, verify, review, change risk and
- * the pull request all run again, with a fresh attempt count, so the cap of three still holds.
+ * the pull request all run again, with a fresh attempt count, so the cap of three still holds. With the job ledger on,
+ * the script records the outcome under the job key (`--job`, default the ticket id), which clears or replaces the
+ * hold in the "waiting on you" inbox (ADR 0132). A run that could not start records nothing, so the hold stays.
  */
-export async function resumeCommand(context: CliContext, options: { ticket?: string; from?: string }, run: ResumeRunner = createScriptResumeRunner()): Promise<CommandResult<ResumeData>> {
+export async function resumeCommand(context: CliContext, options: { ticket?: string; from?: string; job?: string }, run: ResumeRunner = createScriptResumeRunner()): Promise<CommandResult<ResumeData>> {
   if (options.ticket === undefined) throw new UsageError('resume needs --ticket FILE', 'npm run factory -- resume --ticket ./ticket.json');
   const item = readTicket(context, options.ticket);
   const fromBranch = options.from ?? branchNames(item.id).quarantine;
   if (!BRANCH_PATTERN.test(fromBranch)) throw new UsageError(`--from "${fromBranch}" is not a safe branch name`, `npm run factory -- resume --ticket ${options.ticket} --from quarantine/${item.id.toLowerCase()}`);
-  const env = contextEnv(context);
+  const jobKey = options.job ?? item.id;
+  if (!JOB_KEY_PATTERN.test(jobKey)) throw new UsageError(`--job "${jobKey}" is not a job key`, 'copy the job key from the "waiting on you" inbox item (its ticket field), or leave --job out to use the ticket id');
+  const env = { ...contextEnv(context), RESUME_JOB_KEY: jobKey };
   try {
     loadConfig(env);
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
     const problems = error.issues.map((issue): Problem => ({ message: issue, fix: 'npm run factory -- config check' }));
-    return { command: 'resume', exitCode: 1, data: { ticketId: item.id, fromBranch }, problems };
+    return { command: 'resume', exitCode: 1, data: { ticketId: item.id, fromBranch, jobKey }, problems };
   }
   let outcome: TicketOutcome;
   try {
     outcome = await run(path.resolve(context.cwd, options.ticket), fromBranch, env);
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'unknown error';
-    return { command: 'resume', exitCode: 1, data: { ticketId: item.id, fromBranch }, problems: [{ message: `resume could not start: ${reason}`, fix: fixForStartFailure(reason, fromBranch) }] };
+    return { command: 'resume', exitCode: 1, data: { ticketId: item.id, fromBranch, jobKey }, problems: [{ message: `resume could not start: ${reason}`, fix: fixForStartFailure(reason, fromBranch) }] };
   }
   const done = outcome.status === 'pr_created' || outcome.status === 'branch_pushed';
   const fault = 'fault' in outcome ? outcome.fault : undefined;
   const problems: Problem[] = done ? [] : [{ message: `resumed ticket ended as ${outcome.status}${'reason' in outcome ? `: ${outcome.reason}` : ''}${fault === undefined ? '' : ` [${fault.code}]`}`, fix: fault === undefined ? 'fix the branch or the settings, then run the same command again' : fault.action }];
-  return { command: 'resume', exitCode: done ? 0 : 1, data: { ticketId: item.id, fromBranch, outcome }, problems };
+  return { command: 'resume', exitCode: done ? 0 : 1, data: { ticketId: item.id, fromBranch, jobKey, outcome }, problems };
 }

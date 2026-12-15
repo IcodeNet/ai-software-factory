@@ -52,6 +52,21 @@ describe('SqliteJobLedger', () => {
     expect(ledger.get(id)).toMatchObject({ summary: 'Rotate [redacted] for [redacted]', payload: { body: 'password: [redacted]' } });
   });
 
+  it('should store a finished row with one attempt and a masked result when a run made outside the queue is recorded', () => {
+    const ledger = makeLedger();
+
+    const id = ledger.recordFinished('PROJ-1', RECORD, 'quarantined', 'held (VERIFY_FAILING): tests failed; kept on quarantine/proj-1');
+
+    expect(ledger.get(id)).toMatchObject({ key: 'PROJ-1', state: 'quarantined', attempts: 1, recoveries: 0, result: 'held (VERIFY_FAILING): tests failed; kept on quarantine/proj-1' });
+  });
+
+  it('should leave a row recorded as finished alone when recovering after a crash', () => {
+    const ledger = makeLedger();
+    ledger.recordFinished('PROJ-1', RECORD, 'done', 'pull request https://example.test/pr/1');
+
+    expect(ledger.recover()).toEqual({ requeued: [], abandoned: [] });
+  });
+
   it('should claim a queued job once and refuse a second claim when it is already running', () => {
     const ledger = makeLedger();
     const id = ledger.record('PROJ-1', RECORD);

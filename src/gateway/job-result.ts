@@ -1,3 +1,5 @@
+import type { FinalJobState } from '../ledger/job-ledger';
+
 const MAX_PARTS = 5;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -46,6 +48,13 @@ export function deliversChange(result: string | undefined): boolean {
 /** The one definition of delivered, for the Dashboard and the metrics summary: done, with a pull request or a pushed branch. */
 export function isDeliveredJob(job: { state: string; result?: string | undefined }): boolean {
   return job.state === 'done' && deliversChange(job.result);
+}
+
+/** A run that ends held (quarantined or blocked) is kept apart from a clean finish, so the ledger shows it. A dispatch outcome holds its runs in `results`. */
+export function finalStateOf(result: unknown): FinalJobState {
+  const runs = isRecord(result) && Array.isArray(result.results) ? result.results : [result];
+  const isHeld = runs.some((run) => isRecord(run) && (run.status === 'quarantined' || run.status === 'blocked'));
+  return isHeld ? 'quarantined' : 'done';
 }
 
 /** What to store in the ledger for a finished job. A dispatch outcome holds its runs in `results`. */

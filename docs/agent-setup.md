@@ -114,7 +114,7 @@ When a ticket ended in quarantine and a person has fixed its `quarantine/<ticket
 npm run factory -- resume --ticket ./ticket.json
 ```
 
-`ticket.json` holds `id`, `title`, `description` and `acceptanceCriteria`, and nothing else. **Check:** exit 0 and `outcome: pr_created` or `outcome: branch_pushed`. Exit 1 prints the reason and a Fix line.
+`ticket.json` holds `id`, `title`, `description` and `acceptanceCriteria`, and nothing else. **Check:** exit 0 and `outcome: pr_created` or `outcome: branch_pushed`. Exit 1 prints the reason and a Fix line. With the job ledger on, the result is recorded under the ticket id, which clears the ticket's "Waiting on you" item; for a job that came in as a source event, add the `--job <job key>` shown on that item.
 
 ## 11. Hand off
 

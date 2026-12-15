@@ -24,6 +24,7 @@ const OPTIONS = {
   port: { type: 'string' },
   ticket: { type: 'string' },
   from: { type: 'string' },
+  job: { type: 'string' },
   pr: { type: 'string' },
   runner: { type: 'string' },
   vcs: { type: 'string' },
@@ -95,7 +96,7 @@ const DEFINITION_HANDLERS: Record<string, Handler> = {
 const HANDLERS: Record<string, Handler> = {
   doctor: exact(1, 'doctor', (cli) => doctorCommand(cli.context)),
   demo: exact(1, 'demo', (cli) => demoCommand(cli.context)),
-  resume: exact(1, 'resume --ticket FILE', (cli) => resumeCommand(cli.context, { ticket: cli.values.ticket, from: cli.values.from })),
+  resume: exact(1, 'resume --ticket FILE', (cli) => resumeCommand(cli.context, { ticket: cli.values.ticket, from: cli.values.from, job: cli.values.job })),
   scan: exact(2, 'scan run', (cli) => (cli.words[1] === 'run' ? scanRunCommand(cli.context) : Promise.reject(new UsageError(`unknown scan command "${cli.words[1] ?? ''}"; use run`, 'npm run factory -- help')))),
   pr: exact(2, 'pr status --pr N | pr fix --ticket FILE --pr N', (cli) => {
     if (cli.words[1] === 'status') return prStatusCommand(cli.context, { pr: cli.values.pr });

@@ -34,6 +34,29 @@ describe('resumeCommand', () => {
     expect(run.mock.calls[0]?.[1]).toBe('quarantine/proj-7-fixed');
   });
 
+  it('should hand the ticket id to the script as the job key when --job is not given', async () => {
+    const run = vi.fn<ResumeRunner>(async () => PR);
+
+    await resumeCommand(contextWithTicket(), { ticket: 'ticket.json' }, run);
+
+    expect(run.mock.calls[0]?.[2]).toMatchObject({ RESUME_JOB_KEY: 'PROJ-7' });
+  });
+
+  it('should hand the job key given by --job to the script when it is safe', async () => {
+    const run = vi.fn<ResumeRunner>(async () => PR);
+
+    const result = await resumeCommand(contextWithTicket(), { ticket: 'ticket.json', job: 'tracker:PROJ-7' }, run);
+
+    expect([run.mock.calls[0]?.[2]?.RESUME_JOB_KEY, result.data.jobKey]).toEqual(['tracker:PROJ-7', 'tracker:PROJ-7']);
+  });
+
+  it('should throw a usage error and never run when --job is not a safe job key', async () => {
+    const run = vi.fn<ResumeRunner>(async () => PR);
+
+    await expect(resumeCommand(contextWithTicket(), { ticket: 'ticket.json', job: '--force' }, run)).rejects.toThrow(UsageError);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('should exit 0 and report the pull request when the resumed ticket opens one', async () => {
     const result = await resumeCommand(contextWithTicket(), { ticket: 'ticket.json' }, async () => PR);
 
