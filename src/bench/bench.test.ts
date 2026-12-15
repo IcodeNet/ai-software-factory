@@ -1,11 +1,12 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { runBench } from './bench';
-import { readGoldenDir, unpinned, type LoadedGolden } from './golden';
+import { failureMessage, runBench } from './bench';
+import { GOLDEN_DIR, readGoldenDir, unpinned, type LoadedGolden } from './golden';
 
 const FIXTURES = path.join(__dirname, '__fixtures__', 'golden');
 const files = readGoldenDir(FIXTURES).flatMap((file) => ('golden' in file ? [file] : [])) satisfies LoadedGolden[];
 const fixedNow = () => new Date('2026-12-15T09:00:00.000Z');
+const PERSONA_REVIEW = { REVIEWER_ADAPTER: 'persona-agent', PERSONAS_DIR: path.join(__dirname, '..', '..', 'personas') };
 
 describe('unpinned', () => {
   it('should drop the settings the offline run keeps fixed when a config names them', () => {
@@ -17,11 +18,62 @@ describe('unpinned', () => {
   });
 });
 
+describe('failureMessage', () => {
+  it('should mask credentials and put the text on one line when an error quotes a URL with a password', () => {
+    expect(failureMessage(new Error('clone of https://acme:not-a-real-password@git.example.test/widgets.git failed\n  at step 2'))).toBe('clone of https://[redacted]git.example.test/widgets.git failed at step 2');
+  });
+});
+
 describe('runBench', () => {
+  it('should record the ticket as failed with its error and still run the other tickets and setups when one ticket throws', async () => {
+    const report = await runBench(
+      [
+        { label: 'persona review', source: 'overlay', settings: PERSONA_REVIEW },
+        { label: 'defaults', source: 'defaults', settings: {} },
+      ],
+      files,
+      FIXTURES,
+      fixedNow,
+    );
+
+    expect(report.configs.map((row) => [row.label, row.matched, row.failed])).toEqual([
+      ['persona review', 1, 1],
+      ['defaults', 2, 0],
+    ]);
+    expect(report.configs[0]?.tickets).toEqual([
+      {
+        file: 'heal-once.json',
+        status: 'failed',
+        matched: false,
+        differences: ['status: expected "branch_pushed", got "failed"', 'error: persona coder changed files outside its policy: greet.js'],
+        steps: 0,
+        attempts: 0,
+        stoppedForPerson: false,
+        cost: null,
+        error: 'persona coder changed files outside its policy: greet.js',
+      },
+      { file: 'not-code.json', status: 'ignored', matched: true, differences: [], steps: 1, attempts: 0, stoppedForPerson: false, cost: { amount: 0, currency: 'XTS' } },
+    ]);
+  }, 30_000);
+
+  it('should finish every shipped golden ticket when the persona-agent review overlay is laid over the defaults', async () => {
+    const shipped = readGoldenDir(GOLDEN_DIR).flatMap((file) => ('golden' in file ? [file] : []));
+
+    const report = await runBench([{ label: 'persona review', source: 'overlay', settings: PERSONA_REVIEW }], shipped, GOLDEN_DIR, fixedNow);
+
+    expect(report.configs[0]?.tickets.map((ticket) => [ticket.file, ticket.status])).toEqual([
+      ['gold-1-docs-typo.json', 'quarantined'],
+      ['gold-2-heal-once.json', 'failed'],
+      ['gold-3-not-code.json', 'ignored'],
+      ['gold-4-unfixable.json', 'failed'],
+      ['gold-5-never-converges.json', 'failed'],
+    ]);
+  }, 60_000);
+
   it('should run the review through the persona reviewer when REVIEWER_ADAPTER=persona-agent is laid over the defaults', async () => {
     const docs = readGoldenDir(path.join(__dirname, '__fixtures__', 'golden-docs')).flatMap((file) => ('golden' in file ? [file] : []));
 
-    const report = await runBench([{ label: 'persona review', source: 'overlay', settings: { REVIEWER_ADAPTER: 'persona-agent', PERSONAS_DIR: path.join(__dirname, '..', '..', 'personas') } }], docs, FIXTURES, fixedNow);
+    const report = await runBench([{ label: 'persona review', source: 'overlay', settings: PERSONA_REVIEW }], docs, FIXTURES, fixedNow);
 
     expect(report.configs[0]?.tickets[0]).toMatchObject({ file: 'docs-typo.json', status: 'quarantined', attempts: 3 });
   }, 30_000);
@@ -40,8 +92,8 @@ describe('runBench', () => {
     expect(report.ranAt).toBe('2026-12-15T09:00:00.000Z');
     expect(report.live).toBe(false);
     expect(report.configs.map(({ tickets: _tickets, ...row }) => row)).toEqual([
-      { label: 'defaults', source: 'defaults', ignored: [], matched: 2, total: 2, delivered: 1, steps: 7, attempts: 2, stoppedForPerson: 0, cost: { amount: 0, currency: 'XTS' } },
-      { label: 'MAX_ATTEMPTS=1', source: 'overlay', ignored: ['AGENT_RUNNER'], matched: 1, total: 2, delivered: 0, steps: 5, attempts: 1, stoppedForPerson: 0, cost: { amount: 0, currency: 'XTS' } },
+      { label: 'defaults', source: 'defaults', ignored: [], matched: 2, total: 2, delivered: 1, steps: 7, attempts: 2, stoppedForPerson: 0, failed: 0, cost: { amount: 0, currency: 'XTS' } },
+      { label: 'MAX_ATTEMPTS=1', source: 'overlay', ignored: ['AGENT_RUNNER'], matched: 1, total: 2, delivered: 0, steps: 5, attempts: 1, stoppedForPerson: 0, failed: 0, cost: { amount: 0, currency: 'XTS' } },
     ]);
     expect(report.configs[1]?.tickets[0]).toEqual({
       file: 'heal-once.json',

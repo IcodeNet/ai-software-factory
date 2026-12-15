@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { runBench, type BenchConfig, type BenchReport } from '../../bench/bench';
+import { failureMessage, runBench, type BenchConfig, type BenchReport } from '../../bench/bench';
 import { checkSetup, errorCode, GOLDEN_DIR, readGoldenDir, type GoldenFile, type LoadedGolden } from '../../bench/golden';
 import { redactText } from '../../events/redact';
 import { loadDefinition } from '../../definition/load';
@@ -128,9 +128,13 @@ export async function benchCommand(context: CliContext, options: BenchOptions, d
   try {
     report = await runBench(configs, golden.files, goldenDir, deps.now);
   } catch (error) {
-    return fail([{ message: `the benchmark stopped: ${error instanceof Error ? error.message : 'unknown error'}`, fix: `LOG_LEVEL=info ${CLI} bench   # same flags; shows the pipeline's own log lines` }]);
+    // A ticket that throws is recorded by runBench; this is only reached for an error outside a single ticket.
+    return fail([{ message: `the benchmark stopped: ${failureMessage(error)}`, fix: `LOG_LEVEL=info ${CLI} bench   # same flags; shows the pipeline's own log lines` }]);
   }
-  const notes = report.configs.filter((row) => row.ignored.length > 0).map((row) => ({ message: `${row.label} sets ${plural(row.ignored)}`, fix: `none needed; ${GUIDE} lists what a benchmark can compare` }));
+  const notes = [
+    ...report.configs.filter((row) => row.ignored.length > 0).map((row) => ({ message: `${row.label} sets ${plural(row.ignored)}`, fix: `none needed; ${GUIDE} lists what a benchmark can compare` })),
+    ...report.configs.filter((row) => row.failed > 0).map((row) => ({ message: `${row.label}: ${row.failed} of ${row.total} tickets failed to run (status "failed"); the error is listed with the differences`, fix: `LOG_LEVEL=info ${CLI} bench   # same flags; shows the pipeline's own log lines` })),
+  ];
   if (savedTo === undefined) return { command: 'bench', exitCode: 0, data: report, problems: [], notes };
   try {
     (deps.writeFile ?? fs.writeFileSync)(savedTo, `${JSON.stringify(report, null, 2)}\n`);
@@ -155,6 +159,7 @@ export function formatBench(data: BenchData, table: (rows: string[][]) => string
     'MATCHED GOLDEN: tickets that ended exactly as their golden file expects. DELIVERED: ended with a pull request or a pushed branch.',
     'STEPS: workflow steps started. ATTEMPTS: agent edit-and-verify rounds.',
     'STOPPED FOR A PERSON: tickets that waited at a human gate or ended blocked (a change-risk hold, a hook, or a setup check).',
+    ...(data.configs.some((row) => row.failed > 0) ? ['A ticket marked "failed" below threw an error during its run: it counts as not matched, the masked error is listed with it, and the other tickets still ran.'] : []),
     'COST: priced from COST_PRICING_PATH; the example list prices the offline model at 0 in XTS, a test currency code that is not real money.',
     ...(differing.length === 0 ? [] : ['', 'Tickets that differ from their golden file:', ...differing]),
     ...(data.savedTo === undefined ? [] : ['', `saved to ${data.savedTo}`]),

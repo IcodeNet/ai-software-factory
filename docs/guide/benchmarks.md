@@ -21,6 +21,7 @@ Nothing to turn on. Run one of these from the factory folder:
 2. For each setup, each golden ticket (from `examples/golden/`, or `--golden DIR`) gets a throwaway git repo and runs through the real ticket pipeline with the scripted agent, which writes the files the ticket says.
 3. The settings that keep the run offline (models, agent runners, the repo and its commands) stay fixed. If a setup names one, a NOTE says it had no effect.
 4. The command prints one row per setup and lists every ticket that ended differently from its golden file, with what changed.
+5. If a ticket's run throws an error (for example the persona guard refuses the scripted agent's change under `--overlay 'REVIEWER_ADAPTER=persona-agent;PERSONAS_DIR=personas'`), that ticket is marked `failed` for that setup and the rest still run. Its error is listed with the differences, with secrets masked, and a NOTE names the setup. Only an error outside a single ticket stops the whole command ("the benchmark stopped", exit 1).
 
 ## Where you see the result
 
@@ -38,6 +39,15 @@ MAX_ATTEMPTS=1  3/5             1          18     4         0                   
 - **ATTEMPTS**: agent edit-and-verify rounds.
 - **STOPPED FOR A PERSON**: tickets that waited at a human gate or ended blocked, so a person must act: a change-risk hold, a hook that blocked, or a setup check that failed.
 - **COST**: from the price list in `COST_PRICING_PATH`. The example list prices the offline model at 0 in XTS, a test currency code that is not real money.
+
+A `failed` ticket shows like this under the table:
+
+```
+Tickets that differ from their golden file:
+  REVIEWER_ADAPTER=persona-agent;PERSONAS_DIR=personas, gold-2-heal-once.json: status: expected "branch_pushed", got "failed"; error: persona coder changed files outside its policy: greet.js
+```
+
+It counts as not matched and adds nothing to STEPS, ATTEMPTS or COST, because a run that throws returns no figures. The exit code is still 0: a failed ticket is a result to read. In the saved report the row has a `failed` count and the ticket has an `error` field.
 
 If the report cannot be saved after the run, the table is still printed and the command exits 1. With `--out FILE` the same figures, each ticket's outcome and the time of the run (`ranAt`, UTC) are saved as JSON, so you can keep reports and compare them later.
 
