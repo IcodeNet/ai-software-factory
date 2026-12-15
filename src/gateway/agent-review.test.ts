@@ -100,6 +100,17 @@ describe('createAgentReviewGate', () => {
     expect(result).toMatchObject({ approved: false, notStarted: true });
   });
 
+  it('should reject and mark the review not started when one panel reviewer could not start and the other rejects', async () => {
+    const gate = createAgentReviewGate(
+      ['reviewer', 'code-reviewer'],
+      runnerReplying({ status: 'failed', reason: 'codex exec could not start: spawn codex ENOENT', retryable: false, notStarted: true }, { status: 'ok', output: REJECT }),
+    );
+
+    const result = await gate('diff', 'criteria', CONTEXT);
+
+    expect(result).toMatchObject({ approved: false, notStarted: true });
+  });
+
   it('should reject when the reviewer run fails', async () => {
     const gate = createAgentReviewGate(['reviewer'], runnerReplying({ status: 'failed', reason: 'exited with 1', retryable: true }));
 
