@@ -41,17 +41,60 @@ interface JobRow {
   last_error: string | null;
 }
 
+/** Thrown when the file is not a SQLite database the report can read; the command turns it into a Problem. */
+export class EvidenceFileError extends Error {
+  constructor(readonly file: string, reason: string) {
+    super(`${file} is not a SQLite database the factory can read (${reason})`);
+    this.name = 'EvidenceFileError';
+  }
+}
+
+const SQLITE_MAGIC = 'SQLite format 3\0';
+/** Byte 18 of the header is the file format write version; 2 means WAL. */
+const WAL_VERSION_BYTE = 18;
+
+/** The first 100 bytes, the SQLite header; shorter for a tiny or empty file. */
+export function header(file: string): Buffer {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(100);
+    return buffer.subarray(0, fs.readSync(fd, buffer, 0, 100, 0));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
- * Opened read-only, so a report never adds a table or a column. SQLite creates `-wal` and `-shm` files next to a WAL
- * database it opens, even read-only. They exist already while the gateway runs; when there is no `-wal` file (the
- * gateway is stopped) a temporary copy is read instead, so nothing new appears next to the gateway's file.
+ * A temporary copy of a WAL database with no `-wal` file beside it (the gateway is stopped), or undefined to read in
+ * place. SQLite makes `-wal` and `-shm` files next to a WAL database it opens, even read-only; while the gateway runs
+ * they exist already, and a database in DELETE mode never gets them. The folder is removed if the copy fails.
  */
+export function copyIfWalWouldAddFiles(dbPath: string, head: Buffer): string | undefined {
+  if (head[WAL_VERSION_BYTE] !== 2 || fs.existsSync(`${dbPath}-wal`)) return undefined;
+  const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-evidence-'));
+  try {
+    fs.copyFileSync(dbPath, path.join(copyDir, 'copy.db'));
+    return copyDir;
+  } catch (error) {
+    fs.rmSync(copyDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** Opened read-only, so a report never adds a table or a column; see copyIfWalWouldAddFiles for the side files. */
 export function readEvidence(dbPath: string, fromIso: string, toIso: string): Evidence {
   if (!fs.existsSync(dbPath)) return { jobs: [], lessons: [], notes: [`no database file at ${dbPath}; the gateway has not stored any runs there yet`] };
-  const copyDir = fs.existsSync(`${dbPath}-wal`) ? undefined : fs.mkdtempSync(path.join(os.tmpdir(), 'factory-evidence-'));
+  const head = header(dbPath);
+  if (head.length > 0 && (head.length < SQLITE_MAGIC.length || head.toString('latin1', 0, SQLITE_MAGIC.length) !== SQLITE_MAGIC)) throw new EvidenceFileError(dbPath, 'it does not start with the SQLite header');
+  const copyDir = copyIfWalWouldAddFiles(dbPath, head);
   const openPath = copyDir === undefined ? dbPath : path.join(copyDir, 'copy.db');
-  if (copyDir !== undefined) fs.copyFileSync(dbPath, openPath);
-  const db = new Database(openPath, { readonly: true, fileMustExist: true });
+  let db: Database.Database;
+  try {
+    db = new Database(openPath, { readonly: true, fileMustExist: true });
+  } catch (error) {
+    if (copyDir !== undefined) fs.rmSync(copyDir, { recursive: true, force: true });
+    throw new EvidenceFileError(dbPath, error instanceof Error ? error.message : 'could not open it');
+  }
   try {
     const columns = (table: string) => new Set(db.prepare<[string], { name: string }>('SELECT name FROM pragma_table_info(?)').all(table).map((column) => column.name));
     const notes: string[] = [];
@@ -70,6 +113,9 @@ export function readEvidence(dbPath: string, fromIso: string, toIso: string): Ev
         .prepare<[number], LessonOutcome>(`SELECT id, category, status, helped_count AS helped, missed_count AS missed FROM episodes WHERE missed_count > 0 AND (status = 'retired' OR missed_count > helped_count) ORDER BY missed_count DESC, id LIMIT ?`)
         .all(MAX_LESSONS);
     return { jobs, lessons, notes };
+  } catch (error) {
+    if (error instanceof Database.SqliteError) throw new EvidenceFileError(dbPath, error.code);
+    throw error;
   } finally {
     db.close();
     if (copyDir !== undefined) fs.rmSync(copyDir, { recursive: true, force: true });

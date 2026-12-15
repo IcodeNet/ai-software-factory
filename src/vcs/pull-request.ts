@@ -54,3 +54,32 @@ export function createPullRequestOpener(settings: PullRequestSettings, runner: C
     return result.stdout.trim();
   };
 }
+
+/** Returns the open pull request from `branchName`, or undefined; for GitHub its URL, for Azure Repos its id. */
+export type OpenPullRequestFinder = (input: { workspacePath: string; branchName: string }) => Promise<string | undefined>;
+
+export function createOpenPullRequestFinder(settings: PullRequestSettings, runner: CommandRunner, env: NodeJS.ProcessEnv = process.env): OpenPullRequestFinder {
+  return async (input) => {
+    const options = { cwd: input.workspacePath, timeoutMs: settings.timeoutMs, env: cliEnv(settings, env) };
+    if (settings.provider === 'github') {
+      const result = await runOrThrow(runner, 'gh', ['pr', 'list', '--head', input.branchName, '--state', 'open', '--json', 'url', '--jq', '.[0].url'], options);
+      return result.stdout.trim() || undefined;
+    }
+    const result = await runOrThrow(
+      runner,
+      'az',
+      [
+        'repos', 'pr', 'list',
+        '--organization', settings.orgUrl ?? '',
+        '--project', settings.project ?? '',
+        '--repository', settings.repository ?? '',
+        '--source-branch', input.branchName,
+        '--status', 'active',
+        '--query', '[0].pullRequestId',
+        '--output', 'tsv',
+      ],
+      options,
+    );
+    return result.stdout.trim() || undefined;
+  };
+}

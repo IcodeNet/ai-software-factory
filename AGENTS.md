@@ -13,7 +13,7 @@ npm run lint               # oxlint src; warnings fail it too (--deny-warnings)
 npm test                   # vitest run
 npm run build              # dist/; `npm run doctor` runs the built bundle
 npm run dev                # gateway with reload
-npm run factory -- doctor  # set up and check: also `config show|check|schema|init|set|unset`, `definition validate|schema`, `improve propose`, `demo` and `mcp` (read-only MCP server on stdio; run as `npm run --silent factory -- mcp`)
+npm run factory -- doctor  # set up and check: also `config show|check|schema|init|set|unset`, `definition validate|schema`, `improve propose [--open-pr]`, `demo` and `mcp` (read-only MCP server on stdio; run as `npm run --silent factory -- mcp`)
 npm run sample:ticket      # offline end-to-end run, no keys needed
 npm run replay:golden      # 5 invented tickets; exits 1 if an outcome changes
 npm run factory -- bench   # the golden tickets under the defaults, each --definition and each --overlay; table or --json, --out saves it

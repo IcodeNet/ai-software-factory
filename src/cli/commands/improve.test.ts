@@ -1,17 +1,20 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SqliteJobLedger } from '../../ledger/job-ledger';
+import { makeMockProposalVcs } from '../../improve/__mocks__/makeMockProposalVcs.mock';
 import { makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
 import { formatText } from '../format';
 import { runCli } from '../run';
-import { improveProposeCommand } from './improve';
+import { proposalBranch } from '../../improve/open-pr';
+import { improveProposeCommand, prBody, type ImproveDeps } from './improve';
 
 const NOW = new Date('2026-12-15T12:00:00.000Z');
 const DEFINITION = '{"schemaVersion":1,"name":"acme-widgets","agents":{"timeoutMs":900000}}';
 
 /** A context whose database holds `held` timed-out tickets, with factory.json in the folder. */
-function contextWithRuns(held: number) {
+function contextWithRuns(held: number, extraEnv: Record<string, string> = {}) {
   const base = makeMockCliContext();
   const db = path.join(base.cwd, 'factory.db');
   let n = 0;
@@ -19,21 +22,23 @@ function contextWithRuns(held: number) {
   for (let i = 1; i <= held; i += 1) ledger.recordFinished(`ACME-${i}`, { source: 'file', summary: 'Acme widget', payload: {} }, 'quarantined', `held (AGENT_TIMED_OUT): agent run timed out; kept on quarantine/acme-${i}`);
   ledger.close();
   fs.writeFileSync(path.join(base.cwd, 'factory.json'), DEFINITION);
-  return { ...base, env: { SQLITE_DB_PATH: db } };
+  return { ...base, env: { SQLITE_DB_PATH: db, ...extraEnv } };
 }
 
-const deps = { now: () => NOW };
+function deps(overrides: Partial<ImproveDeps> = {}): ImproveDeps {
+  return { now: () => NOW, runner: () => Promise.reject(new Error('no command expected')), vcsFor: () => { throw new Error('no code host expected'); }, ...overrides };
+}
 
 describe('improveProposeCommand', () => {
-  it('should print a report with the change and its evidence when a cause repeats', () => {
+  it('should print a dry-run report with the change and its evidence when a cause repeats', async () => {
     const context = contextWithRuns(3);
 
-    const result = improveProposeCommand(context, {}, deps);
+    const result = await improveProposeCommand(context, { openPr: false }, deps());
 
     expect({ exitCode: result.exitCode, text: formatText(result) }).toEqual({
       exitCode: 0,
       text: [
-        'Improvement proposal for the last 30 days (a report: nothing was changed)',
+        'Improvement proposal for the last 30 days (dry run: nothing was changed)',
         `Failed or held runs read: 3, from ${path.join(context.cwd, 'factory.db')}`,
         '  note: the lesson store is missing or older than its missed count, so no lesson outcomes were read',
         '',
@@ -43,32 +48,122 @@ describe('improveProposeCommand', () => {
         '    evidence: job job-2, ticket acme-2, quarantined at 2026-12-10T00:00:00.000Z, kept on quarantine/acme-2',
         '    evidence: job job-3, ticket acme-3, quarantined at 2026-12-10T00:00:00.000Z, kept on quarantine/acme-3',
         '    proposed change: agent time limit (agents.timeoutMs) from 900000 to 1800000, that is 15 minutes to 30 minutes. Agent runs kept hitting the time limit; doubling it (at most 240 minutes) gives long tickets room to finish',
-        `To apply it, change ${path.join(context.cwd, 'factory.json')} by pull request, then check it with: npm run factory -- definition validate --file '${path.join(context.cwd, 'factory.json')}'`,
+        `To open this as a pull request against ${path.join(context.cwd, 'factory.json')}: npm run factory -- improve propose --open-pr`,
       ].join('\n'),
     });
   });
 
-  it('should list a rare cause and propose nothing when it hit only two tickets', () => {
-    const context = contextWithRuns(2);
+  it('should open a pull request through the code host when --open-pr is given and the settings allow it', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION });
 
-    const result = improveProposeCommand(context, {}, deps);
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
 
-    expect({ exitCode: result.exitCode, rare: result.data.proposal.rare, changes: result.data.proposal.changes }).toEqual({ exitCode: 0, rare: [{ code: 'AGENT_TIMED_OUT', tickets: 2 }], changes: [] });
+    expect({ exitCode: result.exitCode, pullRequest: result.data.pullRequest, problems: result.problems, opened: fake.calls.filter((call) => call.startsWith('open')).length }).toEqual({ exitCode: 0, pullRequest: 'https://example.test/acme/widgets/pull/7', problems: [], opened: 1 });
   });
 
-  it('should exit 1 with a validate Fix when factory.json is not valid', () => {
+  it('should say already proposed with its link and push nothing when a pull request for the change is open', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION, openPullRequest: 'https://example.test/acme/widgets/pull/6' });
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect({ exitCode: result.exitCode, pushed: fake.calls.some((call) => call.startsWith('push')), last: formatText(result).split('\n').at(-1) }).toEqual({ exitCode: 0, pushed: false, last: 'Already proposed: this change is waiting for review in pull request https://example.test/acme/widgets/pull/6. Nothing was pushed.' });
+  });
+
+  it('should refuse and open nothing when the definition resolves outside the repository', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'improve-other-repo-'));
+    fs.writeFileSync(path.join(other, 'factory.json'), DEFINITION);
+    fs.symlinkSync(other, path.join(context.cwd, 'linked'));
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION });
+
+    const result = await improveProposeCommand({ ...context, env: { ...context.env, FACTORY_DEFINITION: 'linked/factory.json' } }, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect({ exitCode: result.exitCode, message: result.problems[0]?.message, calls: fake.calls }).toEqual({
+      exitCode: 1,
+      message: `${path.join(context.cwd, 'linked', 'factory.json')} resolves to ${fs.realpathSync(path.join(other, 'factory.json'))}, which is outside the repository at ${context.cwd}, so no pull request was opened`,
+      calls: [],
+    });
+  });
+
+  it('should refuse and open nothing when a link leads from the named repository into another one', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    fs.mkdirSync(path.join(context.cwd, '.git'));
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'improve-other-repo-'));
+    fs.mkdirSync(path.join(other, '.git'));
+    fs.writeFileSync(path.join(other, 'factory.json'), DEFINITION);
+    fs.symlinkSync(other, path.join(context.cwd, 'linked'));
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION });
+
+    const result = await improveProposeCommand({ ...context, env: { ...context.env, FACTORY_DEFINITION: 'linked/factory.json' } }, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${other}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect({ exitCode: result.exitCode, message: result.problems[0]?.message, calls: fake.calls }).toEqual({
+      exitCode: 1,
+      message: `${path.join(context.cwd, 'linked', 'factory.json')} is reached through a link from the repository at ${context.cwd} into the one at ${other}, so no pull request was opened`,
+      calls: [],
+    });
+  });
+
+  it('should name an Azure Repos id as a pull request when it is already proposed', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION, openPullRequest: '42' });
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect(formatText(result).split('\n').at(-1)).toBe('Already proposed: this change is waiting for review in pull request 42. Nothing was pushed.');
+  });
+
+  it('should give the delete command for the real branch as the Fix when a leftover branch has no open pull request', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION, remoteBranch: true });
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect({ exitCode: result.exitCode, fix: result.problems[0]?.fix }).toEqual({ exitCode: 1, fix: `git -C '${context.cwd}' push origin --delete ${proposalBranch(result.data.proposal)}` });
+  });
+
+  it('should give a plain Problem with a Fix when SQLITE_DB_PATH names a file that is not a database', async () => {
+    const context = contextWithRuns(0);
+    fs.writeFileSync(path.join(context.cwd, 'notes.db'), 'Acme Widgets shopping list, not a database');
+
+    const result = await improveProposeCommand({ ...context, env: { SQLITE_DB_PATH: path.join(context.cwd, 'notes.db') } }, { openPr: false }, deps());
+
+    expect({ exitCode: result.exitCode, problems: result.problems }).toEqual({
+      exitCode: 1,
+      problems: [{ message: `${path.join(context.cwd, 'notes.db')} is not a SQLite database the factory can read (it does not start with the SQLite header), so no runs were read`, fix: "npm run factory -- config set SQLITE_DB_PATH=./data/factory-memory.db   # or the path of your gateway's database file" }],
+    });
+  });
+
+  it('should refuse with a Fix and open nothing when VCS_PROVIDER is none', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'none', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps());
+
+    expect({ exitCode: result.exitCode, problems: result.problems }).toEqual({ exitCode: 1, problems: [{ message: '--open-pr needs a code host to open the pull request on; VCS_PROVIDER is none', fix: 'npm run factory -- config set VCS_PROVIDER=github' }] });
+  });
+
+  it('should open nothing and say so when no cause repeats', async () => {
+    const context = contextWithRuns(2);
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps());
+
+    expect({ exitCode: result.exitCode, notes: result.notes }).toEqual({ exitCode: 0, notes: [{ message: 'no change to propose, so no pull request was opened', fix: 'nothing to do' }] });
+  });
+
+  it('should exit 1 with a validate Fix when factory.json is not valid', async () => {
     const context = contextWithRuns(3);
     fs.writeFileSync(path.join(context.cwd, 'factory.json'), '{"schemaVersion":1,"name":"acme widgets"}');
 
-    const result = improveProposeCommand(context, {}, deps);
+    const result = await improveProposeCommand(context, { openPr: false }, deps());
 
     expect({ exitCode: result.exitCode, fix: result.problems[0]?.fix }).toEqual({ exitCode: 1, fix: `npm run factory -- definition validate --file '${path.join(context.cwd, 'factory.json')}'` });
   });
 
-  it('should name the shell value and propose no factory.json change when the shell sets AGENT_TIMEOUT_MS', () => {
+  it('should name the shell value and propose no factory.json change when the shell sets AGENT_TIMEOUT_MS', async () => {
     const context = contextWithRuns(3);
 
-    const result = improveProposeCommand({ ...context, env: { ...context.env, AGENT_TIMEOUT_MS: '600000' } }, {}, deps);
+    const result = await improveProposeCommand({ ...context, env: { ...context.env, AGENT_TIMEOUT_MS: '600000' } }, { openPr: false }, deps());
 
     expect({ changes: result.data.proposal.changes, line: formatText(result).split('\n').find((line) => line.includes('proposed change')) }).toEqual({
       changes: [],
@@ -76,11 +171,11 @@ describe('improveProposeCommand', () => {
     });
   });
 
-  it('should name the settings file value when .env sets AGENT_TIMEOUT_MS', () => {
+  it('should name the settings file value when .env sets AGENT_TIMEOUT_MS', async () => {
     const context = contextWithRuns(3);
     fs.writeFileSync(context.envFile, 'AGENT_TIMEOUT_MS=1200000\n');
 
-    const result = improveProposeCommand(context, {}, deps);
+    const result = await improveProposeCommand(context, { openPr: false }, deps());
 
     expect(result.data.proposal.localAdvice.map((item) => item.advice.split(' in the shell')[0])).toEqual(['AGENT_TIMEOUT_MS, the agent time limit in milliseconds, is 1200000 (20 minutes)']);
   });
@@ -94,3 +189,13 @@ describe('improveProposeCommand', () => {
   });
 });
 
+describe('prBody', () => {
+  it('should hold only factory-made values when a run reason holds ticket text', async () => {
+    const context = contextWithRuns(3);
+    const result = await improveProposeCommand(context, { openPr: false }, deps());
+
+    const body = prBody(result.data, 'factory.json');
+
+    expect({ quotesReason: body.includes('agent run timed out'), names: body.includes('- agent time limit (`agents.timeoutMs`): 900000 to 1800000, that is 15 minutes to 30 minutes') }).toEqual({ quotesReason: false, names: true });
+  });
+});

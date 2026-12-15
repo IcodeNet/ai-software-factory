@@ -2,10 +2,10 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SqliteJobLedger } from '../ledger/job-ledger';
 import { SQLiteMemoryStore } from '../memory/sqlite-store';
-import { readEvidence } from './evidence';
+import { copyIfWalWouldAddFiles, EvidenceFileError, header, readEvidence } from './evidence';
 
 function tempDb(): string {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'improve-evidence-')), 'factory.db');
@@ -58,5 +58,43 @@ describe('readEvidence', () => {
     readEvidence(file, '2026-12-01T00:00:00.000Z', '2026-12-15T00:00:00.000Z');
 
     expect(fs.readdirSync(path.dirname(file))).toEqual(['factory.db']);
+  });
+
+  it('should read a DELETE-mode database in place when it has no -wal file', () => {
+    const file = tempDb();
+    new SqliteJobLedger(file, { journalMode: 'DELETE' }).close();
+
+    expect(copyIfWalWouldAddFiles(file, header(file))).toBeUndefined();
+  });
+
+  it('should throw an EvidenceFileError when the file is not a database', () => {
+    const file = tempDb();
+    fs.writeFileSync(file, 'Acme Widgets shopping list, not a database');
+
+    expect(() => readEvidence(file, '2026-12-01T00:00:00.000Z', '2026-12-15T00:00:00.000Z')).toThrow(EvidenceFileError);
+  });
+});
+
+describe('copyIfWalWouldAddFiles', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('should remove the temporary folder when the copy fails', () => {
+    const file = tempDb();
+    new SqliteJobLedger(file, { journalMode: 'WAL' }).close();
+    const made: string[] = [];
+    const mkdtemp = fs.mkdtempSync.bind(fs);
+    vi.spyOn(fs, 'mkdtempSync').mockImplementation((prefix: string) => {
+      const dir = mkdtemp(prefix);
+      made.push(dir);
+      return dir;
+    });
+    vi.spyOn(fs, 'copyFileSync').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+
+    expect(() => copyIfWalWouldAddFiles(file, header(file))).toThrow('disk full');
+    expect(made.map((dir) => fs.existsSync(dir))).toEqual([false]);
   });
 });
