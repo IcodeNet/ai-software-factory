@@ -20,7 +20,7 @@ npm run hooks:install      # git hooks from .agents/hooks
 npm run build:ui           # the browser pages into dist/ui; `npm run ui` refuses to start without it
 npm run typecheck:ui       # tsc for ui/
 npm run ui                 # the local setup, monitor and cost pages
-npm run ui:check           # drives the pages in a real browser (42 checks); needs Chrome
+npm run ui:check           # drives the pages in a real browser (43 checks); needs Chrome
 npm run standins           # local fake ticket sender, tracker and agent, for testing by hand
 ```
 
@@ -50,6 +50,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | Which repository the factory works on by default | ADR 0091; `src/config/env.ts` (`REPO_PATH` defaults to the factory's own checkout) |
 | The Docs, Services, Pipeline screens or the ticket form | ADRs 0092, 0093, 0096 and 0097; `src/ui/docs.ts`, `src/ui/services.ts`, `src/ui/ticket-form.ts`, `ui/src/pipeline-page.tsx`, `ui/src/ticket-form.tsx`; `docs/tickets.md` |
 | The metrics summary (`GET /metrics/summary`) | ADR 0128; `src/metrics/summary.ts`, `src/events/http.ts` |
+| The "waiting on you" inbox (`GET /inbox`) | ADR 0132; `src/inbox/`, `ui/src/waiting-panel.tsx` |
 | A check before the agent starts, or what a job produced | ADRs 0094 and 0095; `BASELINE_CHECK`, `src/gateway/job-result.ts`, `src/ledger/job-ledger.ts` |
 | Branch or folder names from a ticket id | `src/lib/ticket-slug.ts` |
 | Putting ticket, defect or signal text into a prompt | ADR 0127; `untrustedBlock` in `src/lib/untrusted-text.ts` |

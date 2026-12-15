@@ -48,6 +48,8 @@ export interface EdgeWiring {
   scanRouter: Router;
   /** Stops live runs; empty unless GATE_APPROVE_TOKEN is set. */
   stopRouter: Router;
+  /** Read by the `/inbox` route for the gates waiting on a person. */
+  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint'>;
   close: () => void;
 }
 
@@ -150,6 +152,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     gateRouter,
     scanRouter: createScanRouter({ token: riskDeps ? config.GATE_APPROVE_TOKEN : undefined, projects: riskDeps?.projects ?? [], submitEvent }),
     stopRouter: createStopRouter({ registry, queue, token: config.GATE_APPROVE_TOKEN, logger }),
+    gates,
     close: () => {
       riskStore.close();
       dedupe.close();

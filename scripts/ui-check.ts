@@ -344,6 +344,12 @@ async function main(): Promise<void> {
       return equal(await open.eval("(()=>{const r=document.querySelector('.scans table tbody tr'); return {kind:r.querySelector('code').innerText, state:r.children[1].innerText.trim(), detail:r.children[3].innerText.trim()}})()"), { kind: 'testing', state: 'Done', detail: '2 finding(s), 2 ticket(s) drafted, none sent' });
     });
 
+    await check('Dashboard: the Waiting on you panel reads the real gateway inbox and says nothing waits once CHK-1 is delivered', async () => {
+      await open.eval("location.hash='#/dashboard'");
+      await open.waitFor("!!document.querySelector('.waiting h3')", 20000);
+      return equal(await open.eval("(()=>{const w=document.querySelector('.waiting'); return {heading:w.querySelector('h3').innerText, empty:w.innerText.includes('Nothing is waiting on you')}})()"), { heading: 'Waiting on you (0)', empty: true });
+    });
+
     const shots = process.env.UI_CHECK_SHOTS;
     if (shots !== undefined) fs.mkdirSync(shots, { recursive: true });
     /** Saves a screenshot when UI_CHECK_SHOTS is set. The shots are dark unless a check asks for the light theme. */
