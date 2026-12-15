@@ -1,3 +1,4 @@
+import { formatBench, type BenchData } from './commands/bench';
 import type { ConfigCheckData } from './commands/config-check';
 import type { ConfigInitData } from './commands/config-init';
 import type { ConfigSetData } from './commands/config-set';
@@ -44,6 +45,7 @@ const FORMATTERS: Record<string, (data: never) => string> = {
   'pr status': (data: PrStatusData) => (data.status === undefined ? '' : formatPrStatus(data.pullRequest, data.status)),
   'pr fix': (data: PrFixData) => [data.status === undefined ? '' : formatPrStatus(data.pullRequest, data.status), data.nothingToFix === true ? 'nothing to fix: no agent ran' : data.outcome === undefined ? '' : `outcome: ${data.outcome.status}`].filter((line) => line !== '').join('\n'),
   'scan run': formatScanRun,
+  bench: (data: BenchData) => formatBench(data, table),
   'definition validate': (data: DefinitionValidateData) => (data.valid ? `ok: ${data.file} is a valid factory definition (${data.name ?? ''}); set FACTORY_DEFINITION to it for the gateway to read it` : ''),
   'definition schema': (data: { schema: Record<string, unknown> }) => JSON.stringify(data.schema, null, 2),
   usage: () => '',

@@ -292,6 +292,8 @@ npm run typecheck         # tsc --noEmit
 npm run typecheck:scripts # tsc for scripts/
 npm run lint              # oxlint
 npm run sample:ticket     # offline end-to-end run
+npm run replay:golden     # the 5 golden tickets; exits 1 if an outcome changes
+npm run factory -- bench --overlay MAX_ATTEMPTS=1   # golden tickets under the defaults and each setup, side by side (docs/guide/benchmarks.md)
 ```
 
 The tests need no network and no API keys. Hosted adapters are tested against a local fake server. The SQLite tests use a real FTS5 database in a temp folder. The git tests use a real bare repository in a temp folder.
@@ -363,6 +365,7 @@ After that, `.github/workflows/deploy.yml` builds, pushes and rolls out each com
 │   ├── vcs/            git-workspace (worktree, commit, push), pull-request (gh / az)
 │   ├── config/         env (zod schema)
 │   ├── doctor/         `npm run doctor` tool checks
+│   ├── bench/          golden-ticket replay and `factory bench` (ADR 0136)
 │   ├── lib/            http, run-command (execFile, no shell)
 │   └── logging/        logger (pino with redaction)
 ├── scripts/            sample-ticket (offline end-to-end run)

@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { benchCommand } from './commands/bench';
 import { configCheck } from './commands/config-check';
 import { configInit } from './commands/config-init';
 import { configSchema } from './commands/config-schema';
@@ -30,6 +31,11 @@ const OPTIONS = {
   vcs: { type: 'string' },
   decision: { type: 'string' },
   'repo-path': { type: 'string' },
+  definition: { type: 'string', multiple: true },
+  overlay: { type: 'string', multiple: true },
+  golden: { type: 'string' },
+  out: { type: 'string' },
+  live: { type: 'boolean', default: false },
 } as const;
 
 /** Shortcut flags for `config init`, each mapped to the setting it fills. */
@@ -103,6 +109,7 @@ const HANDLERS: Record<string, Handler> = {
     if (cli.words[1] === 'fix') return prFixCommand(cli.context, { pr: cli.values.pr, ticket: cli.values.ticket });
     return Promise.reject(new UsageError(`unknown pr command "${cli.words[1] ?? ''}"; use status or fix`, 'npm run factory -- help'));
   }),
+  bench: exact(1, 'bench', (cli) => benchCommand(cli.context, { definitions: cli.values.definition, overlays: cli.values.overlay, golden: cli.values.golden, out: cli.values.out, live: cli.values.live })),
   ui: exact(1, 'ui', (cli) => uiCommand(cli.context, cli.values.port === undefined ? {} : { port: cli.values.port })),
   help: () => helpCommand(),
   config: (cli) => {
