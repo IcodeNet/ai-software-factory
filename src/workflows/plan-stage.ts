@@ -46,9 +46,10 @@ export function extractPlan(text: string): WorkPlan | undefined {
   return undefined;
 }
 
-/** A stored plan from the `plan` step's output, or undefined when there is none or it is not a valid plan. */
-export function planFromPrevious(previous: Readonly<Record<string, unknown>>): WorkPlan | undefined {
+/** A stored plan from the `plan` step's output, or undefined when there is none. One that is there but unreadable is dropped with a warning naming only the step. */
+export function planFromPrevious(previous: Readonly<Record<string, unknown>>, log?: Pick<Logger, 'warn'>): WorkPlan | undefined {
   const parsed = OUTPUT_SCHEMAS['work-plan'].safeParse(previous['plan']);
+  if (!parsed.success && previous['plan'] !== undefined) log?.warn({ stepId: 'plan' }, 'an earlier step output could not be read; using the default');
   return parsed.success ? parsed.data : undefined;
 }
 
@@ -74,7 +75,7 @@ export function planSection(plan: WorkPlan | undefined): string {
 
 export interface PlanStageDeps {
   launchAgent: AgentRunnerPort;
-  workspace: { createReadOnly?(workspacePath: string): Promise<void>; diffAgainstBase(workspacePath: string): Promise<string>; remove(workspacePath: string): Promise<void> };
+  workspace: { createReadOnly?(workspacePath: string): Promise<string>; readOnlyChanges?(workspacePath: string, head: string): Promise<string[]>; remove(workspacePath: string): Promise<void> };
   personas?: Pick<PersonaRegistry, 'get'>;
 }
 
@@ -88,29 +89,42 @@ export interface PlanStageContext {
   log: Pick<Logger, 'warn'>;
 }
 
+/** A plan is a JSON list of steps, each naming the files it touches, plus a list of risks: the `work-plan` output schema. */
+const NOT_A_PLAN = 'the planner did not answer with a valid plan (a JSON object listing the steps, each with the files it touches, and the risks)';
+
+function refuse(reason: string): EngineStepResult {
+  return { status: 'failed', reason, retryable: false };
+}
+
 /**
- * One planner run in a temporary detached checkout of the base branch. The run is refused when the persona may write
- * files or when it leaves a change behind. Output that is not a valid `work-plan` uses an attempt. The accepted plan
- * is masked by the gate redactor before it becomes the step output.
+ * One planner run in a temporary detached checkout of the base branch. The run is refused when no persona registry
+ * is given (nothing could check the persona), when the persona may write files, or when it leaves a change behind.
+ * A refusal from the persona guard ends the step the same way, with no retry; nothing was pushed, so there is no
+ * edit to keep out of a quarantine branch. Output that is not a valid plan uses an attempt. The accepted plan is
+ * masked by the gate redactor before it becomes the step output.
  */
 export async function runPlanStep(deps: PlanStageDeps, context: PlanStageContext, input: StepContext): Promise<EngineStepResult> {
   const persona = PLAN_PERSONA;
-  if (deps.personas?.get(persona)?.allowedTools.includes('write-file') === true) {
-    return { status: 'failed', reason: `the ${persona} persona lists write-file, but a plan run must be read-only. Fix: remove write-file from allowedTools in the ${persona} persona file`, retryable: false };
-  }
+  if (deps.personas === undefined) return refuse(`the plan step needs the persona registry to check that the ${persona} persona cannot write files. Fix: pass the loaded personas in the pipeline dependencies (\`personas\`)`);
+  const allowedTools = deps.personas.get(persona)?.allowedTools;
+  if (allowedTools === undefined) return refuse(`the ${persona} persona is not loaded. Fix: restore personas/${persona}.md`);
+  if (allowedTools.includes('write-file')) return refuse(`the ${persona} persona lists write-file, but a plan run must be read-only. Fix: remove write-file from allowedTools in the ${persona} persona file`);
   const createReadOnly = deps.workspace.createReadOnly?.bind(deps.workspace);
-  if (createReadOnly === undefined) return { status: 'failed', reason: 'the workspace cannot make a read-only checkout for the planner', retryable: false };
+  const readOnlyChanges = deps.workspace.readOnlyChanges?.bind(deps.workspace);
+  if (createReadOnly === undefined || readOnlyChanges === undefined) return refuse('the workspace cannot make a read-only checkout for the planner');
   const gate = await input.hook('beforeAgentRun');
   if (gate.blocked) return { status: 'blocked', reason: gate.reason };
   try {
-    await createReadOnly(context.planPath);
+    const head = await createReadOnly(context.planPath);
     const run = await deps.launchAgent({ agentName: context.agentName, taskInstruction: planPrompt(context.item, context.lessons), workspacePath: context.planPath, tier: context.tier, role: 'plan', persona, captureOutput: true, onOutput: input.heartbeat, signal: input.signal });
+    if (run.status === 'policy_refused') return refuse(`persona policy refused the plan run: ${run.reason}`);
     const failure = agentRunFailure(run, persona);
-    if (failure?.status === 'stopped') return { status: 'failed', reason: failure.reason, retryable: false };
+    if (failure?.status === 'stopped') return refuse(failure.reason);
     if (failure) return { status: 'failed', reason: failure.reason };
-    if ((await deps.workspace.diffAgainstBase(context.planPath)).trim() !== '') return { status: 'failed', reason: `the ${persona} changed files in its read-only checkout; a plan run must not edit`, retryable: false };
+    const changes = await readOnlyChanges(context.planPath, head);
+    if (changes.length > 0) return refuse(`the ${persona} changed its read-only checkout (${changes.join(', ')}); a plan run must not edit`);
     const plan = extractPlan(run.status === 'ok' ? (run.output ?? '') : '');
-    if (plan === undefined) return { status: 'failed', reason: 'the planner did not answer with a valid work-plan object' };
+    if (plan === undefined) return { status: 'failed', reason: NOT_A_PLAN };
     return { status: 'done', output: redactGatePayload(plan) };
   } finally {
     await deps.workspace.remove(context.planPath).catch((error: unknown) => {

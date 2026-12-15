@@ -5,20 +5,24 @@ import { defaultPersonasDir, loadPersonas } from '../personas/loader';
 import type { AgentRequest, AgentRunResult } from '../ports/agent-runner';
 import { makeMockWorkItem } from '../ports/__mocks__/makeMockWorkItem.mock';
 import { makeMockPipelineDeps } from './__mocks__/makeMockPipelineDeps.mock';
-import { extractPlan, planSection } from './plan-stage';
-import { runTicketToPr, type PipelineDeps } from './ticket-to-pr';
+import { extractPlan, planFromPrevious, planSection } from './plan-stage';
+import { fixWithTicketToPr } from './defect-responder';
+import { createTicketToPrRuntime, runTicketToPr, workItemFromEvent, type PipelineDeps } from './ticket-to-pr';
+import { makeMockWorkEvent } from './__mocks__/makeMockWorkEvent.mock';
 
-const PLAN_PATH = '/repo/.worktrees/proj-1-plan';
+const PLAN_PATH = '/repo/.worktrees/.plan/proj-1';
+const REGISTRY = loadPersonas({ defaultsDir: defaultPersonasDir() });
 const PLAN_JSON = '{"steps": [{"summary": "Add greet() and mail ada@example.test", "files": ["src/greet.ts"]}], "risks": ["No test yet"]}';
 const CODE_DIFF = 'diff --git a/src/a.ts b/src/a.ts\n+x';
 
 /** The planner answers with `plannerOutputs` in turn; every other run edits as usual. */
-function planDeps(plannerOutputs: readonly string[], overrides: Partial<PipelineDeps> = {}, plannerDiff = ''): PipelineDeps {
+function planDeps(plannerOutputs: readonly string[], overrides: Partial<PipelineDeps> = {}, plannerChanges: readonly string[] = []): PipelineDeps {
   const outputs = [...plannerOutputs];
   const base = makeMockPipelineDeps();
   return makeMockPipelineDeps({
+    personas: REGISTRY,
     launchAgent: vi.fn(async (request: AgentRequest): Promise<AgentRunResult> => (request.role === 'plan' ? { status: 'ok', output: outputs.shift() ?? '' } : { status: 'ok' })),
-    workspace: { ...base.workspace, createReadOnly: vi.fn(async () => undefined), diffAgainstBase: vi.fn(async (path: string) => (path === PLAN_PATH ? plannerDiff : CODE_DIFF)) },
+    workspace: { ...base.workspace, createReadOnly: vi.fn(async () => 'abc123'), readOnlyChanges: vi.fn(async () => [...plannerChanges]), diffAgainstBase: vi.fn(async () => CODE_DIFF) },
     ...overrides,
   });
 }
@@ -34,6 +38,17 @@ describe('extractPlan', () => {
 
   it('should return undefined when the object does not fit the work-plan schema', () => {
     expect(extractPlan('{"steps": [], "risks": []}')).toBeUndefined();
+  });
+});
+
+describe('planFromPrevious', () => {
+  it('should drop an unreadable plan with a warning that names only the step', () => {
+    const log = { warn: vi.fn() };
+
+    const plan = planFromPrevious({ plan: { steps: 'add a helper' } }, log);
+
+    expect(plan).toBeUndefined();
+    expect(log.warn).toHaveBeenCalledWith({ stepId: 'plan' }, 'an earlier step output could not be read; using the default');
   });
 });
 
@@ -68,26 +83,44 @@ describe('runTicketToPr with the plan stage', () => {
   });
 
   it('should refuse the run and never implement when the planner left a change in its checkout', async () => {
-    const deps = planDeps([PLAN_JSON], {}, 'diff --git a/src/greet.ts b/src/greet.ts\n+x');
+    const deps = planDeps([PLAN_JSON], {}, ['src/greet.ts']);
 
     const outcome = await runTicketToPr(makeMockWorkItem(), deps, { plan: { maxAttempts: 3 } });
 
-    expect(outcome).toMatchObject({ status: 'quarantined', reason: 'the planner changed files in its read-only checkout; a plan run must not edit' });
+    expect(outcome).toEqual({ status: 'blocked', ticketId: 'PROJ-1', stepId: 'plan', reason: 'stopped at the plan step: the planner changed its read-only checkout (src/greet.ts); a plan run must not edit; no branch was created', fault: expect.objectContaining({ code: expect.any(String) }) });
     expect(plannerCalls(deps)).toHaveLength(1);
     expect(deps.workspace.create).not.toHaveBeenCalled();
     expect(deps.workspace.remove).toHaveBeenCalledWith(PLAN_PATH);
   });
 
   it('should refuse before any agent run when the planner persona lists write-file', async () => {
-    const registry = loadPersonas({ defaultsDir: defaultPersonasDir() });
-    const planner = registry.get('planner');
-    const personas = { get: (id: string) => (id === 'planner' && planner !== undefined ? { ...planner, allowedTools: [...planner.allowedTools, 'write-file'] } : registry.get(id)) };
+    const planner = REGISTRY.get('planner');
+    const personas = { get: (id: string) => (id === 'planner' && planner !== undefined ? { ...planner, allowedTools: [...planner.allowedTools, 'write-file'] } : REGISTRY.get(id)) };
     const deps = planDeps([PLAN_JSON], { personas });
 
     const outcome = await runTicketToPr(makeMockWorkItem(), deps, { plan: {} });
 
-    expect(outcome).toMatchObject({ status: 'quarantined', reason: expect.stringContaining('lists write-file, but a plan run must be read-only') });
+    expect(outcome).toMatchObject({ status: 'blocked', stepId: 'plan', reason: expect.stringContaining('lists write-file, but a plan run must be read-only') });
     expect(deps.launchAgent).not.toHaveBeenCalled();
+  });
+
+  it('should refuse before any agent run when no persona registry is given', async () => {
+    const deps = planDeps([PLAN_JSON], { personas: undefined });
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), deps, { plan: {} });
+
+    expect(outcome).toMatchObject({ status: 'blocked', stepId: 'plan', reason: expect.stringContaining('the plan step needs the persona registry') });
+    expect(deps.launchAgent).not.toHaveBeenCalled();
+  });
+
+  it('should end like the step\'s own refusals, with no branch and no retry, when the persona guard refuses the plan run', async () => {
+    const deps = planDeps([], { launchAgent: vi.fn(async (): Promise<AgentRunResult> => ({ status: 'policy_refused', reason: 'persona planner changed files during a read-only plan run: src/a.ts' })) });
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), deps, { plan: { maxAttempts: 3 } });
+
+    expect(outcome).toMatchObject({ status: 'blocked', stepId: 'plan', reason: 'stopped at the plan step: persona policy refused the plan run: persona planner changed files during a read-only plan run: src/a.ts; no branch was created' });
+    expect(outcome).not.toHaveProperty('branch');
+    expect(deps.launchAgent).toHaveBeenCalledTimes(1);
   });
 
   it('should use one attempt and plan again when the first answer is not a valid plan', async () => {
@@ -104,7 +137,8 @@ describe('runTicketToPr with the plan stage', () => {
 
     const outcome = await runTicketToPr(makeMockWorkItem(), deps, { plan: {} });
 
-    expect(outcome).toMatchObject({ status: 'quarantined', reason: 'the planner did not answer with a valid work-plan object' });
+    expect(outcome).toMatchObject({ status: 'blocked', stepId: 'plan', reason: 'stopped at the plan step: the planner did not answer with a valid plan (a JSON object listing the steps, each with the files it touches, and the risks); no branch was created' });
+    expect(outcome).not.toHaveProperty('branch');
     expect(deps.workspace.create).not.toHaveBeenCalled();
   });
 
@@ -113,6 +147,12 @@ describe('runTicketToPr with the plan stage', () => {
 
     await expect(runTicketToPr(makeMockWorkItem(), deps, { plan: {} })).rejects.toThrow('agent crashed');
     expect(deps.workspace.remove).toHaveBeenCalledWith(PLAN_PATH);
+  });
+
+  it('should give the planner the implement idle limit when an agent idle limit is set', () => {
+    const { runtime } = createTicketToPrRuntime(makeMockWorkItem(), planDeps([], { agentIdleTimeoutMs: 5000 }), { plan: {} });
+
+    expect(runtime.idleTimeoutMs).toEqual({ implement: 5000, verify: 5000, plan: 5000 });
   });
 
   it('should never plan when the run resumes from a branch', async () => {
@@ -132,6 +172,20 @@ describe('where the plan stage is reachable', () => {
     await processTicket(makeMockWorkItem(), deps);
 
     expect(plannerCalls(deps)).toEqual([]);
+  });
+
+  it('should never plan when a defect fix runs ticket-to-pr', async () => {
+    const deps = planDeps([PLAN_JSON]);
+
+    await fixWithTicketToPr(deps, '/repo').run(makeMockWorkItem());
+
+    expect(plannerCalls(deps)).toEqual([]);
+  });
+
+  it('should build the catalogue runtime without a plan step when an event of kind ticket is routed', () => {
+    const { runtime } = createTicketToPrRuntime(workItemFromEvent(makeMockWorkEvent()), planDeps([PLAN_JSON]));
+
+    expect(runtime.definition.steps.map((step) => step.id)).toEqual(['triage', 'recall', 'implement', 'verify', 'dispatch']);
   });
 
   it('should reject a factory.json that has a workflows section', () => {

@@ -119,6 +119,22 @@ export function runnerIdsByRole(config: Config): Record<AgentRole, RunnerId> {
  * so a key one runner needs is never passed to another.
  */
 export function buildAgentRunner(config: Config, runner: AgentCommandRunner): AgentRunnerPort {
+  return refusePlanOnUnfencedRunner(runnerIdsByRole(config).plan, buildRoleRunners(config, runner));
+}
+
+/** Runners that turn a persona's tool list into their own read-only switch; the others only get the changed-file check. */
+const TOOL_LIST_RUNNERS: ReadonlySet<RunnerId> = new Set(['codex', 'claude-code']);
+
+/** A plan run must be read-only, so it is refused on a runner that cannot be held to the planner's tool list. */
+export function refusePlanOnUnfencedRunner(planRunner: RunnerId, port: AgentRunnerPort): AgentRunnerPort {
+  if (TOOL_LIST_RUNNERS.has(planRunner)) return port;
+  return async (request) =>
+    request.role === 'plan'
+      ? { status: 'failed', retryable: false, reason: `the plan step needs an agent program that can be held to a read-only tool list (codex or claude-code), and ${planRunner} cannot. Fix: npm run factory -- config set AGENT_RUNNER_REVIEW=claude-code (this also moves the reviewer agents)` }
+      : port(request);
+}
+
+function buildRoleRunners(config: Config, runner: AgentCommandRunner): AgentRunnerPort {
   const ids = runnerIdsByRole(config);
   const distinct = [...new Set(Object.values(ids))];
   const only = distinct.length === 1 ? distinct[0] : undefined;

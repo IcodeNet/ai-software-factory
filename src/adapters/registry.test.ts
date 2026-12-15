@@ -120,6 +120,16 @@ describe('buildAgentRunner by role', () => {
     expect(calls).toEqual(['claude']);
   });
 
+  it('should refuse a plan run without starting it when the review runner cannot be held to a tool list', async () => {
+    const calls: string[] = [];
+    const runner = buildAgentRunner(loadConfig({ ...BASE, AGENT_RUNNER: 'codex', AGENT_RUNNER_REVIEW: 'hermes' }), async (command) => (calls.push(command), ok));
+
+    const result = await runner({ ...REQUEST, role: 'plan' });
+
+    expect(result).toMatchObject({ status: 'failed', retryable: false, reason: expect.stringContaining('and hermes cannot. Fix: npm run factory -- config set AGENT_RUNNER_REVIEW=claude-code') });
+    expect(calls).toEqual([]);
+  });
+
   it('should treat a request with no role as implement when the implement role has its own runner', async () => {
     const calls: string[] = [];
     const runner = buildAgentRunner(loadConfig({ ...BASE, AGENT_RUNNER: 'codex', AGENT_RUNNER_IMPLEMENT: 'claude-code' }), async (command) => (calls.push(command), ok));

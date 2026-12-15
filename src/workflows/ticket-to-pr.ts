@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { redactText } from '../events/redact';
 import { attemptsForTicket } from '../gateway/attempt-request';
 import { passagesAsResources, readResources, resourcesSection, wantsRetrieved, type RetrievedPassage } from './agent-resources';
@@ -32,8 +33,10 @@ export interface Workspace {
   create(workspacePath: string, branchName: string): Promise<void>;
   /** A worktree on `branchName` that starts from an existing remote branch, such as a quarantine branch a person has fixed. Throws when that branch is not on the remote. */
   createFromBranch(workspacePath: string, branchName: string, fromRemoteBranch: string): Promise<void>;
-  /** A detached checkout of the base branch for the plan stage. Optional, so a workspace without it simply cannot plan. */
-  createReadOnly?(workspacePath: string): Promise<void>;
+  /** A detached checkout of the base branch for the plan stage; returns its commit. Optional, so a workspace without it cannot plan. */
+  createReadOnly?(workspacePath: string): Promise<string>;
+  /** Files changed or added in that checkout since `head`, and a moved HEAD. Required with `createReadOnly`. */
+  readOnlyChanges?(workspacePath: string, head: string): Promise<string[]>;
   diffAgainstBase(workspacePath: string): Promise<string>;
   commitAll(workspacePath: string, message: string): Promise<boolean>;
   push(workspacePath: string, localBranch: string, remoteBranch: string): Promise<void>;
@@ -319,6 +322,12 @@ export function stepIdleTimeouts(verifyIdleMs: number | undefined, agentIdleMs: 
   return { ...(agent === undefined ? {} : { implement: agent }), verify: Math.min(...verifyLimits) };
 }
 
+/** The planner is an agent run, so it gets the same idle limit as implement. */
+function withPlanIdle(limits: Record<string, number> | undefined, planOn: boolean): Record<string, number> | undefined {
+  const agent = limits?.['implement'];
+  return planOn && agent !== undefined ? { ...limits, plan: agent } : limits;
+}
+
 export interface TicketToPrRun {
   runtime: WorkflowRuntime<string | undefined>;
   /** Kept even when triage skips, because the ignored outcome reports `needsHuman`. */
@@ -335,6 +344,11 @@ export interface TicketToPrRunOptions {
   existingPullRequest?: string;
   /** Runs the plan stage before implement. Ignored with `resumeFromBranch`, where the code already exists. */
   plan?: PlanOptions;
+}
+
+/** Beside the ticket worktrees, in a `.plan` folder: a ticket folder name always starts with a letter or digit, so none can clash with it. */
+export function planCheckoutPath(workspacePath: string): string {
+  return path.join(path.dirname(workspacePath), '.plan', path.basename(workspacePath));
 }
 
 export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, options: TicketToPrRunOptions = {}): TicketToPrRun {
@@ -370,7 +384,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
   };
 
   const plan = (input: StepContext): Promise<EngineStepResult> =>
-    runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: `${workspacePath}-plan`, log }, input);
+    runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log }, input);
 
   const implement = async (input: StepContext): Promise<EngineStepResult> => {
     state.lessons = lessonsFromPrevious(input.previous, log);
@@ -403,7 +417,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     const sessionId = deps.reuseAgentSession === true ? randomUUID() : undefined;
     const listed = readResources(workspacePath, deps.agentResources ?? []);
     const searched = deps.retrieveDocs !== undefined && wantsRetrieved(persona === undefined ? undefined : deps.personas?.get(persona)?.inputs) ? passagesAsResources(await deps.retrieveDocs(`${item.title} ${item.description}`, input.signal), listed) : [];
-    const run = await deps.launchAgent({ agentName, taskInstruction: initialPrompt(item, state.lessons, planSection(planFromPrevious(input.previous)) + resourcesSection([...listed, ...searched])), workspacePath, tier, role: 'implement', persona, onOutput: input.heartbeat, signal: input.signal, ...(sessionId === undefined ? {} : { session: { id: sessionId, resume: false } }) });
+    const run = await deps.launchAgent({ agentName, taskInstruction: initialPrompt(item, state.lessons, planSection(planFromPrevious(input.previous, log)) + resourcesSection([...listed, ...searched])), workspacePath, tier, role: 'implement', persona, onOutput: input.heartbeat, signal: input.signal, ...(sessionId === undefined ? {} : { session: { id: sessionId, resume: false } }) });
     const failure = agentRunFailure(run, persona);
     if (failure?.status === 'stopped') return { status: 'failed', reason: failure.reason, retryable: false };
     if (failure) return { status: 'failed', reason: failure.reason };
@@ -491,14 +505,14 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
       dispatch: { id: 'dispatch', run: dispatch },
     },
     attempts: { verify: maxAttempts, ...(planOn ? { plan: options.plan?.maxAttempts ?? 1 } : {}) },
-    idleTimeoutMs: stepIdleTimeouts(deps.verifyIdleTimeoutMs, deps.agentIdleTimeoutMs),
+    idleTimeoutMs: withPlanIdle(stepIdleTimeouts(deps.verifyIdleTimeoutMs, deps.agentIdleTimeoutMs), planOn),
     quarantine,
     cleanup,
   };
   return { runtime, triageResult: () => state.triage };
 }
 
-/** Maps the engine's run result back onto the ticket outcome the gateway has always returned. */
+/** Maps the engine's run result back onto the ticket outcome the gateway has always returned. A stop before any worktree existed kept no branch, so it is reported as a stop with no branch, never as a quarantine branch. */
 export function toTicketOutcome(item: WorkItem, result: RunResult<string | undefined>, needsHuman: boolean): TicketOutcome {
   switch (result.status) {
     case 'completed':
@@ -511,7 +525,8 @@ export function toTicketOutcome(item: WorkItem, result: RunResult<string | undef
     case 'blocked':
       return { status: 'blocked', ticketId: item.id, stepId: result.stepId, reason: result.reason, fault: result.fault, ...(result.preserved ? { branch: result.preserved } : {}) };
     case 'quarantined':
-      return { status: 'quarantined', ticketId: item.id, attempts: result.attempts, branch: result.preserved ?? branchNames(item.id).quarantine, reason: result.reason, fault: result.fault };
+      if (result.preserved === undefined) return { status: 'blocked', ticketId: item.id, stepId: result.stepId, reason: `stopped at the ${result.stepId} step: ${result.reason}; no branch was created`, fault: result.fault };
+      return { status: 'quarantined', ticketId: item.id, attempts: result.attempts, branch: result.preserved, reason: result.reason, fault: result.fault };
   }
 }
 

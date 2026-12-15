@@ -46,6 +46,40 @@ describe('GitWorkspace', () => {
     expect(fs.existsSync(workspacePath)).toBe(false);
   });
 
+  it('should replace a stale folder and report no changes when a read-only checkout is made where one already exists', async () => {
+    const workspacePath = path.join(clone, '.worktrees', '.plan', 'proj-stale');
+    fs.mkdirSync(workspacePath, { recursive: true });
+    fs.writeFileSync(path.join(workspacePath, 'left-over.txt'), 'from a crashed run\n');
+
+    const head = await workspace.createReadOnly(workspacePath);
+    const changes = await workspace.readOnlyChanges(workspacePath, head);
+    await workspace.remove(workspacePath);
+
+    expect(changes).toEqual([]);
+    expect(fs.existsSync(workspacePath)).toBe(false);
+  });
+
+  it('should list a new untracked file and a moved HEAD when a read-only run changed its checkout', async () => {
+    const workspacePath = path.join(clone, '.worktrees', '.plan', 'proj-dirty');
+    const head = await workspace.createReadOnly(workspacePath);
+    fs.writeFileSync(path.join(workspacePath, 'notes.md'), 'x\n');
+    await git(['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '--allow-empty', '-m', 'sneaky'], workspacePath);
+
+    const changes = await workspace.readOnlyChanges(workspacePath, head);
+    await workspace.remove(workspacePath);
+
+    expect(changes).toEqual(['notes.md', expect.stringMatching(/^HEAD moved from /)]);
+  });
+
+  it('should delete the folder when git does not know it as a worktree', async () => {
+    const stray = path.join(clone, '.worktrees', 'not-a-worktree');
+    fs.mkdirSync(stray, { recursive: true });
+
+    await workspace.remove(stray);
+
+    expect(fs.existsSync(stray)).toBe(false);
+  });
+
   it('should fail the push when the remote branch is moved to another commit right after it', async () => {
     const hook = path.join(root, 'origin.git', 'hooks', 'post-receive');
     fs.writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do git update-ref "$ref" refs/heads/main; done\n', { mode: 0o755 });

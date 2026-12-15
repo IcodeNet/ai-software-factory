@@ -60,11 +60,24 @@ export class GitWorkspace {
     await this.git(['worktree', 'add', '--force', '-B', branchName, workspacePath, this.baseRef], this.settings.repoPath);
   }
 
-  /** A detached checkout of the base branch with no branch of its own, for a run that only reads the code. */
-  async createReadOnly(workspacePath: string): Promise<void> {
+  /**
+   * A detached checkout of the base branch with no branch of its own, for a run that only reads the code. A folder or
+   * worktree entry left at the path by a crashed run is cleared first. Returns the commit it checked out.
+   */
+  async createReadOnly(workspacePath: string): Promise<string> {
     await this.git(['fetch', 'origin', this.settings.baseBranch], this.settings.repoPath);
+    if (fs.existsSync(workspacePath)) await this.remove(workspacePath);
     await this.git(['worktree', 'prune'], this.settings.repoPath);
     await this.git(['worktree', 'add', '--force', '--detach', workspacePath, this.baseRef], this.settings.repoPath);
+    return (await this.git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+  }
+
+  /** What a read-only run left behind: every changed or new file git can see (ignored files are not listed), and a moved HEAD. */
+  async readOnlyChanges(workspacePath: string, head: string): Promise<string[]> {
+    const status = await this.git(['status', '--porcelain', '--untracked-files=all'], workspacePath);
+    const files = status.stdout.split('\n').filter((line) => line.trim() !== '').map((line) => line.slice(3));
+    const now = (await this.git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    return now === head ? files : [...files, `HEAD moved from ${head.slice(0, 12)} to ${now.slice(0, 12)}`];
   }
 
   async createFromBranch(workspacePath: string, branchName: string, fromRemoteBranch: string): Promise<void> {
@@ -103,7 +116,13 @@ export class GitWorkspace {
     if (remote !== local) throw new Error(`push check failed: origin/${remoteBranch} is at ${remote || 'nothing'}, not the pushed commit ${local}`);
   }
 
+  /** `worktree remove --force` already discards changes; when git refuses (a folder it does not know, a broken entry), the folder is deleted and the entry pruned. */
   async remove(workspacePath: string): Promise<void> {
-    await this.git(['worktree', 'remove', '--force', workspacePath], this.settings.repoPath);
+    try {
+      await this.git(['worktree', 'remove', '--force', workspacePath], this.settings.repoPath);
+    } catch {
+      fs.rmSync(workspacePath, { recursive: true, force: true });
+      await this.git(['worktree', 'prune'], this.settings.repoPath);
+    }
   }
 }
