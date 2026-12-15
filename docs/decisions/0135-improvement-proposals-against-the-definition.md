@@ -1,0 +1,45 @@
+# 0135. Improvement proposals against the factory definition (part 1)
+
+- **Status:** accepted
+- **Date:** 2026-12-15
+
+## Context
+
+Other software factory platforms open "self-improvement" pull requests against their own definition, each linked to the failed runs that motivated it. We had the parts but not the loop: the job ledger stores every failed or held run with a fault code in its result line (`held (AGENT_TIMED_OUT): …`, codes from `src/fault/taxonomy.ts`); the lesson store counts when a lesson's runs were held (`missed_count`, ADR 0117); `factory.json` is the reviewable definition (ADR 0126). The improver persona (ADR 0107) suggests code changes, not definition changes, and nothing read the failures as a whole.
+
+## Decision
+
+1. **One command, `npm run factory -- improve propose [--days N]`** (`--open-pr` is added by the second change, item 5). It reads, for the last N days (default 30, at most 365), the failed and held jobs from the job ledger and the lessons whose runs were held more often than helped, from the gateway's SQLite file (`SQLITE_DB_PATH`, resolved from the package folder as the gateway does). The file is opened read-only, so the report never adds a table or a column. SQLite makes `-wal` and `-shm` side files next to a WAL database it opens, even read-only. While the gateway runs they exist already, and the report reads the file in place. When there is no `-wal` file (the gateway is stopped), the report reads a temporary copy instead, so no new file appears next to the gateway's database and none is left owned by another user. Copying is cheap at this size and avoids asking people to run the command as the gateway's user.
+2. **Deterministic grouping, no model.** Each run's cause is the fault code its result line names (only a code in the taxonomy's list is trusted), otherwise the taxonomy's reading of the stored error. A cause is "repeated" when it hit at least 3 different tickets (`MIN_REPEATS`). The fault code already is the grouping a model would have to invent, it is the same on every run, it costs nothing, and it needs no untrusted text in a prompt. A model is worth adding only for causes the taxonomy calls `UNCLASSIFIED` (part 2).
+3. **Changes come from a rule table, and most causes have no rule.** A rule exists only where the definition has one safe, bounded change for the cause. Part 1 has one: `AGENT_TIMED_OUT` doubles `agents.timeoutMs` (from the definition, or the 15-minute default `DEFAULT_AGENT_TIMEOUT_MS` in `env.ts`), never above 4 hours. The shell and `.env` win over the definition (ADR 0126), so when either sets `AGENT_TIMEOUT_MS` the report names that value and says to change it there, and proposes no change to `factory.json`, which would do nothing. Every other repeated cause (a failing check, the spending limit, a risky change, a hook) is listed with the fault's fixed advice and no change, because each needs a person's judgement. Lessons are not in the definition, so the report lists them by id and counts only.
+4. **A report first.** The command prints the report (or one JSON object with `--json`) and changes nothing. Item 5 is the only path that writes, and only when asked.
+5. **Second change: `--open-pr` opens one pull request and never merges.** It needs a definition file (`FACTORY_DEFINITION`, or `./factory.json`) checked in to a git repository, and `VCS_PROVIDER` set to a code host. It makes a worktree on a branch named from a hash of the changes (`factory-improve/<hash>`), applies the changes to the base branch's copy of the file, checks the result against the definition schema, refuses if any other file changed, then commits, pushes and opens the pull request through the existing `GitWorkspace` and `createPullRequestOpener`. The worktree is always removed. There is no merge call in the code path.
+6. **Untrusted text stays out (ADR 0127).** No text from a run is given to an agent in part 1. The evidence lines, and the pull request body of item 5, hold only factory-made values: fault codes with the taxonomy's fixed sentence, job ids, ticket ids in their branch-safe form (`ticketSlug`: `ACME-42` stays `acme-42`, `jira:SHOP-1` becomes `jira-shop-1-14f1682a`), times and kept branch names matched by a strict pattern. Reason lines can quote check output or ticket text, so they are never copied into evidence or a pull request; a person reads them on the Dashboard. When part 2 gives run text to a model, it must wrap it with `untrustedBlock` under a new source label.
+
+## Consequences
+
+- A person can see in one report which failures repeat and what the factory would change, and open the change as a reviewable pull request.
+- With only one rule, most reports give advice rather than a change. That is deliberate: a wrong automatic change to the definition is worse than none.
+- A ticket that failed twice counts once, so a single stubborn ticket cannot drive a change.
+- Evidence links are job ids and branch names, not web links, because the factory does not know the code host's web address for a branch without vendor-specific code.
+
+## Not covered (part 2)
+
+- Running it on a timer, or from the gateway after a run is held.
+- A model for `UNCLASSIFIED` causes, and changes to personas or workflows.
+- Linking the pull request back from the runs (a comment on the quarantine branch or ticket).
+
+## Proved by running it (first change)
+
+- `src/improve/propose.test.ts`: grouping, the 3-ticket threshold, the cap, advice-only causes, a made-up code in a result line ignored.
+- `src/improve/evidence.test.ts` on real SQLite files: rows in the window, retired lessons, a missing file not created, no table added to an empty file, no `-wal` or `-shm` file left next to a stopped WAL database (reading in place fails this test).
+- `propose.test.ts` and `improve.test.ts`: `AGENT_TIMEOUT_MS` set in the shell or `.env` gives advice naming its value and no change; a blank line does not count.
+- `src/cli/commands/improve.test.ts`: the report text, a rare cause, an invalid `factory.json`, a bad `--days`.
+- A run of `npm run factory -- improve propose` against a seeded SQLite file printed the report with the proposed change and listed a single held ticket (whose reason held an instruction) as rare, without its text.
+
+## Where it lives in code
+
+- `src/improve/evidence.ts`: `readEvidence`, the read-only SQLite reader.
+- `src/improve/propose.ts`: `groupFailures`, `buildProposal` and the rule table.
+- `src/cli/commands/improve.ts`: the command and its report.
+- `src/fault/taxonomy.ts`: `faultForCode`.

@@ -36,6 +36,7 @@ Everything below exists in the code today unless it is under "Planned". Each lin
 
 - The console: setup wizard, dashboard, doctor, live monitor with replay, pipeline, cost, docs. [The console](../guide/screens.md)
 - Run events and job states, readable as a live stream. [Monitor it](05-monitor.md)
+- See which failures keep repeating, with the runs as evidence, and get a proposed change to `factory.json`. [Improvement proposals](../guide/improvement-proposals.md)
 - Ask the factory from Claude Code, Claude Desktop or another MCP chat app: what is waiting on you, metrics, where a ticket is, and whether a definition file is valid. Read-only. [Ask the factory from a chat app](../guide/factory-mcp.md)
 - Golden-ticket replay and a review catch-rate measure, to prove a change did not make the factory worse. [Golden replay](../runbooks/golden-replay.md), [Review catch rate](../runbooks/review-catch-rate.md)
 - Audit export of gate decisions (`npm run audit:export`).
@@ -47,4 +48,4 @@ Everything below exists in the code today unless it is under "Planned". Each lin
 
 ## Planned
 
-Factory as code, stages as data with a plan stage, run scorers and benchmarks, self-improving pull requests against the definition, chat intake, creating tickets on Jira and Azure Boards, local hand-off, parallel runs and sandboxes. See [How we build it](02-how-we-build-it.md#where-it-is-going).
+Factory as code, stages as data with a plan stage, run scorers and benchmarks, self-improving pull requests on a timer, chat intake, creating tickets on Jira and Azure Boards, local hand-off, parallel runs and sandboxes. See [How we build it](02-how-we-build-it.md#where-it-is-going).

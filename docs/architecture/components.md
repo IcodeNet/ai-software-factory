@@ -34,6 +34,10 @@ Each module has one job. Outside calls (HTTP, child processes) are passed in as 
 
 - **`summary.ts`**: `summariseMetrics`, pure figures over the job ledger, the run events and the run costs (delivered share, quarantined, held at a gate, tries and the share that needed a repair, cycle time and per-step median and 90th percentile, cost per run and per delivered change, the five costliest runs, autonomy and interventions by kind). Each null figure carries a reason; steering notes are not stored, so they are never counted. Served read-only as `GET /metrics/summary?days=N` from `src/events/http.ts` behind `EVENTS_READ_TOKEN` ([ADR 0128](../decisions/0128-metrics-summary.md), [ADR 0134](../decisions/0134-autonomy-interventions-and-step-times.md)), and shown on the Dashboard's Last 30 days panel (`ui/src/metrics-panel.tsx`).
 
+## `src/improve`
+
+- **`evidence.ts`** reads failed and held jobs from the job ledger and lessons that keep missing (ADR 0117) from the gateway's SQLite file, opened read-only. **`propose.ts`** groups them by fault code with no model, keeps causes on 3 or more tickets, and turns the few with a safe rule into changes to `factory.json`, checked against the definition schema. Run by `npm run factory -- improve propose`, which changes nothing (`src/cli/commands/improve.ts`, [ADR 0135](../decisions/0135-improvement-proposals-against-the-definition.md)).
+
 ## `src/inbox`
 
 - **`inbox.ts`**: `buildInbox`, a pure list of everything waiting on a person, oldest first: pending gates, and quarantined runs and runs held for change risk that are still the newest ledger row for their ticket (`latestHeld` in `src/ledger/job-ledger.ts`), each with its ticket, a plain title, what is asked and how to act. **`http.ts`** serves it read-only as `GET /inbox` behind `EVENTS_READ_TOKEN` ([ADR 0132](../decisions/0132-waiting-on-you-inbox.md)).

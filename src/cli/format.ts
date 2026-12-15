@@ -7,6 +7,7 @@ import type { DefinitionValidateData } from './commands/definition';
 import type { DemoData } from './commands/demo';
 import type { DoctorData } from './commands/doctor';
 import type { HelpCommand } from './commands/help';
+import { formatImprove } from './commands/improve';
 import type { PrFixData, PrStatusData } from './commands/pr';
 import type { ResumeData } from './commands/resume';
 import type { UiData } from './commands/ui';
@@ -45,6 +46,7 @@ const FORMATTERS: Record<string, (data: never) => string> = {
   'pr status': (data: PrStatusData) => (data.status === undefined ? '' : formatPrStatus(data.pullRequest, data.status)),
   'pr fix': (data: PrFixData) => [data.status === undefined ? '' : formatPrStatus(data.pullRequest, data.status), data.nothingToFix === true ? 'nothing to fix: no agent ran' : data.outcome === undefined ? '' : `outcome: ${data.outcome.status}`].filter((line) => line !== '').join('\n'),
   'scan run': formatScanRun,
+  'improve propose': formatImprove,
   bench: (data: BenchData) => formatBench(data, table),
   'definition validate': (data: DefinitionValidateData) => (data.valid ? `ok: ${data.file} is a valid factory definition (${data.name ?? ''}); set FACTORY_DEFINITION to it for the gateway to read it` : ''),
   'definition schema': (data: { schema: Record<string, unknown> }) => JSON.stringify(data.schema, null, 2),
