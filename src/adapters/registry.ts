@@ -103,12 +103,13 @@ function buildRunnerFor(id: RunnerId, config: Config, runner: AgentCommandRunner
   return createCodexRunner(settings, runner);
 }
 
-/** The runner id for each role: the role's own setting, else AGENT_RUNNER. */
+/** The runner id for each role: the role's own setting, else AGENT_RUNNER. The read-only `plan` role shares the review runner. */
 export function runnerIdsByRole(config: Config): Record<AgentRole, RunnerId> {
   return {
     implement: config.AGENT_RUNNER_IMPLEMENT ?? config.AGENT_RUNNER,
     repair: config.AGENT_RUNNER_REPAIR ?? config.AGENT_RUNNER,
     review: config.AGENT_RUNNER_REVIEW ?? config.AGENT_RUNNER,
+    plan: config.AGENT_RUNNER_REVIEW ?? config.AGENT_RUNNER,
   };
 }
 

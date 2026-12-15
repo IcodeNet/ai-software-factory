@@ -60,6 +60,13 @@ export class GitWorkspace {
     await this.git(['worktree', 'add', '--force', '-B', branchName, workspacePath, this.baseRef], this.settings.repoPath);
   }
 
+  /** A detached checkout of the base branch with no branch of its own, for a run that only reads the code. */
+  async createReadOnly(workspacePath: string): Promise<void> {
+    await this.git(['fetch', 'origin', this.settings.baseBranch], this.settings.repoPath);
+    await this.git(['worktree', 'prune'], this.settings.repoPath);
+    await this.git(['worktree', 'add', '--force', '--detach', workspacePath, this.baseRef], this.settings.repoPath);
+  }
+
   async createFromBranch(workspacePath: string, branchName: string, fromRemoteBranch: string): Promise<void> {
     await this.git(['fetch', 'origin', this.settings.baseBranch], this.settings.repoPath);
     const found = await this.runner('git', ['ls-remote', '--exit-code', '--heads', 'origin', fromRemoteBranch], { cwd: this.settings.repoPath, env: gitAuthEnv(this.settings, this.baseEnv), timeoutMs: 120_000 });

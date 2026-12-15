@@ -111,6 +111,15 @@ describe('buildAgentRunner by role', () => {
     expect(calls).toEqual(['claude', 'codex']);
   });
 
+  it('should send a plan run to the review runner when only the review role has its own runner', async () => {
+    const calls: string[] = [];
+    const runner = buildAgentRunner(loadConfig({ ...BASE, AGENT_RUNNER: 'codex', AGENT_RUNNER_REVIEW: 'claude-code' }), async (command) => (calls.push(command), ok));
+
+    await runner({ ...REQUEST, role: 'plan' });
+
+    expect(calls).toEqual(['claude']);
+  });
+
   it('should treat a request with no role as implement when the implement role has its own runner', async () => {
     const calls: string[] = [];
     const runner = buildAgentRunner(loadConfig({ ...BASE, AGENT_RUNNER: 'codex', AGENT_RUNNER_IMPLEMENT: 'claude-code' }), async (command) => (calls.push(command), ok));

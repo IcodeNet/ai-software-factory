@@ -1,5 +1,6 @@
 /** Runs a coding agent in a prepared worktree. The agent only edits files; the gateway owns git. */
-export const AGENT_ROLES = ['implement', 'repair', 'review'] as const;
+/** `plan` is a read-only planner run; it goes to the review runner. */
+export const AGENT_ROLES = ['implement', 'repair', 'review', 'plan'] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
 
 export interface AgentRequest {
