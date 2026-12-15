@@ -140,9 +140,35 @@ export function workEventFromItem(item: WorkItem, receivedAt: Date = new Date())
 
 /** Falls back to the event's own text when `raw` is not a work item, for events from other sources. */
 export function workItemFromEvent(event: WorkEvent): WorkItem {
-  const parsed = workItemSchema.safeParse(event.raw);
+  return workItemFromStored(event.raw, event);
+}
+
+/**
+ * A resumed run gets its event without `raw`, so its ticket comes from the redacted copy stored with the pause.
+ * Without a valid copy it falls back to the event's title and body, and the acceptance criteria are lost.
+ */
+export function workItemFromStored(stored: unknown, event: WorkEvent): WorkItem {
+  const parsed = workItemSchema.safeParse(stored);
   if (parsed.success) return parsed.data;
   return { id: event.id, title: event.title, description: event.body, acceptanceCriteria: '' };
+}
+
+const triageOutputSchema = z.object({ routing: z.enum(['low', 'high', 'skip']) });
+
+const recallOutputSchema = z.object({
+  lessons: z.array(z.object({ id: z.string(), category: z.string(), triggerSignature: z.string(), contextSummary: z.string(), failureReason: z.string(), remedy: z.string(), timestamp: z.string().optional() })),
+});
+
+/** The model tier `implement` asks for, from the triage step's output; a resume seeds that output from storage. */
+export function tierFromPrevious(previous: Readonly<Record<string, unknown>>): 'high' | 'low' {
+  const parsed = triageOutputSchema.safeParse(previous['triage']);
+  return parsed.success && parsed.data.routing === 'high' ? 'high' : 'low';
+}
+
+/** The lessons the recall step found; a resume seeds that output from storage. */
+export function lessonsFromPrevious(previous: Readonly<Record<string, unknown>>): Episode[] {
+  const parsed = recallOutputSchema.safeParse(previous['recall']);
+  return parsed.success ? parsed.data.lessons : [];
 }
 
 export function branchNames(ticketId: string): { work: string; quarantine: string } {
@@ -217,7 +243,11 @@ export function pullRequestBody(item: WorkItem, outcome: Extract<LoopOutcome, { 
 
 type VerifyOutput = Extract<LoopOutcome, { success: true }>;
 
-/** Run state shared by the steps of one run. A fresh runtime is built per ticket, so nothing leaks between runs. */
+/**
+ * Run state shared by the steps of one run. A fresh runtime is built per ticket, so nothing leaks between runs.
+ * `implement` reads triage and recall from earlier step outputs, not from here, so a resumed run that skips those
+ * steps still gets them; `lessons` keeps what implement used, for marking them helped or missed at the end.
+ */
 interface RunState {
   triage?: TriageResult;
   lessons: Episode[];
@@ -316,11 +346,11 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
   };
 
   const recall = async (): Promise<EngineStepResult> => {
-    state.lessons = deps.memory.retrieveRelevantMemories(`${item.title} ${item.acceptanceCriteria || item.description}`, 2);
-    return { status: 'done', output: { lessons: state.lessons.length } };
+    return { status: 'done', output: { lessons: deps.memory.retrieveRelevantMemories(`${item.title} ${item.acceptanceCriteria || item.description}`, 2) } };
   };
 
   const implement = async (input: StepContext): Promise<EngineStepResult> => {
+    state.lessons = lessonsFromPrevious(input.previous);
     if (options.resumeFromBranch === undefined) await deps.workspace.create(workspacePath, branches.work);
     else await deps.workspace.createFromBranch(workspacePath, branches.work, options.resumeFromBranch);
     state.workspaceCreated = true;
@@ -345,7 +375,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
       if (unanswered) return { status: 'failed', reason: unanswered.reason };
       return { status: 'done', output: { agentName, resumedFrom: options.resumeFromBranch, answeredFeedback: true } };
     }
-    const tier = state.triage?.routing === 'high' ? 'high' : 'low';
+    const tier = tierFromPrevious(input.previous);
     const persona = stepPersona('implement');
     const sessionId = deps.reuseAgentSession === true ? randomUUID() : undefined;
     const listed = readResources(workspacePath, deps.agentResources ?? []);

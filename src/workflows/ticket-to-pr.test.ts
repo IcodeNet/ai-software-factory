@@ -14,7 +14,12 @@ import { measureChangeRisk } from '../change-risk/measure';
 import type { RunEventInput } from '../ports/run-event';
 import type { PullRequestOpener } from '../vcs/pull-request';
 import { makeMockPipelineDeps } from './__mocks__/makeMockPipelineDeps.mock';
-import { evidenceSection, pullRequestBody, runTicketToPr, stepIdleTimeouts, ticketToPrWorkflow, workEventFromItem, workItemFromEvent } from './ticket-to-pr';
+import { tailRuntime } from '../gate/resume';
+import type { Episode } from '../memory/sqlite-store';
+import { makeMockWorkEvent } from './__mocks__/makeMockWorkEvent.mock';
+import { runWorkflow } from './engine';
+import type { WorkflowRuntime } from './types';
+import { createTicketToPrRuntime, evidenceSection, lessonsFromPrevious, pullRequestBody, runTicketToPr, stepIdleTimeouts, ticketToPrWorkflow, tierFromPrevious, workEventFromItem, workItemFromEvent, workItemFromStored } from './ticket-to-pr';
 
 const INFRA_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n+x';
 const BLOCK_ALL = async () => ({ action: 'block' as const, reason: 'frozen' });
@@ -188,6 +193,57 @@ describe('workItemFromEvent', () => {
     const item = makeMockWorkItem();
 
     expect(workItemFromEvent(workEventFromItem(item, new Date('2026-10-22T09:00:00.000Z')))).toEqual(item);
+  });
+});
+
+describe('workItemFromStored', () => {
+  it('should return the stored copy when it is a valid work item', () => {
+    const stored = makeMockWorkItem({ acceptanceCriteria: 'Stored criteria line' });
+
+    expect(workItemFromStored(stored, makeMockWorkEvent({ raw: undefined }))).toEqual(stored);
+  });
+
+  it('should fall back to the event title and body with no acceptance criteria when the stored copy is not a work item', () => {
+    expect(workItemFromStored({ id: 'PROJ-1' }, makeMockWorkEvent({ raw: undefined }))).toEqual({ id: 'PROJ-1', title: 'Add greet helper', description: 'Implement a greet() function in src/greet.ts', acceptanceCriteria: '' });
+  });
+});
+
+describe('tierFromPrevious and lessonsFromPrevious', () => {
+  it('should return tier low and no lessons when the earlier outputs are missing', () => {
+    expect([tierFromPrevious({}), lessonsFromPrevious({})]).toEqual(['low', []]);
+  });
+
+  it('should return tier low and no lessons when the earlier outputs have the wrong shape', () => {
+    expect([tierFromPrevious({ triage: { resumed: true } }), lessonsFromPrevious({ recall: { lessons: 1 } })]).toEqual(['low', []]);
+  });
+});
+
+const SEEDED_LESSON: Episode = { id: 'ep-9', category: 'test_failure_self_healed', triggerSignature: 'TS2304', contextSummary: 'Ticket PROJ-0', failureReason: 'Unknown name', remedy: 'Import the helper before using it' };
+
+describe('a resume that re-enters ticket-to-pr at implement', () => {
+  it('should run on tier high with the seeded lessons and the stored acceptance criteria when triage and recall are seeded', async () => {
+    const deps = makeMockPipelineDeps();
+    const item = workItemFromStored(makeMockWorkItem({ acceptanceCriteria: 'Stored criteria: greet("Ada") returns "Hello, Ada"' }), makeMockWorkEvent({ raw: undefined }));
+    const seeded = { triage: { needsCode: true, routing: 'high', confidence: 0.9, provider: 'keyword', needsHuman: false }, recall: { lessons: [SEEDED_LESSON] } };
+    const tail = tailRuntime(createTicketToPrRuntime(item, deps).runtime as WorkflowRuntime<unknown>, 'recall', seeded) as WorkflowRuntime<unknown>;
+
+    const result = await runWorkflow(tail, makeMockWorkEvent({ raw: undefined }), { logger: makeMockLogger() });
+
+    expect(result.status).toBe('completed');
+    expect(deps.triage).not.toHaveBeenCalled();
+    expect(deps.memory.retrieveRelevantMemories).not.toHaveBeenCalledWith('Add greet helper Stored criteria: greet("Ada") returns "Hello, Ada"', 2);
+    expect(vi.mocked(deps.launchAgent).mock.calls[0]?.[0]).toMatchObject({ tier: 'high', role: 'implement', taskInstruction: expect.stringContaining('Stored criteria: greet("Ada") returns "Hello, Ada"') });
+    expect(vi.mocked(deps.launchAgent).mock.calls[0]?.[0].taskInstruction).toContain('- Import the helper before using it (seen before: Unknown name)');
+  });
+
+  it('should mark the seeded lessons as helped when the resumed run opens a pull request', async () => {
+    const markHelped = vi.fn();
+    const deps = makeMockPipelineDeps({ memory: { retrieveRelevantMemories: vi.fn(() => []), markHelped } });
+    const tail = tailRuntime(createTicketToPrRuntime(makeMockWorkItem(), deps).runtime as WorkflowRuntime<unknown>, 'recall', { recall: { lessons: [SEEDED_LESSON] } }) as WorkflowRuntime<unknown>;
+
+    await runWorkflow(tail, makeMockWorkEvent({ raw: undefined }), { logger: makeMockLogger() });
+
+    expect(markHelped).toHaveBeenCalledWith(['ep-9']);
   });
 });
 
