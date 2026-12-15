@@ -64,7 +64,7 @@ export interface MetricsSummary {
   attempts: { finishedRuns: number; median: number | null; repairedShare: number | null };
   cycleTime: { medianMinutes: number | null; stepMedianMinutes: Record<string, number>; steps: Record<string, StepTime> };
   cost: { currency: string; total: number; runs: number; medianPerRun: number | null; medianPerDeliveredChange: number | null; estimatedShare: number; mostExpensive: CostlyRun[] } | null;
-  /** Finished tickets (one per job key) and how many were delivered with no person stepping in; see ADR 0133. */
+  /** Finished tickets (one per job key) and how many were delivered with no person stepping in; see ADR 0134. */
   autonomy: { finished: number; handsOff: number; rate: number | null } | null;
   /** How often a person stepped in, by kind; null when its source is off or not stored. */
   interventions: { gateDecisions: number | null; steers: null; quarantines: number | null; resumes: number | null };

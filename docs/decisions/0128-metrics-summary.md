@@ -17,14 +17,14 @@ The Dashboard's delivered line counts only the newest 50 jobs the page loads (AD
 6. **Cost per delivered change** adds the cost of every run of a delivered ticket (a run id carries the job's key), then takes the median. A key sent again (a ticket resent after a hold) shares its runs, so their costs are added to the one change. Cost is null when tracking is off, when nothing was priced, or when runs were priced in more than one currency.
 7. **Coverage, not silence.** The route gets `JOB_LEDGER_RETENTION_DAYS` and `EVENTS_RETENTION_DAYS`. When the window is longer, `coverage` gives the days each source still holds (cost always covers the full window), `partial` is true, and `reasons` says which figures cover fewer days.
 8. **A bounded event read keeps the newest.** At most 100 000 events are read, newest first; past that the oldest run in the read (which may lack its start) is left out, `partial` is true, and `attempts`, `heldAtGate` and `cycleTime.stepMedianMinutes` carry a reason.
-9. **Null with a reason, never a guess.** Each figure whose source is off or empty is null, and `reasons` says why, keyed by the figure's path. **Autonomy is always null**: the factory opens pull requests but never merges them, so it cannot know which merged without a human change. (Replaced by ADR 0133, which defines autonomy as reaching a pull request with no person stepping in.)
+9. **Null with a reason, never a guess.** Each figure whose source is off or empty is null, and `reasons` says why, keyed by the figure's path. **Autonomy is always null**: the factory opens pull requests but never merges them, so it cannot know which merged without a human change. (Replaced by ADR 0134, which defines autonomy as reaching a pull request with no person stepping in.)
 
 ## Consequences
 
 - A status page can read one JSON object per factory with one token.
 - The Dashboard's delivered line can be lower than before, because clean "no changes" runs no longer count.
 - Jobs are counted by when they were accepted, runs by whether they touched the window, and costs by when the run finished, so the three can differ slightly at the window's edges.
-- The Dashboard does not show these figures yet; a row of Last 30 days tiles is a follow-up (built in ADR 0133).
+- The Dashboard does not show these figures yet; a row of Last 30 days tiles is a follow-up (built in ADR 0134).
 
 ## Where it lives in code
 
