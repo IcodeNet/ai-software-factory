@@ -28,7 +28,7 @@ function makeTicket(comment: TicketPort['comment'] = vi.fn(async () => ({ commen
 
 describe('writeBackText', () => {
   it('should give the pull request link when one was opened', () => {
-    expect(writeBackText(PR)).toBe('The software factory finished work on this ticket.\n\nResult: pull request https://git.example.test/acme/widgets/pull/7.');
+    expect(writeBackText(PR)).toBe('Update from the software factory:\n\nResult: pull request https://git.example.test/acme/widgets/pull/7.');
   });
 
   it('should give the pushed branch when there is no pull request provider', () => {
@@ -39,12 +39,20 @@ describe('writeBackText', () => {
     expect(writeBackText({ status: 'no_changes', ticketId: 'ACME-7' })).toContain('Result: no changes were needed.');
   });
 
-  it('should give the kept branch and the next step but not the reason or the code when the run was held', () => {
-    expect(writeBackText(HELD)).toBe('The software factory finished work on this ticket.\n\nResult: held for a person to look at; the work is kept on branch quarantine/acme-7. Next step: Fix the repository, then send the ticket again.');
+  it('should give the kept branch and a fixed sentence but not the reason, the code or the operator action when the run was held', () => {
+    expect(writeBackText(HELD)).toBe('Update from the software factory:\n\nResult: held for a person to look at; the work is kept on branch quarantine/acme-7. A person on the team will look at it.');
   });
 
-  it('should give a plain next step when a blocked run kept no branch and named no action', () => {
-    expect(writeBackText({ status: 'blocked', ticketId: 'ACME-7', stepId: 'triage', reason: 'hook said no' })).toBe('The software factory finished work on this ticket.\n\nResult: held for a person to look at. Next step: A person should look at the kept work and the run on the monitor page, then send the ticket again or close it.');
+  it('should give the fixed sentence when a blocked run kept no branch', () => {
+    expect(writeBackText({ status: 'blocked', ticketId: 'ACME-7', stepId: 'triage', reason: 'hook said no' })).toBe('Update from the software factory:\n\nResult: held for a person to look at. A person on the team will look at it.');
+  });
+
+  it('should give nothing when a routed run paused at a human gate', () => {
+    expect(writeBackText({ trail: [], results: [{ status: 'paused', stepId: 'plan', gateId: 'g-1', outputs: {} }] })).toBeUndefined();
+  });
+
+  it('should give nothing when a ticket outside routing paused at a human gate', () => {
+    expect(writeBackText({ status: 'blocked', ticketId: 'ACME-7', stepId: 'plan', reason: 'paused at gate g-1' })).toBeUndefined();
   });
 
   it('should give nothing when the ticket was ignored', () => {
@@ -59,7 +67,7 @@ describe('createWriteBack', () => {
 
     await writeBack(EVENT, PR);
 
-    expect(comment).toHaveBeenCalledWith('ACME-7', 'The software factory finished work on this ticket.\n\nResult: pull request https://git.example.test/acme/widgets/pull/7.');
+    expect(comment).toHaveBeenCalledWith('ACME-7', 'Update from the software factory:\n\nResult: pull request https://git.example.test/acme/widgets/pull/7.');
   });
 
   it('should never post the ticket text when it writes back', async () => {
@@ -112,6 +120,6 @@ describe('createWriteBack', () => {
 
     await writeBack(EVENT, { status: 'branch_pushed', ticketId: 'ACME-7', attempts: 1, branch: 'ai-factory/sample_InventedKey0123456789' });
 
-    expect(comment).toHaveBeenCalledWith('ACME-7', 'The software factory finished work on this ticket.\n\nResult: branch ai-factory/[redacted] pushed (no pull request provider).');
+    expect(comment).toHaveBeenCalledWith('ACME-7', 'Update from the software factory:\n\nResult: branch ai-factory/[redacted] pushed (no pull request provider).');
   });
 });

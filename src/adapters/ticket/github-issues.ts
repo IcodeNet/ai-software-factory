@@ -53,7 +53,8 @@ export function githubIssueRefOf(event: Pick<WorkEvent, 'source' | 'links'>): st
   if (event.source !== GITHUB_ISSUES_TICKET_ID) return undefined;
   const origin = event.links.find((link) => link.rel === 'origin');
   const match = origin === undefined ? null : ISSUE_PAGE.exec(origin.url);
-  return match?.[1] && match[2] ? `${match[1]}#${match[2]}` : undefined;
+  if (!match?.[1] || !match[2] || match[1].split('/').some((part) => part === '.' || part === '..')) return undefined;
+  return `${match[1]}#${match[2]}`;
 }
 
 function splitRef(ref: string): { repo: string; number: string } {

@@ -177,7 +177,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `TICKET_ADAPTER` | no | `file` | `file`, `stdout` or `github-issues`. `github-issues` needs `TICKET_TOKEN`. |
 | `TICKET_DIR` | no | `./data/tickets` | Where the `file` ticket adapter writes. |
 | `TICKET_TOKEN` | no | not set | Token for the `github-issues` ticket adapter. |
-| `TICKET_WRITE_BACK` | no | `off` | `on` posts each ticket's result (pull request link, pushed branch, held with the next step, or no change needed) as one comment on the ticket it came from, through `TICKET_ADAPTER`. Works for `github-issues` tickets (and prints with `stdout`); see [write-back](docs/guide/write-back.md). |
+| `TICKET_WRITE_BACK` | no | `off` | `on` posts each ticket's result (pull request link, pushed branch, held, or no change needed) as one comment on the ticket it came from, through `TICKET_ADAPTER`. Only for GitHub Issues tickets received at `/sources/github-issues` with `TICKET_ADAPTER=github-issues` (`stdout` prints it instead); Jira and Azure Boards later; see [write-back](docs/guide/write-back.md). |
 | `NOTIFY_ADAPTER` | no | `file` | `file` or `stdout`. |
 | `NOTIFY_DIR` | no | `./data/notices` | Where the `file` notice adapter writes. |
 | `NOTIFY_QUIET` | no | `false` | Send a defect notice only when the diagnosis confidence reaches `DEFECT_FIX_CONFIDENCE`. The ticket comment is always written. |

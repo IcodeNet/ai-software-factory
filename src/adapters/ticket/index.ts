@@ -16,8 +16,9 @@ export interface TicketSettings {
 export function buildTicketAdapter(settings: TicketSettings): TicketPort {
   if (settings.TICKET_ADAPTER === 'stdout') return new StdoutTicketAdapter();
   if (settings.TICKET_ADAPTER === GITHUB_ISSUES_TICKET_ID) {
-    if (!settings.TICKET_TOKEN) throw new Error('TICKET_TOKEN is required when TICKET_ADAPTER=github-issues');
-    return new GithubIssuesTicketAdapter({ token: settings.TICKET_TOKEN });
+    const ticketToken = settings.TICKET_TOKEN;
+    if (!ticketToken) throw new Error('TICKET_TOKEN is required when TICKET_ADAPTER=github-issues');
+    return new GithubIssuesTicketAdapter({ token: ticketToken });
   }
   return new FileTicketAdapter({ dir: settings.TICKET_DIR });
 }

@@ -16,6 +16,14 @@ describe('originTicketRef', () => {
     expect(originTicketRef('github-issues', { ...ISSUE, links: [{ rel: 'origin', url: 'https://github.com/acme/widgets/pull/12' }] })).toBeUndefined();
   });
 
+  it('should give nothing when the repository part is a dot segment', () => {
+    expect(originTicketRef('github-issues', { ...ISSUE, links: [{ rel: 'origin', url: 'https://github.com/../widgets/issues/12' }] })).toBeUndefined();
+  });
+
+  it('should give nothing when the source dropped a link that disagreed with its repository', () => {
+    expect(originTicketRef('github-issues', { ...ISSUE, links: [] })).toBeUndefined();
+  });
+
   it('should give the correlation id when the adapter is stdout', () => {
     expect(originTicketRef('stdout', { ...ISSUE, source: 'generic-json' })).toBe('github-issues:acme_widgets_12');
   });

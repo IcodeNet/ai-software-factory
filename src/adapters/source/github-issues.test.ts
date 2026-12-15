@@ -22,6 +22,14 @@ describe('github-issues source', () => {
     });
   });
 
+  it('should drop the origin link when it names another repository than the payload', async () => {
+    const payload = { ...GITHUB_ISSUE_OPENED, issue: { ...GITHUB_ISSUE_OPENED.issue, html_url: 'https://github.com/other-org/elsewhere/issues/42' } };
+
+    const [event] = await source.handleWebhook(makeMockHexSignedRequest(payload, 'x-hub-signature-256', 'sha256=', { 'x-github-event': 'issues' }));
+
+    expect(event?.links).toEqual([]);
+  });
+
   it('should ignore the delivery when the event is not issues', async () => {
     expect(await source.handleWebhook(makeMockHexSignedRequest(GITHUB_ISSUE_OPENED, 'x-hub-signature-256', 'sha256=', { 'x-github-event': 'push' }))).toEqual([]);
   });

@@ -55,24 +55,31 @@ export function resultOf(outcome: unknown): string | undefined {
   return lines.length === 0 ? undefined : lines.join(' | ');
 }
 
-const HELD_NEXT_STEP = 'A person should look at the kept work and the run on the monitor page, then send the ticket again or close it.';
+const HELD_NEXT_STEP = 'A person on the team will look at it.';
 
-/** One run as a short comment for its ticket. A held run gives the kept branch and the next step, never its reason, because a reason can quote check or agent output. */
+/** A run paused at a human gate is not finished, so it gets no comment; a ticket that bypassed routing reports the pause as blocked. */
+function isGatePause(run: Record<string, unknown>): boolean {
+  return run.status === 'paused' || (run.status === 'blocked' && text(run.reason)?.startsWith('paused at gate ') === true);
+}
+
+/**
+ * One run as a short comment for the person who filed the ticket. A held run gives the kept branch and a fixed sentence:
+ * its reason can quote check or agent output, and its fault action is written for the operator, not the reporter.
+ */
 function writeBackLineFor(run: unknown): string | undefined {
-  if (!isRecord(run)) return undefined;
+  if (!isRecord(run) || isGatePause(run)) return undefined;
   const outputs = isRecord(run.outputs) ? run.outputs : {};
   const delivered = run.status === 'completed' ? (isRecord(outputs.dispatch) ? deliveredLine(outputs.dispatch) : undefined) : deliveredLine(run);
   if (delivered !== undefined) return `Result: ${delivered}.`;
   if (run.status !== 'quarantined' && run.status !== 'blocked') return undefined;
   const kept = text(run.preserved) ?? text(run.branch);
-  const action = isRecord(run.fault) ? text(run.fault.action) : undefined;
   const held = kept === undefined ? 'Result: held for a person to look at.' : `Result: held for a person to look at; the work is kept on branch ${kept}.`;
-  return `${held} Next step: ${action ?? HELD_NEXT_STEP}`;
+  return `${held} ${HELD_NEXT_STEP}`;
 }
 
 /** The comment the factory posts on the ticket a job came from, or nothing when the job produced no result a person could follow. */
 export function writeBackText(outcome: unknown): string | undefined {
   const runs = isRecord(outcome) && Array.isArray(outcome.results) ? outcome.results : [outcome];
   const lines = runs.map(writeBackLineFor).filter((line): line is string => line !== undefined).slice(0, MAX_PARTS);
-  return lines.length === 0 ? undefined : ['The software factory finished work on this ticket.', ...lines].join('\n\n');
+  return lines.length === 0 ? undefined : ['Update from the software factory:', ...lines].join('\n\n');
 }

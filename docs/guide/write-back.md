@@ -18,14 +18,15 @@ To try it without a tracker, use `TICKET_ADAPTER=stdout` and send a ticket from 
 ## What happens, step by step
 
 1. A ticket arrives and runs through the [ticket pipeline](ticket-pipeline.md) as usual. Write-back changes nothing about the run.
-2. When the run has a result, the factory works out which ticket it came from. For a GitHub issue it reads the issue's own web link that the source kept, for example `acme/widgets#12`.
-3. It writes one comment:
+2. When the run has a result, the factory works out which ticket it came from. For a GitHub issue it reads the issue's web link that the source kept, for example `acme/widgets#12`. The source keeps that link only when it names the same repository and issue number as the rest of the message, so a comment cannot be sent to some other issue.
+3. It writes one comment, starting "Update from the software factory:":
    - **Pull request opened:** "Result: pull request" and the link.
    - **Branch pushed** (no pull request provider is set): the branch name.
    - **No change needed:** "Result: no changes were needed."
-   - **Held** (stopped for a person, on a `quarantine/` branch or by a rule): the branch the work is kept on, and one plain sentence on what a person should do next.
+   - **Paused at a human gate** (a person must approve a step first): no comment, because the run is not finished.
+   - **Held** (stopped for a person, on a `quarantine/` branch or by a rule): the branch the work is kept on, and "A person on the team will look at it." The operator's fix steps stay in the console and the log, not on the public ticket.
 4. Secrets in the comment are masked before it is sent. The comment never holds the ticket's own text, the agent's output or a check's output.
-5. Each job is posted once. If the same job finishes twice in one run of the gateway, the second comment is skipped.
+5. Each job is posted once. If the same job finishes twice in one run of the gateway, the second comment is skipped. Each edit or label change on a GitHub issue arrives as a new event, so it runs again and may post a new comment.
 6. If the tracker refuses or is down, the factory logs a warning and the job keeps its result. A failed comment never fails the ticket.
 
 A ticket the triage step skipped, and an event that is not a ticket (a bug report or an alert), get no comment.

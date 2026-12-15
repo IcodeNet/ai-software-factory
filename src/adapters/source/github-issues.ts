@@ -31,6 +31,12 @@ const issuesPayloadSchema = z.looseObject({
   repository: z.looseObject({ full_name: z.string().min(1).max(200) }),
 });
 
+/** The origin link is kept only when it points at the same repository and issue the payload names, because write-back comments on it. */
+function issueLinkAgrees(htmlUrl: string, fullName: string, issueNumber: number): boolean {
+  const url = new URL(htmlUrl);
+  return url.protocol === 'https:' && url.search === '' && url.hash === '' && url.pathname === `/${fullName}/issues/${issueNumber}`;
+}
+
 export interface GithubIssuesOptions {
   secret: string;
   now?: () => Date;
@@ -57,7 +63,7 @@ export function createGithubIssuesSource(options: GithubIssuesOptions): SourcePo
           receivedAt: nowIso(now),
           title: issue.title,
           body: (issue.body ?? '').slice(0, 100_000),
-          links: [{ rel: 'origin', url: issue.html_url }],
+          links: issueLinkAgrees(issue.html_url, repository.full_name, issue.number) ? [{ rel: 'origin', url: issue.html_url }] : [],
           fingerprint: `${GITHUB_ISSUES_ID}:${key}`,
           correlationId: `${GITHUB_ISSUES_ID}:${key}`,
           hops: 0,
