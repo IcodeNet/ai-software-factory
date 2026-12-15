@@ -117,12 +117,14 @@ Implementation status: built (`src/adapters/ticket/`, `src/adapters/notify/`).
 | `TicketPort` | `file` (default) | `TKT-0001.json` and `.md` per ticket under `TICKET_DIR`. Refs are checked against a strict pattern. |
 | `TicketPort` | `stdout` | One JSON line per call. |
 | `TicketPort` | `github-issues` | REST API, pinned version `2022-11-28`. Needs `TICKET_TOKEN`. Built from [create an issue](https://docs.github.com/en/rest/issues/issues#create-an-issue), [update an issue](https://docs.github.com/en/rest/issues/issues#update-an-issue), [create a comment](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment). |
+| `TicketPort` | `jira` | Comments only, REST v2 (`POST /rest/api/2/issue/{key}/comment`). Needs `TICKET_TOKEN` and `TICKET_URL`; `TICKET_USER` set means basic auth (cloud), unset means a bearer token (self-hosted). Built from [add comment](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-comments/#api-rest-api-2-issue-issueidorkey-comment-post) and [basic auth](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/). |
+| `TicketPort` | `azure-devops-boards` | Comments only: one JSON Patch `add` of `/fields/System.History`, api-version `7.1`, HTML-escaped. Needs `TICKET_TOKEN`; `TICKET_URL` falls back to `VCS_ORG_URL`. Built from [update a work item](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/update?view=azure-devops-rest-7.1). |
 | `NotifyPort` | `file` (default) | One markdown file per notice under `NOTIFY_DIR/<channel>/`. |
 | `NotifyPort` | `stdout` | One JSON line per notice. |
 
 Every adapter redacts title and body text (`redactText`) before it writes or sends, as a second line behind the caller.
 
-Write-back (`TICKET_WRITE_BACK=on`, ADR 0131): after an event of kind `ticket` from `POST /sources/:id` finishes, `src/gateway/write-back.ts` posts one comment on the ticket it came from. `originTicketRef` in `src/adapters/ticket/index.ts` finds that ticket: `github-issues` reads the issue from the event's `origin` link, `stdout` prints under the correlation id, and `file` posts nothing because it only holds tickets it created.
+Write-back (`TICKET_WRITE_BACK=on`, ADR 0131): after an event of kind `ticket` from `POST /sources/:id` finishes, or a work item from `POST /webhooks/jira-or-ado`, `src/gateway/write-back.ts` posts one comment on the ticket it came from. `originTicketRef` and `originWorkItemRef` in `src/adapters/ticket/index.ts` find that ticket: `github-issues` reads the issue from the event's `origin` link; `jira` and `azure-devops-boards` accept the `origin` link only when it is under `TICKET_URL` and names the event's own key or number, and always send to `TICKET_URL`; `stdout` prints under the correlation id; `file` posts nothing because it only holds tickets it created. The tracker parser (`src/gateway/webhook.ts`) keeps that link from the payload and drops the tracker's echo of the factory's own comment.
 
 ## Gateway wiring
 

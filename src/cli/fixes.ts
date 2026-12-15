@@ -48,7 +48,7 @@ export function unsetFix(name: string): string {
 
 /** Placeholder shown in a Fix line, picked from the setting's type so the line reads as a real example. */
 /** A real value for settings whose type alone gives only a hint such as `<value>`. */
-const KEY_EXAMPLES: Readonly<Record<string, string>> = { BASE_BRANCH: 'main', MAX_ATTEMPTS: '3', REVIEW_MAX_REASKS: '1', HOOKS_ENABLED: 'protected-paths', SCAN_ADAPTERS: 'stryker', SCAN_SCHEDULE: 'testing=weekly', COMMIT_AUTHOR_NAME: 'Acme Bot', COMMIT_AUTHOR_EMAIL: 'bot@example.com' };
+const KEY_EXAMPLES: Readonly<Record<string, string>> = { BASE_BRANCH: 'main', MAX_ATTEMPTS: '3', REVIEW_MAX_REASKS: '1', HOOKS_ENABLED: 'protected-paths', SCAN_ADAPTERS: 'stryker', SCAN_SCHEDULE: 'testing=weekly', COMMIT_AUTHOR_NAME: 'Acme Bot', COMMIT_AUTHOR_EMAIL: 'bot@example.com', TICKET_URL: 'https://tracker.example.com' };
 
 export function exampleFor(type: string, allowed: string[] | undefined, key?: string): string {
   const known = key === undefined ? undefined : KEY_EXAMPLES[key];

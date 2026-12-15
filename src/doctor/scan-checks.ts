@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { splitCommand } from '../scan/command-scanner';
 import { parseSchedule } from '../scan/schedule';
+import { COMMENT_ONLY_TICKET_ADAPTERS } from '../adapters/ticket';
 import type { CheckResult } from './checks';
 
 export interface ScanCheckSettings {
@@ -59,6 +60,7 @@ export function checkScans(settings: ScanCheckSettings, deps: ScanCheckDeps): Ch
     const hasProject = (settings.SCAN_TICKET_PROJECT ?? '').trim() !== '';
     results.push({ name: 'scan-ticket-project', ok: hasProject, required: true, detail: hasProject ? (settings.SCAN_TICKET_PROJECT ?? '') : 'SCAN_TICKET_PROJECT is empty' });
     const adapter = settings.TICKET_ADAPTER ?? 'file';
+    if (COMMENT_ONLY_TICKET_ADAPTERS.has(adapter)) results.push({ name: 'scan-ticket-adapter', ok: false, required: false, detail: `TICKET_ADAPTER=${adapter} can only comment on tickets so far, so scan tickets cannot be created` });
     if (adapter === 'file' || adapter === 'stdout') results.push({ name: 'scan-ticket-adapter', ok: false, required: false, detail: `TICKET_ADAPTER=${adapter}: scan tickets are written to a local ${adapter === 'file' ? 'folder' : 'log'}, not a tracker` });
   }
   return results;

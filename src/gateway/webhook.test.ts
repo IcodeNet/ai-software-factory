@@ -42,6 +42,26 @@ describe('isAuthentic', () => {
 });
 
 describe('parseWorkItem', () => {
+  it('should keep the issue page as origin when issue.self is the issue REST address', () => {
+    expect(parseWorkItem({ issue: { key: 'PROJ-7', self: 'https://tracker.acme.example/rest/api/2/issue/10001', fields: { summary: 'Add greet' } } })).toMatchObject({ ok: true, item: { origin: 'https://tracker.acme.example/browse/PROJ-7' } });
+  });
+
+  it('should keep the work item address as origin when resource.url names the same item', () => {
+    expect(parseWorkItem({ resource: { id: 9, workItemId: 42, url: 'https://boards.example.test/acme/_apis/wit/workItems/42/updates/9', revision: { fields: { 'System.Title': 'Fix login' } } } })).toMatchObject({ ok: true, item: { origin: 'https://boards.example.test/acme/_apis/wit/workItems/42' } });
+  });
+
+  it('should mark the payload as an echo when it reports the factory\'s own comment on an issue', () => {
+    expect(parseWorkItem({ comment: { body: 'Update from the software factory:\n\nResult: no changes were needed.' }, issue: { key: 'PROJ-7', fields: { summary: 'Add greet' } } })).toMatchObject({ ok: false, echo: true });
+  });
+
+  it('should mark the payload as an echo when a work item update adds the factory\'s own discussion entry', () => {
+    expect(parseWorkItem({ resource: { id: 9, workItemId: 42, fields: { 'System.History': { newValue: '<div>Update from the software factory:<br>' } }, revision: { fields: { 'System.Title': 'Fix login' } } } })).toMatchObject({ ok: false, echo: true });
+  });
+
+  it('should still parse the item when a person wrote the comment', () => {
+    expect(parseWorkItem({ comment: { body: 'Please also cover refunds' }, issue: { key: 'PROJ-7', fields: { summary: 'Add greet' } } })).toMatchObject({ ok: true });
+  });
+
   it('should map a Jira issue event when the payload has an issue', () => {
     expect(parseWorkItem({ issue: { key: 'PROJ-7', fields: { summary: 'Add greet', description: 'Do it' } } })).toEqual({
       ok: true,

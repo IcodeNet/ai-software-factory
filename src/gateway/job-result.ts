@@ -55,6 +55,9 @@ export function resultOf(outcome: unknown): string | undefined {
   return lines.length === 0 ? undefined : lines.join(' | ');
 }
 
+/** The first line of every write-back comment; intake uses it to drop the tracker's echo of the factory's own comment. */
+export const WRITE_BACK_LEAD = 'Update from the software factory:';
+
 const HELD_NEXT_STEP = 'A person on the team will look at it.';
 
 /** A run paused at a human gate is not finished, so it gets no comment; a ticket that bypassed routing reports the pause as blocked. */
@@ -81,5 +84,5 @@ function writeBackLineFor(run: unknown): string | undefined {
 export function writeBackText(outcome: unknown): string | undefined {
   const runs = isRecord(outcome) && Array.isArray(outcome.results) ? outcome.results : [outcome];
   const lines = runs.map(writeBackLineFor).filter((line): line is string => line !== undefined).slice(0, MAX_PARTS);
-  return lines.length === 0 ? undefined : ['Update from the software factory:', ...lines].join('\n\n');
+  return lines.length === 0 ? undefined : [WRITE_BACK_LEAD, ...lines].join('\n\n');
 }

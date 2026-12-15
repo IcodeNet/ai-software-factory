@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
 import type { LabelledWorkEvent } from '../ports/source';
 import type { TicketPort } from '../ports/ticket';
+import type { WorkItem } from '../ports/work-item';
 import { writeBackText } from './job-result';
 import { createWriteBack } from './write-back';
 
@@ -121,5 +122,14 @@ describe('createWriteBack', () => {
     await writeBack(EVENT, { status: 'branch_pushed', ticketId: 'ACME-7', attempts: 1, branch: 'ai-factory/sample_InventedKey0123456789' });
 
     expect(comment).toHaveBeenCalledWith('ACME-7', 'Update from the software factory:\n\nResult: branch ai-factory/[redacted] pushed (no pull request provider).');
+  });
+
+  it('should post on the tracker ticket when a legacy route work item finishes', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const writeBack = createWriteBack<WorkItem>({ ticket: makeTicket(comment), refFor: (item) => item.id, logger: makeMockLogger() });
+
+    await writeBack({ id: 'SHOP-12', title: 'Add gift wrap', description: '', acceptanceCriteria: '', origin: 'https://tracker.acme.example/browse/SHOP-12' }, { status: 'no_changes', ticketId: 'SHOP-12' });
+
+    expect(comment).toHaveBeenCalledWith('SHOP-12', 'Update from the software factory:\n\nResult: no changes were needed.');
   });
 });

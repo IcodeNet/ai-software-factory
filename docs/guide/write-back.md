@@ -4,12 +4,18 @@ When the factory finishes a ticket, it can post one short comment on that ticket
 
 ## What it is for
 
-People watch their tracker, not the factory's console. With write-back on, the person who filed a GitHub issue sees the result on the issue itself: the pull request link (a proposal to merge a branch, which a person reviews), the pushed branch, "no changes were needed", or that the work is held for a person and what to do next. It is off by default.
+People watch their tracker, not the factory's console. With write-back on, the person who filed a GitHub issue, a Jira issue or an Azure Boards work item sees the result on the ticket itself: the pull request link (a proposal to merge a branch, which a person reviews), the pushed branch, "no changes were needed", or that the work is held for a person and what to do next. It is off by default.
 
 ## How to turn it on
 
-1. Send tickets through a source the factory can comment back to. Today that is the `github-issues` source (`POST /sources/github-issues`, see [Send a ticket](send-a-ticket.md)).
-2. Use the matching ticket adapter, which is the part that writes to the tracker: `npm run factory -- config set TICKET_ADAPTER=github-issues`, and set `TICKET_TOKEN` in the shell that starts the gateway. The token needs permission to comment on issues. Do not type it into a file you commit.
+1. Send tickets through a route the factory can comment back to (see [Send a ticket](send-a-ticket.md)):
+   - GitHub Issues: the `github-issues` source, `POST /sources/github-issues`.
+   - Jira: the `jira` source, `POST /sources/jira`, or the plain tracker webhook, `POST /webhooks/jira-or-ado`.
+   - Azure Boards: the `azure-devops-boards` source, `POST /sources/azure-devops-boards`, or the same plain tracker webhook.
+2. Use the matching ticket adapter, which is the part that writes to the tracker, and set `TICKET_TOKEN` in the shell that starts the gateway. The token needs permission to comment. Do not type it into a file you commit.
+   - GitHub Issues: `npm run factory -- config set TICKET_ADAPTER=github-issues`.
+   - Jira: `npm run factory -- config set TICKET_ADAPTER=jira` and `npm run factory -- config set TICKET_URL=https://acme-widgets.atlassian.net` (your site's address, with its path if it has one). On a cloud site, `TICKET_TOKEN` is an API token and `TICKET_USER` is the email of the account it belongs to (basic auth). On a self-hosted site, leave `TICKET_USER` unset and use a personal access token (sent as a bearer token).
+   - Azure Boards: `npm run factory -- config set TICKET_ADAPTER=azure-devops-boards`, and `TICKET_URL=https://dev.azure.com/acme-widgets` (the organisation's address). If `VCS_ORG_URL` already holds it for pull requests, `TICKET_URL` can stay unset. `TICKET_TOKEN` is a personal access token with the "Work Items: Read & write" scope.
 3. Turn write-back on: `npm run factory -- config set TICKET_WRITE_BACK=on`.
 4. Restart the gateway.
 
@@ -18,7 +24,7 @@ To try it without a tracker, use `TICKET_ADAPTER=stdout` and send a ticket from 
 ## What happens, step by step
 
 1. A ticket arrives and runs through the [ticket pipeline](ticket-pipeline.md) as usual. Write-back changes nothing about the run.
-2. When the run has a result, the factory works out which ticket it came from. For a GitHub issue it reads the issue's web link that the source kept, for example `acme/widgets#12`. The source keeps that link only when it names the same repository and issue number as the rest of the message, so a comment cannot be sent to some other issue.
+2. When the run has a result, the factory works out which ticket it came from. For a GitHub issue it reads the issue's web link that the source kept, for example `acme/widgets#12`. The source keeps that link only when it names the same repository and issue number as the rest of the message, so a comment cannot be sent to some other issue. For Jira and Azure Boards the source keeps the ticket's address from the message (Jira's `issue.self`, Azure Boards' `resource.url`) only when it names the same ticket. The factory then comments only when that address is under `TICKET_URL` and names the same ticket key or work item number. The comment always goes to `TICKET_URL`; an address from the ticket is never used to pick where to send it.
 3. It writes one comment, starting "Update from the software factory:":
    - **Pull request opened:** "Result: pull request" and the link.
    - **Branch pushed** (no pull request provider is set): the branch name.
@@ -26,10 +32,10 @@ To try it without a tracker, use `TICKET_ADAPTER=stdout` and send a ticket from 
    - **Paused at a human gate** (a person must approve a step first): no comment, because the run is not finished.
    - **Held** (stopped for a person, on a `quarantine/` branch or by a rule): the branch the work is kept on, and "A person on the team will look at it." The operator's fix steps stay in the console and the log, not on the public ticket.
 4. Secrets in the comment are masked before it is sent. The comment never holds the ticket's own text, the agent's output or a check's output.
-5. Each job is posted once. If the same job finishes twice in one run of the gateway, the second comment is skipped. Each edit or label change on a GitHub issue arrives as a new event, so it runs again and may post a new comment.
+5. Each job is posted once. If the same job finishes twice in one run of the gateway, the second comment is skipped. Each edit or label change on a GitHub issue arrives as a new event, so it runs again and may post a new comment. Jira and Azure Boards send a webhook for the factory's own comment too; the factory sees its first line ("Update from the software factory:") and drops that message (the plain webhook answers 200 `ignored`), so its own comment never starts a new run.
 6. If the tracker refuses or is down, the factory logs a warning and the job keeps its result. A failed comment never fails the ticket.
 
-A ticket the triage step skipped, and an event that is not a ticket (a bug report or an alert), get no comment.
+A ticket the triage step skipped, and an event that is not a ticket (a bug report or an alert), get no comment. A Jira or Azure Boards item of type Bug or Defect sent to its `/sources` route is a bug report, so it gets none; the same item sent to the plain webhook runs as a ticket and does.
 
 ## Where you see the result
 
@@ -44,15 +50,19 @@ A ticket the triage step skipped, and an event that is not a ticket (a bug repor
 
 ## What it does not cover yet
 
-- Tickets sent to the plain webhook (`POST /webhooks/jira-or-ado`) and tickets a scan queues skip the routing step, so they get no comment yet.
-- Jira and Azure Boards: there is no ticket adapter that can comment there yet. Their tickets run as before and are skipped quietly.
+- Tickets a scan queues and tickets from the console's ticket form have no tracker address, so they get no comment.
+- A plain-webhook job stored before this change, and re-run after a restart, has no kept address, so it gets no comment.
+- The `jira` and `azure-devops-boards` ticket adapters can only comment so far. With either one set, anything that creates a ticket (a scan, risk capture, a defect's ticket) is refused with a clear error; keep `github-issues` or `file` if you need that.
+- One ticket adapter at a time: a GitHub issue gets no comment while `TICKET_ADAPTER=jira`, and the other way round.
 
 ## Settings
 
 | Setting | Default | What it does |
 |---|---|---|
 | `TICKET_WRITE_BACK` | `off` | `on` posts each ticket's result as one comment on the ticket it came from. |
-| `TICKET_ADAPTER` | `file` | Where tickets are written. Write-back needs `github-issues` (or `stdout` to print). `file` only holds tickets it created, so it posts nothing. |
-| `TICKET_TOKEN` | not set | Token for `github-issues`. |
+| `TICKET_ADAPTER` | `file` | Where tickets are written. Write-back needs `github-issues`, `jira` or `azure-devops-boards` (or `stdout` to print). `file` only holds tickets it created, so it posts nothing. |
+| `TICKET_TOKEN` | not set | Token for the hosted adapter. A secret: set it in the shell, never in a committed file. |
+| `TICKET_URL` | not set | The tracker's https address: the Jira site, or the Azure Boards organisation (falls back to `VCS_ORG_URL`). Write-back comments only on tickets whose address is under it. |
+| `TICKET_USER` | not set | For a Jira cloud site: the email of the account that owns `TICKET_TOKEN`. Unset sends the token as a bearer token. |
 
 Technical record: ADR 0131, linked as [`../decisions/0131-ticket-write-back.md`](../decisions/0131-ticket-write-back.md).

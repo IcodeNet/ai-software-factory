@@ -164,6 +164,18 @@ describe('loadConfig pluggable edge settings', () => {
     expect(() => loadConfig({ ...BASE, TICKET_ADAPTER: 'github-issues' })).toThrow('TICKET_TOKEN is required when TICKET_ADAPTER=github-issues');
   });
 
+  it('should require the tracker address when the ticket adapter needs one', () => {
+    expect(() => loadConfig({ ...BASE, TICKET_ADAPTER: 'jira', TICKET_TOKEN: 'sample-token-value' })).toThrow('TICKET_URL is required when TICKET_ADAPTER=jira');
+  });
+
+  it('should take the boards address from VCS_ORG_URL when TICKET_URL is unset', () => {
+    expect(() => loadConfig({ ...BASE, TICKET_ADAPTER: 'azure-devops-boards', TICKET_TOKEN: 'sample-token-value', VCS_ORG_URL: 'https://boards.example.test/acme' })).not.toThrow();
+  });
+
+  it('should reject a tracker address that is not https', () => {
+    expect(() => loadConfig({ ...BASE, TICKET_URL: 'http://tracker.acme.example' })).toThrow(/TICKET_URL/);
+  });
+
   it('should keep write-back off when TICKET_WRITE_BACK is not set', () => {
     expect(loadConfig(BASE).TICKET_WRITE_BACK).toBe('off');
   });

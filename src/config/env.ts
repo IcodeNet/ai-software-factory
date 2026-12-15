@@ -76,7 +76,10 @@ const defectResponderSchema = {
 
 /** Adapter ids for the pluggable edges. Each vendor id has an adapter under src/adapters that cites its docs. */
 export const SOURCE_ADAPTER_IDS = ['generic-json', 'file', 'github-issues', 'sentry', 'incident-io', 'jira', 'azure-devops-boards'] as const;
-export const TICKET_ADAPTER_IDS = ['file', 'stdout', 'github-issues'] as const;
+export const TICKET_ADAPTER_IDS = ['file', 'stdout', 'github-issues', 'jira', 'azure-devops-boards'] as const;
+/** Hosted ticket adapters that need TICKET_TOKEN; the last two also need the tracker's address and can only comment so far. */
+const TOKEN_TICKET_ADAPTERS: readonly string[] = ['github-issues', 'jira', 'azure-devops-boards'];
+const ADDRESS_TICKET_ADAPTERS: readonly string[] = ['jira', 'azure-devops-boards'];
 export const NOTIFY_ADAPTER_IDS = ['file', 'stdout'] as const;
 
 const sourceSecretsSchema = z.partialRecord(z.enum(SOURCE_ADAPTER_IDS), z.string().min(16, 'must be at least 16 characters long'));
@@ -113,6 +116,10 @@ const edgesSchema = {
   TICKET_ADAPTER: z.enum(TICKET_ADAPTER_IDS).default('file'),
   TICKET_DIR: z.string().min(1).default('./data/tickets'),
   TICKET_TOKEN: optionalSecret,
+  /** The tracker's own address for an adapter that needs one (a site, or an organisation). Must be https, because write-back only comments on links under it. */
+  TICKET_URL: optionalUrl.refine((value) => value === undefined || value.startsWith('https://'), { message: 'must start with https://' }),
+  /** Sent with TICKET_TOKEN as basic auth where the tracker wants an account name with its token; unset sends the token alone. */
+  TICKET_USER: optionalText,
   /** `on` posts each ticket's result as one comment on the ticket it came from, through TICKET_ADAPTER. */
   TICKET_WRITE_BACK: z.enum(['off', 'on']).default('off'),
   NOTIFY_ADAPTER: z.enum(NOTIFY_ADAPTER_IDS).default('file'),
@@ -444,7 +451,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (result.data.EVENTS_READ_TOKEN !== undefined && result.data.EVENTS_READ_TOKEN === result.data.WEBHOOK_SECRET) issues.push('EVENTS_READ_TOKEN must differ from WEBHOOK_SECRET');
   const gateToken = result.data.GATE_APPROVE_TOKEN;
   if (gateToken !== undefined && (gateToken === result.data.WEBHOOK_SECRET || gateToken === result.data.EVENTS_READ_TOKEN)) issues.push('GATE_APPROVE_TOKEN must differ from WEBHOOK_SECRET and EVENTS_READ_TOKEN');
-  if (result.data.TICKET_ADAPTER === 'github-issues' && !result.data.TICKET_TOKEN) issues.push('TICKET_TOKEN is required when TICKET_ADAPTER=github-issues');
+  const ticketAdapter = result.data.TICKET_ADAPTER;
+  if (TOKEN_TICKET_ADAPTERS.includes(ticketAdapter) && !result.data.TICKET_TOKEN) issues.push(`TICKET_TOKEN is required when TICKET_ADAPTER=${ticketAdapter}`);
+  const ticketAddress = result.data.TICKET_URL ?? (ticketAdapter === 'azure-devops-boards' ? result.data.VCS_ORG_URL : undefined);
+  if (ADDRESS_TICKET_ADAPTERS.includes(ticketAdapter) && ticketAddress === undefined) issues.push(`TICKET_URL is required when TICKET_ADAPTER=${ticketAdapter}`);
   if (result.data.PERSONAS_PROJECT_DIR !== undefined && result.data.PERSONAS_DIR === undefined) issues.push('PERSONAS_PROJECT_DIR needs PERSONAS_DIR: project files can only narrow the defaults');
   if (result.data.PR_TEMPLATE !== undefined && result.data.PR_TEMPLATES_DIR === undefined) issues.push('PR_TEMPLATE needs PR_TEMPLATES_DIR');
   if (result.data.COST_LIMIT !== undefined && result.data.COST_PRICING_PATH === undefined) issues.push('COST_LIMIT needs cost tracking: COST_PRICING_PATH must not be none');
@@ -497,7 +507,7 @@ function scanIssues(data: Pick<z.infer<typeof configSchema>, 'SCAN_ENABLED' | 'S
 const scanOnlySchema = configSchema.pick({
   SCAN_ENABLED: true, SCAN_ADAPTERS: true, SCAN_COMMAND: true, SCAN_COMMAND_DIMENSION: true, SCAN_SCHEDULE: true, SCAN_DRY_RUN: true, SCAN_MAX_TICKETS_PER_RUN: true,
   SCAN_MIN_SEVERITY: true, SCAN_TIMEOUT_MS: true, SCAN_TICKET_PROJECT: true, SCAN_TICKET_TYPE: true, SQLITE_DB_PATH: true, SQLITE_JOURNAL_MODE: true, REPO_PATH: true,
-  TICKET_ADAPTER: true, TICKET_DIR: true, TICKET_TOKEN: true, VCS_PROVIDER: true, SELF_IMPROVE_MODE: true,
+  TICKET_ADAPTER: true, TICKET_DIR: true, TICKET_TOKEN: true, TICKET_URL: true, TICKET_USER: true, VCS_ORG_URL: true, VCS_PROVIDER: true, SELF_IMPROVE_MODE: true,
 });
 
 export type ScanOnlyConfig = z.infer<typeof scanOnlySchema>;

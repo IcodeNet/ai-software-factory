@@ -151,6 +151,12 @@ function main(): void {
       logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'could not clone the target repository; staying not ready');
     });
 
+  const runWorkItem = async (item: WorkItem): Promise<unknown> => {
+    const outcome = await processTicket(item, eventedDeps);
+    await edges.writeBackWorkItem(item, outcome);
+    return outcome;
+  };
+
   const app = createApp({
     logger,
     webhookSecret: config.WEBHOOK_SECRET,
@@ -161,9 +167,9 @@ function main(): void {
     inbound: { sources: edges.sources, submit: edges.submitEvent },
     extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), ...prTemplatesRouters(config.PR_TEMPLATES_DIR, intake.events?.readToken)],
     intake: durability.intake,
-    submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item)),
+    submit: (item) => queue.enqueue(item.id, () => runWorkItem(item), workItemRecord(item)),
   });
-  queue.recover(jobRebuilder({ runWorkItem: (item) => processTicket(item, eventedDeps), runEvent: edges.runEvent }));
+  queue.recover(jobRebuilder({ runWorkItem, runEvent: edges.runEvent }));
 
   scans.start();
   const server = app.listen(config.PORT, () => {

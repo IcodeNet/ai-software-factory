@@ -10,7 +10,7 @@ import { SqliteJobLedger, type JobRecordInput } from './job-ledger';
 
 export const LEGACY_WEBHOOK_SOURCE = 'jira-or-ado';
 
-const workItemSchema = z.object({ id: z.string(), title: z.string(), description: z.string(), acceptanceCriteria: z.string() });
+const workItemSchema = z.object({ id: z.string(), title: z.string(), description: z.string(), acceptanceCriteria: z.string(), origin: z.string().max(2000).optional() });
 
 const payloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('work-item'), item: workItemSchema }),
