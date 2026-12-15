@@ -64,6 +64,14 @@ export function proposalBranch(proposal: Proposal): string {
   return `${PROPOSAL_PREFIX}${hash}`;
 }
 
+/** The proposal's branch is on the remote with no open pull request; the command gives the delete command as the Fix. */
+export class LeftoverBranchError extends Error {
+  constructor(readonly branch: string) {
+    super(`branch ${branch} is already on the remote with no open pull request (a closed proposal?), and the factory never overwrites it`);
+    this.name = 'LeftoverBranchError';
+  }
+}
+
 export type ProposalPrResult = { status: 'opened'; pullRequest: string } | { status: 'already_proposed'; pullRequest: string };
 
 /**
@@ -76,7 +84,7 @@ export async function openProposalPr(input: { relativeFile: string; proposal: Pr
   const branch = proposalBranch(input.proposal);
   const existing = await vcs.findOpenPullRequest(branch);
   if (existing !== undefined) return { status: 'already_proposed', pullRequest: existing };
-  if (await vcs.remoteBranchExists(branch)) throw new Error(`branch ${branch} is already on the remote with no open pull request (a closed proposal?); delete that branch on the code host to propose it again`);
+  if (await vcs.remoteBranchExists(branch)) throw new LeftoverBranchError(branch);
   const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-proposal-'));
   fs.rmSync(worktree, { recursive: true, force: true });
   try {

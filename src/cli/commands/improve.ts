@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigError, FACTORY_CHECKOUT_PATH, loadConfig, type Config } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
-import { readEvidence } from '../../improve/evidence';
-import { gitProposalVcs, openProposalPr, type CodeHost, type ProposalVcs } from '../../improve/open-pr';
+import { EvidenceFileError, readEvidence, type Evidence } from '../../improve/evidence';
+import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, type ProposalVcs } from '../../improve/open-pr';
 import { buildProposal, MIN_REPEATS, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
 import { contextEnv, effectiveEnv, readEnvFile } from '../env-file';
@@ -62,7 +62,14 @@ export async function improveProposeCommand(context: CliContext, options: { days
   const from = new Date(to.getTime() - days * DAY_MS);
   // The gateway resolves a relative path from the package folder, where `npm start` runs it.
   const database = path.resolve(FACTORY_CHECKOUT_PATH, env.SQLITE_DB_PATH ?? './data/factory-memory.db');
-  const evidence = readEvidence(database, from.toISOString(), to.toISOString());
+  let evidence: Evidence = { jobs: [], lessons: [], notes: [] };
+  let fileProblem: Problem | undefined;
+  try {
+    evidence = readEvidence(database, from.toISOString(), to.toISOString());
+  } catch (error) {
+    if (!(error instanceof EvidenceFileError)) throw error;
+    fileProblem = { message: `${error.message}, so no runs were read`, fix: `${CLI} config set SQLITE_DB_PATH=./data/factory-memory.db   # or the path of your gateway's database file` };
+  }
   const definitionFile = definitionPath(context, env);
   const loaded = definitionFile === undefined ? undefined : loadDefinition(definitionFile);
   const definition = loaded?.ok === true ? loaded.definition : undefined;
@@ -72,6 +79,7 @@ export async function improveProposeCommand(context: CliContext, options: { days
   const data: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes: evidence.notes, proposal };
   const validateFix = `${CLI} definition validate --file '${definitionFile ?? DEFAULT_DEFINITION_FILE}'`;
   const problems: Problem[] = [
+    ...(fileProblem === undefined ? [] : [fileProblem]),
     ...(loaded?.ok === false ? [{ message: `${definitionFile ?? ''} is not a valid factory definition: ${loaded.problems.join('; ')}`, fix: validateFix }] : []),
     ...proposal.problems.map((message) => ({ message: `the proposed definition would not be valid: ${message}`, fix: validateFix })),
   ];
@@ -112,6 +120,7 @@ async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps)
     const opened = await openProposalPr({ relativeFile, proposal: data.proposal, title: prTitle(data.proposal), body: prBody(data, relativeFile) }, deps.vcsFor(config, provider, repoPath));
     return { command: 'improve propose', exitCode: 0, data: { ...data, pullRequest: opened.pullRequest, alreadyProposed: opened.status === 'already_proposed' }, problems: [] };
   } catch (error) {
+    if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}. Delete it to propose the change again; first check it holds nothing you want to keep`, fix: `git -C '${repoPath}' push origin --delete ${error.branch}` });
     return failed({ message: `could not open the pull request: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}`, fix: `${CLI} improve propose   # read the dry-run report, fix the cause, then add --open-pr again` });
   }
 }
@@ -122,6 +131,11 @@ function repositoryAbove(dir: string): string | undefined {
     if (!fs.lstatSync(current).isSymbolicLink() && fs.existsSync(path.join(current, '.git'))) return current;
     if (path.dirname(current) === current) return undefined;
   }
+}
+
+/** Azure Repos gives a bare id and GitHub a link; either reads as "pull request …". */
+function pullRequestName(ref: string): string {
+  return `pull request ${ref}`;
 }
 
 function prTitle(proposal: Proposal): string {
@@ -167,7 +181,7 @@ export function formatImprove(data: ImproveData): string {
     lines.push('Lessons whose runs were held more often than helped (lessons are not in factory.json; read or reset them in the lesson store):');
     lines.push(...proposal.lessons.map((lesson) => `  lesson ${lesson.id} (${lesson.category}): ${lesson.status}, helped ${lesson.helped}, missed ${lesson.missed}`));
   }
-  if (data.pullRequest !== undefined) lines.push(data.alreadyProposed === true ? `Already proposed: this change is waiting for review in ${data.pullRequest}. Nothing was pushed.` : `Opened pull request: ${data.pullRequest}`);
+  if (data.pullRequest !== undefined) lines.push(data.alreadyProposed === true ? `Already proposed: this change is waiting for review in ${pullRequestName(data.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.pullRequest)}`);
   else if (proposal.changes.length > 0 && data.dryRun) lines.push(data.definitionFile === undefined ? 'No factory.json was found, so the change cannot be written; set FACTORY_DEFINITION to the definition file.' : `To open this as a pull request against ${data.definitionFile}: ${CLI} improve propose --open-pr`);
   return lines.join('\n');
 }

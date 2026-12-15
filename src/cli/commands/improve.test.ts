@@ -7,6 +7,7 @@ import { makeMockProposalVcs } from '../../improve/__mocks__/makeMockProposalVcs
 import { makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
 import { formatText } from '../format';
 import { runCli } from '../run';
+import { proposalBranch } from '../../improve/open-pr';
 import { improveProposeCommand, prBody, type ImproveDeps } from './improve';
 
 const NOW = new Date('2026-12-15T12:00:00.000Z');
@@ -67,7 +68,7 @@ describe('improveProposeCommand', () => {
 
     const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
 
-    expect({ exitCode: result.exitCode, pushed: fake.calls.some((call) => call.startsWith('push')), last: formatText(result).split('\n').at(-1) }).toEqual({ exitCode: 0, pushed: false, last: 'Already proposed: this change is waiting for review in https://example.test/acme/widgets/pull/6. Nothing was pushed.' });
+    expect({ exitCode: result.exitCode, pushed: fake.calls.some((call) => call.startsWith('push')), last: formatText(result).split('\n').at(-1) }).toEqual({ exitCode: 0, pushed: false, last: 'Already proposed: this change is waiting for review in pull request https://example.test/acme/widgets/pull/6. Nothing was pushed.' });
   });
 
   it('should refuse and open nothing when the definition resolves outside the repository', async () => {
@@ -101,6 +102,36 @@ describe('improveProposeCommand', () => {
       exitCode: 1,
       message: `${path.join(context.cwd, 'linked', 'factory.json')} is reached through a link from the repository at ${context.cwd} into the one at ${other}, so no pull request was opened`,
       calls: [],
+    });
+  });
+
+  it('should name an Azure Repos id as a pull request when it is already proposed', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION, openPullRequest: '42' });
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect(formatText(result).split('\n').at(-1)).toBe('Already proposed: this change is waiting for review in pull request 42. Nothing was pushed.');
+  });
+
+  it('should give the delete command for the real branch as the Fix when a leftover branch has no open pull request', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION, remoteBranch: true });
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect({ exitCode: result.exitCode, fix: result.problems[0]?.fix }).toEqual({ exitCode: 1, fix: `git -C '${context.cwd}' push origin --delete ${proposalBranch(result.data.proposal)}` });
+  });
+
+  it('should give a plain Problem with a Fix when SQLITE_DB_PATH names a file that is not a database', async () => {
+    const context = contextWithRuns(0);
+    fs.writeFileSync(path.join(context.cwd, 'notes.db'), 'Acme Widgets shopping list, not a database');
+
+    const result = await improveProposeCommand({ ...context, env: { SQLITE_DB_PATH: path.join(context.cwd, 'notes.db') } }, { openPr: false }, deps());
+
+    expect({ exitCode: result.exitCode, problems: result.problems }).toEqual({
+      exitCode: 1,
+      problems: [{ message: `${path.join(context.cwd, 'notes.db')} is not a SQLite database the factory can read (it does not start with the SQLite header), so no runs were read`, fix: "npm run factory -- config set SQLITE_DB_PATH=./data/factory-memory.db   # or the path of your gateway's database file" }],
     });
   });
 
