@@ -50,4 +50,13 @@ describe('readEvidence', () => {
 
     expect({ notes: evidence.notes.length, tables }).toEqual({ notes: 2, tables: [] });
   });
+
+  it('should leave no -wal or -shm file next to a WAL database when the gateway is stopped', () => {
+    const file = tempDb();
+    new SqliteJobLedger(file, { journalMode: 'WAL' }).close();
+
+    readEvidence(file, '2026-12-01T00:00:00.000Z', '2026-12-15T00:00:00.000Z');
+
+    expect(fs.readdirSync(path.dirname(file))).toEqual(['factory.db']);
+  });
 });

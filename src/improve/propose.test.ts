@@ -72,4 +72,20 @@ describe('buildProposal', () => {
 
     expect({ change: proposal.changes[0]?.to, definition: proposal.definition }).toEqual({ change: 1800000, definition: undefined });
   });
+
+  it('should advise changing the shell or settings file and change nothing when AGENT_TIMEOUT_MS is set there', () => {
+    const proposal = buildProposal([timedOut(1), timedOut(2), timedOut(3)], [], { schemaVersion: 1, name: 'acme-widgets', agents: { timeoutMs: 900000 } }, { AGENT_TIMEOUT_MS: '600000' });
+
+    expect({ changes: proposal.changes, definition: proposal.definition, localAdvice: proposal.localAdvice }).toEqual({
+      changes: [],
+      definition: undefined,
+      localAdvice: [{ cause: 'AGENT_TIMED_OUT', advice: 'AGENT_TIMEOUT_MS, the agent time limit in milliseconds, is 600000 (10 minutes) in the shell or the settings file, which wins over factory.json. Raise it there, or remove it there and set agents.timeoutMs in factory.json.' }],
+    });
+  });
+
+  it('should propose from the definition when AGENT_TIMEOUT_MS is blank in the settings file', () => {
+    const proposal = buildProposal([timedOut(1), timedOut(2), timedOut(3)], [], { schemaVersion: 1, name: 'acme-widgets', agents: { timeoutMs: 900000 } }, { AGENT_TIMEOUT_MS: ' ' });
+
+    expect(proposal.changes.map((change) => change.to)).toEqual([1800000]);
+  });
 });

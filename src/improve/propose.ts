@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_TIMEOUT_MS } from '../config/env';
 import { classifyStop, FAULT_CODES, faultForCode } from '../fault/taxonomy';
 import { parseDefinition } from '../definition/load';
 import type { FactoryDefinition } from '../definition/schema';
@@ -6,8 +7,6 @@ import type { FailedJob, LessonOutcome } from './evidence';
 
 /** A cause must hold this many different tickets before it is called repeated; one or two can be bad luck. */
 export const MIN_REPEATS = 3;
-/** The AGENT_TIMEOUT_MS default in src/config/env.ts, used when the definition leaves the time limit out. */
-export const DEFAULT_AGENT_TIMEOUT_MS = 900_000;
 /** The time limit is never proposed above four hours; past that a ticket wants splitting, not more time. */
 export const MAX_AGENT_TIMEOUT_MS = 14_400_000;
 
@@ -47,6 +46,8 @@ export interface Proposal {
   /** Causes seen on fewer than MIN_REPEATS tickets: listed, never acted on. */
   rare: Array<{ code: string; tickets: number }>;
   changes: DefinitionChange[];
+  /** Advice for a value the shell or `.env` sets: it wins over factory.json, so a change there would do nothing. */
+  localAdvice: Array<{ cause: string; advice: string }>;
   lessons: LessonOutcome[];
   /** The definition with every change applied and checked against the schema; absent when none was given or nothing changes. */
   definition?: FactoryDefinition;
@@ -83,14 +84,27 @@ export function groupFailures(jobs: readonly FailedJob[]): FailureGroup[] {
     .sort((a, b) => b.tickets - a.tickets || a.code.localeCompare(b.code));
 }
 
-type Rule = (definition: FactoryDefinition | undefined, cause: string) => { change: DefinitionChange; apply: (definition: FactoryDefinition) => FactoryDefinition } | undefined;
+/** Settings the shell or `.env` set, read without the definition; each wins over factory.json (ADR 0126). Raw text, as set. */
+export interface LocalSettings {
+  AGENT_TIMEOUT_MS?: string | undefined;
+}
+
+type RuleResult = { change: DefinitionChange; apply: (definition: FactoryDefinition) => FactoryDefinition } | { localAdvice: string } | undefined;
+type Rule = (definition: FactoryDefinition | undefined, local: LocalSettings, cause: string) => RuleResult;
+
+const isSet = (value: string | undefined): value is string => value !== undefined && value.trim() !== '';
 
 /**
  * Only causes with one safe, bounded change in the definition. Every other cause (a failing check, a spending limit, a
  * risky change) needs a person's judgement, so the report gives its fixed advice and proposes nothing.
  */
 const RULES: Record<string, Rule> = {
-  AGENT_TIMED_OUT: (definition, cause) => {
+  AGENT_TIMED_OUT: (definition, local, cause) => {
+    if (isSet(local.AGENT_TIMEOUT_MS)) {
+      const value = Number(local.AGENT_TIMEOUT_MS);
+      const current = Number.isInteger(value) && value > 0 ? `${value} (${value / 60_000} minutes)` : `"${local.AGENT_TIMEOUT_MS.trim()}"`;
+      return { localAdvice: `AGENT_TIMEOUT_MS, the agent time limit in milliseconds, is ${current} in the shell or the settings file, which wins over factory.json. Raise it there, or remove it there and set agents.timeoutMs in factory.json.` };
+    }
     const from = definition?.agents?.timeoutMs ?? DEFAULT_AGENT_TIMEOUT_MS;
     const to = Math.min(from * 2, MAX_AGENT_TIMEOUT_MS);
     if (to <= from) return undefined;
@@ -101,20 +115,25 @@ const RULES: Record<string, Rule> = {
 };
 
 /** Pure: groups the failures, keeps the repeated ones and proposes the changes the rules allow, checked against the schema. */
-export function buildProposal(jobs: readonly FailedJob[], lessons: readonly LessonOutcome[], definition: FactoryDefinition | undefined): Proposal {
+export function buildProposal(jobs: readonly FailedJob[], lessons: readonly LessonOutcome[], definition: FactoryDefinition | undefined, local: LocalSettings = {}): Proposal {
   const groups = groupFailures(jobs);
   const repeated = groups.filter((group) => group.tickets >= MIN_REPEATS);
   const rare = groups.filter((group) => group.tickets < MIN_REPEATS).map(({ code, tickets }) => ({ code, tickets }));
   const changes: DefinitionChange[] = [];
+  const localAdvice: Proposal['localAdvice'] = [];
   let next = definition;
   for (const group of repeated) {
     const rule = Object.hasOwn(RULES, group.code) ? RULES[group.code] : undefined;
-    const proposed = rule?.(definition, group.code);
+    const proposed = rule?.(definition, local, group.code);
     if (proposed === undefined) continue;
+    if ('localAdvice' in proposed) {
+      localAdvice.push({ cause: group.code, advice: proposed.localAdvice });
+      continue;
+    }
     changes.push(proposed.change);
     if (next !== undefined) next = proposed.apply(next);
   }
-  const base = { repeated, rare, changes, lessons: [...lessons] };
+  const base = { repeated, rare, changes, localAdvice, lessons: [...lessons] };
   if (next === undefined || changes.length === 0) return { ...base, problems: [] };
   const checked = parseDefinition(JSON.stringify(next));
   return checked.ok ? { ...base, definition: checked.definition, problems: [] } : { ...base, problems: checked.problems };
