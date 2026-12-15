@@ -36,7 +36,7 @@ Each module has one job. Outside calls (HTTP, child processes) are passed in as 
 
 ## `src/improve`
 
-- **`evidence.ts`** reads failed and held jobs from the job ledger and lessons that keep missing (ADR 0117) from the gateway's SQLite file, opened read-only. **`propose.ts`** groups them by fault code with no model, keeps causes on 3 or more tickets, and turns the few with a safe rule into changes to `factory.json`, checked against the definition schema. **`open-pr.ts`** writes only the definition file on a `factory-improve/<hash>` branch and opens one pull request; there is no merge call. Run by `npm run factory -- improve propose [--open-pr]` (`src/cli/commands/improve.ts`, [ADR 0135](../decisions/0135-improvement-proposals-against-the-definition.md)).
+- **`evidence.ts`** reads failed and held jobs from the job ledger and lessons that keep missing (ADR 0117) from the gateway's SQLite file, opened read-only. **`propose.ts`** groups them by fault code with no model, keeps causes on 3 or more tickets, and turns the few with a safe rule into changes to `factory.json`, checked against the definition schema. **`open-pr.ts`** writes only the definition file on a `factory-improve/<hash>` branch and opens one pull request, or reports the one already open for it (`createOpenPullRequestFinder` in `src/vcs/pull-request.ts`); there is no merge call and no force push. Run by `npm run factory -- improve propose [--open-pr]` (`src/cli/commands/improve.ts`, [ADR 0135](../decisions/0135-improvement-proposals-against-the-definition.md)).
 
 ## `src/inbox`
 
@@ -60,7 +60,7 @@ Each module has one job. Outside calls (HTTP, child processes) are passed in as 
 ## `src/vcs`
 
 - **`git-workspace.ts`**: clone, `worktree add -B`, staged diff against `origin/<base>`, commit, push with `--force-with-lease`, remove. Auth goes through `GIT_CONFIG_*` env vars, so tokens never appear in process arguments. The commit identity comes from `COMMIT_AUTHOR_NAME` and `COMMIT_AUTHOR_EMAIL` ([ADR 0102](../decisions/0102-commit-author-identity.md)).
-- **`pull-request.ts`**: `gh pr create` or `az repos pr create`.
+- **`pull-request.ts`**: `gh pr create` or `az repos pr create`; `createOpenPullRequestFinder` finds an open pull request from a branch (`gh pr list --head` or `az repos pr list --source-branch`), used by `improve propose --open-pr` ([ADR 0135](../decisions/0135-improvement-proposals-against-the-definition.md)).
 
 ## `src/lib`, `src/config`, `src/logging`
 

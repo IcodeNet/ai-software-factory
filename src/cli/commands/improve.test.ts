@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SqliteJobLedger } from '../../ledger/job-ledger';
@@ -58,6 +59,49 @@ describe('improveProposeCommand', () => {
     const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
 
     expect({ exitCode: result.exitCode, pullRequest: result.data.pullRequest, problems: result.problems, opened: fake.calls.filter((call) => call.startsWith('open')).length }).toEqual({ exitCode: 0, pullRequest: 'https://example.test/acme/widgets/pull/7', problems: [], opened: 1 });
+  });
+
+  it('should say already proposed with its link and push nothing when a pull request for the change is open', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION, openPullRequest: 'https://example.test/acme/widgets/pull/6' });
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect({ exitCode: result.exitCode, pushed: fake.calls.some((call) => call.startsWith('push')), last: formatText(result).split('\n').at(-1) }).toEqual({ exitCode: 0, pushed: false, last: 'Already proposed: this change is waiting for review in https://example.test/acme/widgets/pull/6. Nothing was pushed.' });
+  });
+
+  it('should refuse and open nothing when the definition resolves outside the repository', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'improve-other-repo-'));
+    fs.writeFileSync(path.join(other, 'factory.json'), DEFINITION);
+    fs.symlinkSync(other, path.join(context.cwd, 'linked'));
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION });
+
+    const result = await improveProposeCommand({ ...context, env: { ...context.env, FACTORY_DEFINITION: 'linked/factory.json' } }, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect({ exitCode: result.exitCode, message: result.problems[0]?.message, calls: fake.calls }).toEqual({
+      exitCode: 1,
+      message: `${path.join(context.cwd, 'linked', 'factory.json')} resolves to ${fs.realpathSync(path.join(other, 'factory.json'))}, which is outside the repository at ${context.cwd}, so no pull request was opened`,
+      calls: [],
+    });
+  });
+
+  it('should refuse and open nothing when a link leads from the named repository into another one', async () => {
+    const context = contextWithRuns(3, { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    fs.mkdirSync(path.join(context.cwd, '.git'));
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'improve-other-repo-'));
+    fs.mkdirSync(path.join(other, '.git'));
+    fs.writeFileSync(path.join(other, 'factory.json'), DEFINITION);
+    fs.symlinkSync(other, path.join(context.cwd, 'linked'));
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION });
+
+    const result = await improveProposeCommand({ ...context, env: { ...context.env, FACTORY_DEFINITION: 'linked/factory.json' } }, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${other}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect({ exitCode: result.exitCode, message: result.problems[0]?.message, calls: fake.calls }).toEqual({
+      exitCode: 1,
+      message: `${path.join(context.cwd, 'linked', 'factory.json')} is reached through a link from the repository at ${context.cwd} into the one at ${other}, so no pull request was opened`,
+      calls: [],
+    });
   });
 
   it('should refuse with a Fix and open nothing when VCS_PROVIDER is none', async () => {

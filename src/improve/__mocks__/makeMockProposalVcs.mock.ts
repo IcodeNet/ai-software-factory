@@ -3,12 +3,19 @@ import path from 'node:path';
 import type { ProposalVcs } from '../open-pr';
 
 /** A fake code host: `create` puts `baseFile` in the worktree as the base branch's copy; every call is recorded. */
-export function makeMockProposalVcs(options: { relativeFile: string; baseFile: string; extraChanged?: string[] }): { vcs: ProposalVcs; calls: string[]; written: () => string | undefined } {
+export function makeMockProposalVcs(options: { relativeFile: string; baseFile: string; extraChanged?: string[]; openPullRequest?: string; remoteBranch?: boolean; createFails?: boolean }): { vcs: ProposalVcs; calls: string[]; written: () => string | undefined } {
   const calls: string[] = [];
   let written: string | undefined;
   const vcs: ProposalVcs = {
+    findOpenPullRequest: (branch) => {
+      calls.push(`find ${branch}`);
+      return Promise.resolve(options.openPullRequest);
+    },
+    remoteBranchExists: () => Promise.resolve(options.remoteBranch ?? false),
     create: (worktree, branch) => {
       calls.push(`create ${branch}`);
+      fs.mkdirSync(worktree, { recursive: true });
+      if (options.createFails === true) return Promise.reject(new Error('worktree add failed'));
       fs.mkdirSync(path.dirname(path.join(worktree, options.relativeFile)), { recursive: true });
       fs.writeFileSync(path.join(worktree, options.relativeFile), options.baseFile);
       return Promise.resolve();
@@ -32,6 +39,10 @@ export function makeMockProposalVcs(options: { relativeFile: string; baseFile: s
     remove: (worktree) => {
       calls.push('remove');
       fs.rmSync(worktree, { recursive: true, force: true });
+      return Promise.resolve();
+    },
+    deleteLocalBranch: (branch) => {
+      calls.push(`delete ${branch}`);
       return Promise.resolve();
     },
   };

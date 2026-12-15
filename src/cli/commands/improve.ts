@@ -24,6 +24,8 @@ export interface ImproveData {
   notes: string[];
   proposal: Proposal;
   pullRequest?: string;
+  /** True when an open pull request already held this proposal, so nothing was pushed. */
+  alreadyProposed?: boolean;
 }
 
 export interface ImproveDeps {
@@ -98,11 +100,27 @@ async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps)
     return failed({ message: `${file} is not inside a git repository, so there is nothing to open a pull request on`, fix: `git -C '${path.dirname(file)}' status   # the definition must be checked in to a repository with an origin remote` });
   }
   const relativeFile = path.relative(fs.realpathSync(repoPath), fs.realpathSync(file));
+  // A link can lead out of the repository the path names (git follows it to another one); the pull request must only touch a file inside the named repository.
+  const named = repositoryAbove(path.resolve(path.dirname(file)));
+  if (named !== undefined && fs.realpathSync(named) !== fs.realpathSync(repoPath)) {
+    return failed({ message: `${file} is reached through a link from the repository at ${named} into the one at ${repoPath}, so no pull request was opened`, fix: `${CLI} config set FACTORY_DEFINITION=${path.join(named, DEFAULT_DEFINITION_FILE)}   # a definition file inside the repository, not a link to another one` });
+  }
+  if (relativeFile === '' || relativeFile.startsWith('..') || path.isAbsolute(relativeFile)) {
+    return failed({ message: `${file} resolves to ${fs.realpathSync(file)}, which is outside the repository at ${repoPath}, so no pull request was opened`, fix: `${CLI} config set FACTORY_DEFINITION=${path.join(repoPath, DEFAULT_DEFINITION_FILE)}   # a definition file inside the repository, not a link to another one` });
+  }
   try {
-    const pullRequest = await openProposalPr({ relativeFile, proposal: data.proposal, title: prTitle(data.proposal), body: prBody(data, relativeFile) }, deps.vcsFor(config, provider, repoPath));
-    return { command: 'improve propose', exitCode: 0, data: { ...data, pullRequest }, problems: [] };
+    const opened = await openProposalPr({ relativeFile, proposal: data.proposal, title: prTitle(data.proposal), body: prBody(data, relativeFile) }, deps.vcsFor(config, provider, repoPath));
+    return { command: 'improve propose', exitCode: 0, data: { ...data, pullRequest: opened.pullRequest, alreadyProposed: opened.status === 'already_proposed' }, problems: [] };
   } catch (error) {
     return failed({ message: `could not open the pull request: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}`, fix: `${CLI} improve propose   # read the dry-run report, fix the cause, then add --open-pr again` });
+  }
+}
+
+/** The nearest folder at or above `dir` holding `.git`, walking the path as written; a folder that is itself a link is skipped, since its `.git` belongs to where the link leads. */
+function repositoryAbove(dir: string): string | undefined {
+  for (let current = dir; ; current = path.dirname(current)) {
+    if (!fs.lstatSync(current).isSymbolicLink() && fs.existsSync(path.join(current, '.git'))) return current;
+    if (path.dirname(current) === current) return undefined;
   }
 }
 
@@ -149,7 +167,7 @@ export function formatImprove(data: ImproveData): string {
     lines.push('Lessons whose runs were held more often than helped (lessons are not in factory.json; read or reset them in the lesson store):');
     lines.push(...proposal.lessons.map((lesson) => `  lesson ${lesson.id} (${lesson.category}): ${lesson.status}, helped ${lesson.helped}, missed ${lesson.missed}`));
   }
-  if (data.pullRequest !== undefined) lines.push(`Opened pull request: ${data.pullRequest}`);
+  if (data.pullRequest !== undefined) lines.push(data.alreadyProposed === true ? `Already proposed: this change is waiting for review in ${data.pullRequest}. Nothing was pushed.` : `Opened pull request: ${data.pullRequest}`);
   else if (proposal.changes.length > 0 && data.dryRun) lines.push(data.definitionFile === undefined ? 'No factory.json was found, so the change cannot be written; set FACTORY_DEFINITION to the definition file.' : `To open this as a pull request against ${data.definitionFile}: ${CLI} improve propose --open-pr`);
   return lines.join('\n');
 }
