@@ -21,3 +21,4 @@ A test (`npm run docs:guide-check`) runs in CI and before every push. It fails i
 - [Routing and chaining: which workflow handles each event](routing.md)
 - [Scans: the factory looks for work by itself](scans.md)
 - [The console: what each screen shows](screens.md)
+- [Ask the factory from a chat app (MCP)](factory-mcp.md)
