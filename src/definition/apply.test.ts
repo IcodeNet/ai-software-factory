@@ -92,4 +92,10 @@ describe('layerDefinition', () => {
 
     expect(layer).toMatchObject({ state: 'loaded', name: 'acme-widgets', overridden: ['AGENT_RUNNER', 'COST_LIMIT'], env: { AGENT_RUNNER: 'scripted', COST_LIMIT: '10', SCAN_SCHEDULE: 'testing=weekly,security=daily' } });
   });
+
+  it('should list every key the definition names, and its description, when the shell wins one of them', () => {
+    const dir = tempFile('{"schemaVersion":1,"name":"acme-widgets","description":"Acme Widgets factory","limits":{"changeRisk":"note","gateExpiryHours":24}}');
+
+    expect(layerDefinition({ FACTORY_DEFINITION: 'factory.json', CHANGE_RISK_MODE: 'hold' }, dir)).toMatchObject({ description: 'Acme Widgets factory', keys: ['CHANGE_RISK_MODE', 'GATE_EXPIRY_HOURS'], applied: ['GATE_EXPIRY_HOURS'], overridden: ['CHANGE_RISK_MODE'] });
+  });
 });

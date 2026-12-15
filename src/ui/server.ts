@@ -12,7 +12,10 @@ import { configCheck } from '../cli/commands/config-check';
 import { configSet, configUnset } from '../cli/commands/config-set';
 import { demoCommand } from '../cli/commands/demo';
 import { doctorCommand } from '../cli/commands/doctor';
-import { contextEnv, settingsEnv } from '../cli/env-file';
+import { sourceOf, type ValueSource } from '../cli/commands/config-show';
+import { definitionFindings } from '../cli/definition-findings';
+import { contextEnv, effectiveEnv, readEnvFile, settingsEnv } from '../cli/env-file';
+import { layerDefinition, type DefinitionLayer } from '../definition/apply';
 import { gatewaySecretFix, secretFix } from '../cli/fixes';
 import { listSettings, maskUrlCredentials } from '../cli/settings';
 import type { CliContext, CommandResult } from '../cli/types';
@@ -75,11 +78,26 @@ export interface SettingView {
   range?: string;
   /** 'list' means comma-separated, multi-choice; the picker renders differently from a single-choice enum/boolean. */
   type: string;
+  /** Where the value comes from, by the same merge `config show` prints in its FROM column. */
+  source: ValueSource;
+}
+
+/** The read-only picture of FACTORY_DEFINITION; it never holds a value, only names, the path and problems. */
+export interface DefinitionView {
+  path: string;
+  valid: boolean;
+  name: string | null;
+  description: string | null;
+  problems: { message: string; fix: string }[];
+  keys: string[];
+  overridden: { key: string; by: 'shell' | 'file' }[];
 }
 
 export interface SettingsView {
   envFile: string;
   groups: { name: string; settings: SettingView[] }[];
+  /** Null when FACTORY_DEFINITION is blank. */
+  definition: DefinitionView | null;
 }
 
 const setBodySchema = z.object({ key: z.string().regex(/^[A-Z][A-Z0-9_]{0,99}$/), value: z.string().max(4000) }).strict();
@@ -105,9 +123,22 @@ function isSecretSet(raw: string | undefined): boolean {
   return raw !== undefined && raw.trim() !== '' && raw.trim() !== 'none';
 }
 
+function definitionView(layer: DefinitionLayer, shell: NodeJS.ProcessEnv): DefinitionView | null {
+  if (layer.state === 'off') return null;
+  if (layer.state === 'invalid') {
+    const problems = definitionFindings(layer, shell).problems.map(({ message, fix }) => ({ message, fix }));
+    return { path: layer.file, valid: false, name: null, description: null, problems, keys: [], overridden: [] };
+  }
+  const overridden = layer.overridden.map((key) => ({ key, by: shell[key] !== undefined ? ('shell' as const) : ('file' as const) }));
+  return { path: layer.file, valid: true, name: layer.name, description: layer.description ?? null, problems: [], keys: layer.keys, overridden };
+}
+
 /** The same picture `config show` gives, grouped for the page; a secret contributes only `isSet`. */
 export function settingsView(context: CliContext): SettingsView {
-  const merged = contextEnv(context);
+  const file = readEnvFile(context.envFile);
+  const layer = layerDefinition(effectiveEnv(file, context.env), context.cwd);
+  const merged = layer.env;
+  const fromDefinition = new Set(layer.state === 'loaded' ? layer.applied : []);
   const groups = new Map<string, SettingView[]>();
   for (const setting of listSettings()) {
     const raw = merged[setting.name];
@@ -120,6 +151,7 @@ export function settingsView(context: CliContext): SettingsView {
       isSet: setting.secret ? isSecretSet(raw) : hasValue,
       default: setting.secret ? null : (setting.default ?? null),
       type: setting.type,
+      source: hasValue ? sourceOf(setting.name, context.env, file.values, fromDefinition) : 'default',
       ...(setting.allowed === undefined ? {} : { allowed: setting.allowed }),
       ...(setting.range === undefined ? {} : { range: setting.range }),
     };
@@ -127,7 +159,7 @@ export function settingsView(context: CliContext): SettingsView {
     list.push(view);
     groups.set(setting.group, list);
   }
-  return { envFile: context.envFile, groups: [...groups.entries()].map(([name, settings]) => ({ name, settings })) };
+  return { envFile: context.envFile, groups: [...groups.entries()].map(([name, settings]) => ({ name, settings })), definition: definitionView(layer, context.env) };
 }
 
 function expectedHosts(port: number): string[] {

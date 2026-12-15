@@ -29,7 +29,7 @@ function isSecretSet(raw: string | undefined): boolean {
 }
 
 /** HOOKS_ENABLED is the only key the definition adds to a set local value: it is the union of both lists. */
-function sourceOf(name: string, shell: NodeJS.ProcessEnv, file: Record<string, string>, fromDefinition: ReadonlySet<string>): ValueSource {
+export function sourceOf(name: string, shell: NodeJS.ProcessEnv, file: Record<string, string>, fromDefinition: ReadonlySet<string>): ValueSource {
   const local = shell[name] !== undefined ? 'shell' : file[name] !== undefined ? 'file' : 'default';
   if (!fromDefinition.has(name)) return local;
   const localSet = (shell[name] ?? file[name] ?? '').trim() !== '';

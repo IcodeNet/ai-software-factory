@@ -571,6 +571,40 @@ async function main(): Promise<void> {
       }
     });
 
+    await check('Setup: with FACTORY_DEFINITION in .env, All settings shows the read-only definition panel, marks a value as from the definition, warns before a change to it, and fits 390 px', async () => {
+      const saved = fs.readFileSync(envFile, 'utf8');
+      const definitionFile = path.join(sandbox.root, 'factory.json');
+      fs.writeFileSync(definitionFile, '{"schemaVersion":1,"name":"acme-widgets","description":"Acme Widgets factory","limits":{"changeRisk":"note","gateExpiryHours":24}}');
+      fs.writeFileSync(envFile, `${saved.trimEnd()}\nFACTORY_DEFINITION=factory.json\nGATE_EXPIRY_HOURS=48\n`, { mode: 0o600 });
+      try {
+        await open.eval("location.hash='#/dashboard'");
+        await open.eval("location.hash='#/'");
+        await open.waitFor("!!document.querySelector('.wizard-nav')", 10000);
+        await open.eval(CLICK_TEXT('.wizard-nav button', 'All settings'));
+        await open.waitFor("!!document.querySelector('.definition-panel')", 10000);
+        const panel = await open.eval<string>("document.querySelector('.definition-panel').innerText");
+        await open.eval("(()=>{const i=document.querySelector('input.search'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'CHANGE_RISK_MODE'); i.dispatchEvent(new Event('input',{bubbles:true}))})()");
+        await open.waitFor("!!document.getElementById('setting-CHANGE_RISK_MODE')");
+        const source = await open.eval<string>("document.getElementById('setting-CHANGE_RISK_MODE').closest('tr').querySelector('.setting-source').innerText");
+        await open.eval("(()=>{const i=document.getElementById('setting-CHANGE_RISK_MODE'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(i,'hold'); i.dispatchEvent(new Event('change',{bubbles:true})); return true})()");
+        await open.waitFor("!!document.querySelector('.definition-warning')");
+        const warning = await open.eval<string>("document.querySelector('.definition-warning').innerText");
+        await shoot('setup-definition-panel');
+        await open.setViewport(390, 800);
+        await sleep(300);
+        const wide = await open.eval<boolean>('document.documentElement.scrollWidth > innerWidth + 1');
+        await open.setViewport(1280, 900);
+        const envUnchanged = fs.readFileSync(envFile, 'utf8').includes('CHANGE_RISK_MODE');
+        return equal(
+          [panel.includes('acme-widgets'), panel.includes(definitionFile), panel.includes('✓ valid'), panel.includes('GATE_EXPIRY_HOURS (the settings file wins)'), source, warning.includes('Saving writes it to the settings file (.env)'), wide, envUnchanged],
+          [true, true, true, true, 'from the factory definition', true, false, false],
+        );
+      } finally {
+        fs.writeFileSync(envFile, saved, { mode: 0o600 });
+        fs.rmSync(definitionFile, { force: true });
+      }
+    });
+
     await check('Monitor: when the ui holds a different EVENTS_READ_TOKEN, the 401 banner keeps its (i) Fix naming the SAME token, and clears once the token matches', async () => {
       const saved = fs.readFileSync(envFile, 'utf8');
       fs.writeFileSync(envFile, envWithToken(saved, 'ui-check-other-token-not-real'), { mode: 0o600 });
