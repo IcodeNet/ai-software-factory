@@ -27,7 +27,7 @@ const SECRET_NAME = 'secret|token|password|passwd|passphrase|api[_-]?key|access[
 /**
  * `NAME=value` and `NAME: value` where NAME names a secret. The first rule takes `VCS_TOKEN=`, `webhook_secret:`,
  * `MODEL_LOW_API_KEY=` and the bare words. The second takes upper-case setting names that end in `_KEY`, `_PAT` or
- * `_CREDENTIAL(S)`, such as `AZURE_DEVOPS_PAT=`; it is case-sensitive so ordinary words like `monkey:` or `sort_key=` stay.
+ * `_CREDENTIAL(S)`, such as `TRACKER_PAT=`; it is case-sensitive so ordinary words like `monkey:` or `sort_key=` stay.
  */
 const ASSIGNMENT_RULES: readonly RegExp[] = [
   new RegExp(`\\b(?:[A-Za-z0-9]+[_-])*(?:${SECRET_NAME})["']?\\s*[:=]\\s*\\S+`, 'gi'),
@@ -70,7 +70,7 @@ const MAX_DEPTH = 6;
 const MAX_ARRAY_ITEMS = 50;
 const MAX_STRING_CHARS = 500;
 
-/** Key names that end in a personal access token marker (`AZURE_DEVOPS_PAT`, `vcs-pat`, `adoPat`). Kept apart so `path` and `patch` are not caught. */
+/** Key names that end in a personal access token marker (`TRACKER_PAT`, `vcs-pat`, `boardsPat`). Kept apart so `path` and `patch` are not caught. */
 const PAT_KEY = [/(?:^|[_-])pat$/i, /[a-z0-9]Pat$/];
 
 function normaliseKey(key: string): string {
