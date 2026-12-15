@@ -15,7 +15,7 @@ Set `FACTORY_DEFINITION=factory.json` in the shell or `.env`. A relative path is
 
 - A blank value in the shell or `.env` counts as not set, so the definition fills it. `none` is a value and wins.
 - `HOOKS_ENABLED` is the exception: the hooks from the definition and from the shell or `.env` are merged, so a local line cannot drop the `protected-paths` hook that `limits.protectedPaths` turns on.
-- `npm run factory -- config show` prints `definition` in the FROM column for each value taken from the file. The console's Setup → All settings shows the same source under each setting, and a read-only Factory definition box (name, path, valid or not, the settings it fills and which ones the shell or `.env` overrides). `config check` and `doctor` print a `NOTE` for each setting the shell or `.env` sets over the file, with a Fix line; it is not a failure.
+- `npm run factory -- config show` prints `definition` in the FROM column for each value taken from the file. The console's Setup → All settings shows the same source under each setting, and a read-only Factory definition box (name, path, valid or not, the settings it fills and which ones the shell or `.env` overrides). `config check` and `doctor` print a `NOTE` for each setting the shell or `.env` sets over the file, with a Fix line; it is not a failure. A variable the shell sets to an empty value still hides the settings file (`.env`, or the file `FACTORY_ENV_FILE` names) even when the definition fills it, so `config show` adds a note for it and the console warns that saving has no effect.
 - The startup log line `factory definition loaded` gives the definition name and how many settings it applied and how many the shell or `.env` overrode. Values are never logged.
 
 ## Rules

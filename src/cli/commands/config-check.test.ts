@@ -103,7 +103,7 @@ describe('configCheck with FACTORY_DEFINITION', () => {
     expect({ exitCode: result.exitCode, problems: result.problems, notes: result.notes }).toEqual({
       exitCode: 0,
       problems: [],
-      notes: [{ key: 'CHANGE_RISK_MODE', message: 'CHANGE_RISK_MODE is set in the settings file and wins over factory.json (acme-widgets)', fix: 'npm run factory -- config unset CHANGE_RISK_MODE   # lets factory.json decide; keep it to override on purpose' }],
+      notes: [{ key: 'CHANGE_RISK_MODE', message: 'CHANGE_RISK_MODE is set in the settings file and wins over the factory definition file (factory.json, definition name acme-widgets)', fix: 'npm run factory -- config unset CHANGE_RISK_MODE   # lets the factory definition file (factory.json) decide; keep it to override on purpose' }],
     });
   });
 
@@ -139,10 +139,17 @@ describe('configCheck with FACTORY_DEFINITION', () => {
 });
 
 describe('configCheck text with FACTORY_DEFINITION', () => {
+  it('should name the file FACTORY_DEFINITION points at when it is not factory.json', () => {
+    const context = makeMockCliContext({ env: { WEBHOOK_SECRET: VALID_SECRET, FACTORY_DEFINITION: 'acme.definition.json', CHANGE_RISK_MODE: 'off' } });
+    makeMockDefinitionFile(context.cwd, undefined, 'acme.definition.json');
+
+    expect(configCheck(context).notes).toEqual([{ key: 'CHANGE_RISK_MODE', message: 'CHANGE_RISK_MODE is set in the shell and wins over the factory definition file (acme.definition.json, definition name acme-widgets)', fix: 'unset CHANGE_RISK_MODE   # lets the factory definition file (acme.definition.json) decide; keep it to override on purpose' }]);
+  });
+
   it('should print a NOTE line and its Fix when the shell wins over the definition', () => {
     const context = makeMockCliContext({ env: { WEBHOOK_SECRET: VALID_SECRET, FACTORY_DEFINITION: 'factory.json', CHANGE_RISK_MODE: 'off' } });
     makeMockDefinitionFile(context.cwd);
 
-    expect(formatText(configCheck(context)).split('\n').slice(-2)).toEqual(['NOTE CHANGE_RISK_MODE is set in the shell and wins over factory.json (acme-widgets)', '  Fix: unset CHANGE_RISK_MODE   # lets factory.json decide; keep it to override on purpose']);
+    expect(formatText(configCheck(context)).split('\n').slice(-2)).toEqual(['NOTE CHANGE_RISK_MODE is set in the shell and wins over the factory definition file (factory.json, definition name acme-widgets)', '  Fix: unset CHANGE_RISK_MODE   # lets the factory definition file (factory.json) decide; keep it to override on purpose']);
   });
 });

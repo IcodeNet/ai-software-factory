@@ -127,6 +127,23 @@ describe('settingsView', () => {
     expect([sourceOf('LOG_LEVEL'), sourceOf('PORT'), sourceOf('CHANGE_RISK_MODE'), sourceOf('REVIEW_PANEL')]).toEqual(['shell', 'file', 'definition', 'default']);
   });
 
+  it('should mark a variable the shell exports empty as shell-set while its source stays the definition', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', CHANGE_RISK_MODE: '' } });
+    makeMockDefinitionFile(context.cwd);
+    fs.writeFileSync(context.envFile, 'CHANGE_RISK_MODE=hold\n');
+    const row = settingsView(context).groups.flatMap((group) => group.settings).find((setting) => setting.key === 'CHANGE_RISK_MODE');
+
+    expect(row).toMatchObject({ value: 'note', source: 'definition', shellSet: true });
+  });
+
+  it('should not mark a variable as shell-set when only the settings file sets it', () => {
+    const context = makeMockCliContext({ env: {} });
+    fs.writeFileSync(context.envFile, 'PORT=4242\n');
+    const row = settingsView(context).groups.flatMap((group) => group.settings).find((setting) => setting.key === 'PORT');
+
+    expect(row).toMatchObject({ source: 'file', shellSet: false });
+  });
+
   it('should describe the definition and say which of its keys the shell wins when it is valid', () => {
     const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', CHANGE_RISK_MODE: 'hold' } });
     const file = makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","description":"Acme Widgets factory","limits":{"changeRisk":"note"}}');

@@ -15,6 +15,8 @@ interface Props {
   onReveal: (key: string) => Promise<void>;
   onCheck: () => Promise<void>;
   onAllSettings: () => void;
+  /** The settings file's name, for the save warnings. */
+  settingsFile?: string;
 }
 
 const STATE_LABEL: Record<StepState, string> = { done: 'done', todo: 'to do', optional: 'optional', final: '' };
@@ -40,7 +42,7 @@ function Progress({ index, rows, onPick }: { index: number; rows: SettingRow[]; 
 }
 
 /** One plain question per screen. Every answer is saved at once by the same API as the all-settings table. */
-export function Wizard({ rows, hints, status, check, onSave, onReveal, onCheck, onAllSettings }: Props): ReactElement {
+export function Wizard({ rows, hints, status, check, onSave, onReveal, onCheck, onAllSettings, settingsFile }: Props): ReactElement {
   const [index, setIndex] = useState(0);
   const step = WIZARD_STEPS[index] ?? WIZARD_STEPS[0]!;
   const valueOf = (key: string): string | undefined => rows.find((row) => row.key === key)?.value ?? undefined;
@@ -60,7 +62,7 @@ export function Wizard({ rows, hints, status, check, onSave, onReveal, onCheck, 
           <Icon name={step.id} size={22} /> {step.question}
         </h2>
         <p>{step.why}</p>
-        {visible.length > 0 && <SettingsTable title={step.title} rows={visible.map((row) => ({ row }))} hints={hints} onSave={onSave} onReveal={onReveal} />}
+        {visible.length > 0 && <SettingsTable title={step.title} rows={visible.map((row) => ({ row }))} hints={hints} onSave={onSave} onReveal={onReveal} settingsFile={settingsFile} />}
         {last && (
           <>
             <button type="button" onClick={() => void onCheck()}>

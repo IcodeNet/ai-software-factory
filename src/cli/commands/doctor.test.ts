@@ -52,7 +52,7 @@ describe('doctorCommand', () => {
 
     expect({ exitCode: result.exitCode, notes: result.notes }).toEqual({
       exitCode: 0,
-      notes: [{ key: 'CHANGE_RISK_MODE', message: 'CHANGE_RISK_MODE is set in the shell and wins over factory.json (acme-widgets)', fix: 'unset CHANGE_RISK_MODE   # lets factory.json decide; keep it to override on purpose' }],
+      notes: [{ key: 'CHANGE_RISK_MODE', message: 'CHANGE_RISK_MODE is set in the shell and wins over the factory definition file (factory.json, definition name acme-widgets)', fix: 'unset CHANGE_RISK_MODE   # lets the factory definition file (factory.json) decide; keep it to override on purpose' }],
     });
   });
 

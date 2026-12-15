@@ -33,8 +33,11 @@ interface Result {
 }
 
 const results: Result[] = [];
-/** Settings the factory reads from the shell. The check sets what it needs itself, so none of these may leak in from the caller. */
-const SETTING_NAMES = /^(PORT|WEBHOOK_SECRET|EVENTS_READ_TOKEN|GATE_APPROVE_TOKEN|REPO_|REPO$|VERIFY_|VCS_|SQLITE_|AGENT_|DECISION_|MODEL_|JOB_|SCAN_|TICKET_|LOG_LEVEL|HOOK|PERSONAS|REVIEW|CHANGE_RISK|HEAL_|PREPARE_|DELIVERY_|BASE_BRANCH|MAX_ATTEMPTS|GATEWAY_URL|OWNER_|NOTIFY_|RISK_|GATE_|EVENTS_|DEDUPE_|RETRIEVAL_|WEBHOOK_)/;
+/**
+ * Settings the factory reads from the shell. The check sets what it needs itself, so none of these may leak in from the
+ * caller: even an exported empty FACTORY_DEFINITION would hide the sandbox `.env` line and time out the definition check.
+ */
+const SETTING_NAMES = /^(PORT|FACTORY_DEFINITION$|FACTORY_ENV_FILE$|WEBHOOK_SECRET|EVENTS_READ_TOKEN|GATE_APPROVE_TOKEN|REPO_|REPO$|VERIFY_|VCS_|SQLITE_|AGENT_|DECISION_|MODEL_|JOB_|SCAN_|TICKET_|LOG_LEVEL|HOOK|PERSONAS|REVIEW|CHANGE_RISK|HEAL_|PREPARE_|DELIVERY_|BASE_BRANCH|MAX_ATTEMPTS|GATEWAY_URL|OWNER_|NOTIFY_|RISK_|GATE_|EVENTS_|DEDUPE_|RETRIEVAL_|WEBHOOK_)/;
 
 function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !SETTING_NAMES.test(name)));

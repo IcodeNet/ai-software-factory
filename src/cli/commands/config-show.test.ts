@@ -61,4 +61,16 @@ describe('configShow', () => {
 
     expect(configShow(context).data.settings.find((setting) => setting.name === 'HOOKS_ENABLED')).toMatchObject({ value: 'protected-paths', source: 'file' });
   });
+
+  it('should note that the shell still decides when it exports an empty variable the definition fills', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', CHANGE_RISK_MODE: '' } });
+    makeMockDefinitionFile(context.cwd);
+    fs.writeFileSync(context.envFile, 'CHANGE_RISK_MODE=hold\n');
+
+    expect(configShow(context).notes).toEqual([{ key: 'CHANGE_RISK_MODE', message: 'CHANGE_RISK_MODE is set to an empty value in the shell, so any CHANGE_RISK_MODE line in the settings file (.env) is ignored and the factory definition file fills it; config set has no effect on it while the shell sets it', fix: 'unset CHANGE_RISK_MODE   # lets the settings file (.env) decide' }]);
+  });
+
+  it('should add no note when an empty shell variable hides nothing', () => {
+    expect(configShow(makeMockCliContext({ env: { CHANGE_RISK_MODE: '' } })).notes).toEqual([]);
+  });
 });

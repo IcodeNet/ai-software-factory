@@ -14,6 +14,8 @@ export interface SettingRow {
   type: string;
   /** Where the value comes from, by the same merge as `config show`; absent in older test rows. */
   source?: SettingSource;
+  /** The console's shell exports this variable, even empty; then saving the settings file changes nothing. */
+  shellSet?: boolean;
 }
 
 export type SettingSource = 'shell' | 'file' | 'definition' | 'shell+definition' | 'file+definition' | 'default';
@@ -31,13 +33,24 @@ export function sourceLabel(source: SettingSource): { label: string; title: stri
   return SOURCE_LABELS[source];
 }
 
-/** Saving always writes the settings file, which a shell value outranks and which outranks the definition, so the person is told first. */
-export function saveWarning(row: Pick<SettingRow, 'key' | 'value' | 'source'>, draft: string): string | undefined {
+/** The file name alone, for warnings; the API sends the full path of the settings file. */
+export function settingsFileName(filePath: string | undefined): string {
+  const name = filePath?.split(/[\\/]/).pop();
+  return name === undefined || name === '' ? '.env' : name;
+}
+
+/**
+ * Saving always writes the settings file, which a shell variable outranks and which outranks the definition, so the
+ * person is told first. An empty shell variable still outranks the file, though its source reads definition or default.
+ */
+export function saveWarning(row: Pick<SettingRow, 'key' | 'value' | 'source' | 'shellSet'>, draft: string, settingsFile = '.env'): string | undefined {
   if (row.source === undefined || draft === (row.value ?? '')) return undefined;
-  if (row.source.startsWith('shell')) return 'The shell that started the console sets this value, and the shell always wins. Saving writes the settings file (.env), but that has no effect while the shell still sets it.';
+  const shellHasValue = row.source.startsWith('shell');
+  if (shellHasValue) return `The shell that started the console sets this value, and the shell always wins. Saving writes the settings file (${settingsFile}), but that has no effect while the shell still sets it.`;
+  if (row.shellSet === true) return `The shell that started the console sets ${row.key} to an empty value, and even an empty shell value hides the settings file. Saving writes the settings file (${settingsFile}), but that has no effect until ${row.key} is removed from the shell (unset ${row.key}) and the console is started again.`;
   if (!row.source.endsWith('definition') || draft === '') return undefined;
-  if (row.key === 'HOOKS_ENABLED') return "Saving writes this whole list to the settings file (.env), so the hooks the factory definition file turns on are pinned there and stay on even if the definition file later drops them. The definition file's hooks are still added to whatever you save.";
-  return 'This value comes from the factory definition file. Saving writes it to the settings file (.env), and that line then wins over the definition file until you remove it.';
+  if (row.key === 'HOOKS_ENABLED') return `Saving writes this whole list to the settings file (${settingsFile}), so the hooks the factory definition file turns on are pinned there and stay on even if the definition file later drops them. The definition file's hooks are still added to whatever you save.`;
+  return `This value comes from the factory definition file. Saving writes it to the settings file (${settingsFile}), and that line then wins over the definition file until you remove it.`;
 }
 
 /** The description, plus the allowed numbers when the description does not already say them. */
@@ -52,9 +65,11 @@ export interface SettingsTableProps {
   hints: Record<string, string>;
   onSave: (key: string, value: string) => Promise<void>;
   onReveal: (key: string) => Promise<void>;
+  /** The settings file's name, named in the save warnings; `.env` unless FACTORY_ENV_FILE names another. */
+  settingsFile?: string;
 }
 
-export function SettingsTable({ title, rows, hints, onSave, onReveal }: SettingsTableProps): ReactElement {
+export function SettingsTable({ title, rows, hints, onSave, onReveal, settingsFile }: SettingsTableProps): ReactElement {
   return (
     <fieldset>
       <legend>{title}</legend>
@@ -68,7 +83,7 @@ export function SettingsTable({ title, rows, hints, onSave, onReveal }: Settings
         </thead>
         <tbody>
           {rows.map(({ row, section }) => (
-            <SettingLine key={row.key} row={row} section={section} hint={hints[row.key]} onSave={onSave} onReveal={onReveal} />
+            <SettingLine key={row.key} row={row} section={section} hint={hints[row.key]} onSave={onSave} onReveal={onReveal} settingsFile={settingsFile} />
           ))}
         </tbody>
       </table>
@@ -82,6 +97,7 @@ interface SettingLineProps {
   hint: string | undefined;
   onSave: (key: string, value: string) => Promise<void>;
   onReveal: (key: string) => Promise<void>;
+  settingsFile?: string | undefined;
 }
 
 function SourceTag({ source }: { source: SettingSource | undefined }): ReactElement | null {
@@ -94,11 +110,11 @@ function SourceTag({ source }: { source: SettingSource | undefined }): ReactElem
   );
 }
 
-function SettingLine({ row, section, hint, onSave, onReveal }: SettingLineProps): ReactElement {
+function SettingLine({ row, section, hint, onSave, onReveal, settingsFile }: SettingLineProps): ReactElement {
   const [draft, setDraft] = useState(row.value ?? '');
   useEffect(() => setDraft(row.value ?? ''), [row.value]);
   const id = `setting-${row.key}`;
-  const warning = saveWarning(row, draft);
+  const warning = saveWarning(row, draft, settingsFile);
   if (row.secret) {
     return (
       <tr>

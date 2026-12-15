@@ -5,12 +5,13 @@ import { searchSettings, sectionCounts } from './config-view';
 import { DefinitionPanel, type DefinitionInfo } from './definition-panel';
 import { ProblemList, type Problem } from './problems';
 import { PrTemplatePicker } from './pr-template-picker';
-import { describe, SettingsTable, type SettingRow } from './setting-rows';
+import { describe, SettingsTable, settingsFileName, type SettingRow } from './setting-rows';
 import { Wizard } from './wizard';
 
 export { describe };
 
 interface SettingsData {
+  envFile?: string;
   groups: { name: string; settings: SettingRow[] }[];
   definition?: DefinitionInfo | null;
 }
@@ -75,10 +76,11 @@ export function SetupPage(): ReactElement {
   const active = settings.groups.find((group) => group.name === activeName);
   const searching = query.trim() !== '';
   const hits = searchSettings(settings.groups, query);
+  const settingsFile = settingsFileName(settings.envFile);
 
   if (mode === 'wizard') {
     const rows = settings.groups.flatMap((group) => group.settings);
-    return <Wizard rows={rows} hints={hints} status={status} check={check} onSave={save} onReveal={revealHint} onCheck={runCheck} onAllSettings={() => setMode('all')} />;
+    return <Wizard rows={rows} hints={hints} status={status} check={check} onSave={save} onReveal={revealHint} onCheck={runCheck} onAllSettings={() => setMode('all')} settingsFile={settingsFile} />;
   }
 
   return (
@@ -113,9 +115,9 @@ export function SetupPage(): ReactElement {
         <div>
           <input className="search" type="search" aria-label="search settings" placeholder={`Search all ${total} settings by name or description`} value={query} onChange={(event) => setQuery(event.target.value)} />
           {searching ? (
-            <SettingsTable title={`${hits.length} match${hits.length === 1 ? '' : 'es'}`} rows={hits.map((hit) => ({ row: hit.row, section: hit.section }))} hints={hints} onSave={save} onReveal={revealHint} />
+            <SettingsTable title={`${hits.length} match${hits.length === 1 ? '' : 'es'}`} rows={hits.map((hit) => ({ row: hit.row, section: hit.section }))} hints={hints} onSave={save} onReveal={revealHint} settingsFile={settingsFile} />
           ) : (
-            <SettingsTable title={`${activeName} · ${active?.settings.length ?? 0} settings`} rows={(active?.settings ?? []).map((row) => ({ row }))} hints={hints} onSave={save} onReveal={revealHint} />
+            <SettingsTable title={`${activeName} · ${active?.settings.length ?? 0} settings`} rows={(active?.settings ?? []).map((row) => ({ row }))} hints={hints} onSave={save} onReveal={revealHint} settingsFile={settingsFile} />
           )}
         </div>
       </div>
