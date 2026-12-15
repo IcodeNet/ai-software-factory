@@ -11,9 +11,21 @@ describe('unpinned', () => {
   it('should drop the settings the offline run keeps fixed when a config names them', () => {
     expect(unpinned({ AGENT_RUNNER_IMPLEMENT: 'scripted', MODEL_HIGH_URL: 'http://127.0.0.1:1', MAX_ATTEMPTS: '1' })).toEqual({ MAX_ATTEMPTS: '1' });
   });
+
+  it('should drop the decision and model chains and the tracker and notifier choices when a config names them', () => {
+    expect(unpinned({ DECISION_CHAIN: 'keyword', MODEL_CHAIN_LOW: 'fake', MODEL_CHAIN_HIGH: 'fake', TICKET_ADAPTER: 'file', NOTIFY_ADAPTER: 'file', REPO_URL: 'https://example.test/acme.git', CHANGE_RISK_MODE: 'note' })).toEqual({ CHANGE_RISK_MODE: 'note' });
+  });
 });
 
 describe('runBench', () => {
+  it('should run the review through the persona reviewer when REVIEWER_ADAPTER=persona-agent is laid over the defaults', async () => {
+    const docs = readGoldenDir(path.join(__dirname, '__fixtures__', 'golden-docs')).flatMap((file) => ('golden' in file ? [file] : []));
+
+    const report = await runBench([{ label: 'persona review', source: 'overlay', settings: { REVIEWER_ADAPTER: 'persona-agent', PERSONAS_DIR: path.join(__dirname, '..', '..', 'personas') } }], docs, FIXTURES, fixedNow);
+
+    expect(report.configs[0]?.tickets[0]).toMatchObject({ file: 'docs-typo.json', status: 'quarantined', attempts: 3 });
+  }, 30_000);
+
   it('should report each config with matched, delivered, steps, attempts, gate stops and cost when two configs run', async () => {
     const report = await runBench(
       [

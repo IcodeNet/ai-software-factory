@@ -35,5 +35,11 @@ export function loadDefinition(file: string): DefinitionLoadResult {
   }
   if (!stat.isFile()) return { ok: false, problems: ['(root): not a regular file (links and folders are refused)'] };
   if (stat.size > MAX_DEFINITION_FILE_BYTES) return { ok: false, problems: [`(root): file is ${stat.size} bytes; the limit is ${MAX_DEFINITION_FILE_BYTES}`] };
-  return parseDefinition(fs.readFileSync(file, 'utf8'));
+  let source: string;
+  try {
+    source = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    return { ok: false, problems: [`(root): file cannot be read (${error instanceof Error && 'code' in error ? String(error.code) : 'unknown error'})`] };
+  }
+  return parseDefinition(source);
 }

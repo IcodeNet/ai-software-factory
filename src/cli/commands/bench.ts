@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { runBench, type BenchConfig, type BenchReport } from '../../bench/bench';
-import { checkSetup, GOLDEN_DIR, readGoldenDir, type LoadedGolden } from '../../bench/golden';
+import { checkSetup, errorCode, GOLDEN_DIR, readGoldenDir, type GoldenFile, type LoadedGolden } from '../../bench/golden';
+import { redactText } from '../../events/redact';
 import { loadDefinition } from '../../definition/load';
 import { definitionToSettings } from '../../definition/to-settings';
 import { findSetting, looksSecretByName, validateValue } from '../settings';
@@ -22,6 +23,13 @@ const GUIDE = 'docs/guide/benchmarks.md';
 /** Single quotes keep a path with spaces as one argument when the Fix line is pasted. */
 const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
+/** Built from the parsed pairs, with credentials in a URL and token-shaped values masked, so the table and saved report never hold them. */
+function overlayLabel(settings: Record<string, string>): string {
+  return Object.entries(settings)
+    .map(([key, value]) => `${key}=${redactText(value)}`)
+    .join(';');
+}
+
 function overlayConfig(text: string): { config?: BenchConfig; problems: Problem[] } {
   const settings: Record<string, string> = {};
   const problems: Problem[] = [];
@@ -30,17 +38,19 @@ function overlayConfig(text: string): { config?: BenchConfig; problems: Problem[
     const key = (at < 0 ? pair : pair.slice(0, at)).trim();
     const setting = findSetting(key);
     const fix = `${CLI} config schema   # lists every setting name and the values it takes`;
-    if (at < 0 || setting === undefined) problems.push({ message: `--overlay "${key}": not a KEY=VALUE pair with a known setting name`, fix });
+    // Text that is not a setting name may be the tail of a value split at `;`, so it is never echoed.
+    const shown = /^[A-Z][A-Z0-9_]*$/.test(key) ? `"${key}"` : 'part';
+    if (at < 0 || setting === undefined) problems.push({ message: `--overlay ${shown}: not a KEY=VALUE pair with a known setting name`, fix });
     else if (setting.secret || looksSecretByName(key)) problems.push({ message: `--overlay ${key}: secrets cannot be compared, because the benchmark prints every setting it lays over the defaults`, fix: `remove ${key} from --overlay` });
     else {
       const value = pair.slice(at + 1).trim();
       const issue = validateValue(key, value);
       if (issue === undefined) settings[key] = value;
-      else problems.push({ message: `--overlay ${key}: ${issue}`, fix });
+      else problems.push({ message: `--overlay ${key}: ${redactText(issue)}`, fix });
     }
   }
   if (problems.length === 0 && Object.keys(settings).length === 0) problems.push({ message: '--overlay is empty', fix: `${CLI} bench --overlay MAX_ATTEMPTS=1` });
-  return problems.length > 0 ? { problems } : { config: { label: text, source: 'overlay', settings }, problems };
+  return problems.length > 0 ? { problems } : { config: { label: overlayLabel(settings), source: 'overlay', settings }, problems };
 }
 
 function definitionConfig(cwd: string, file: string): { config?: BenchConfig; problems: Problem[] } {
@@ -53,7 +63,12 @@ function definitionConfig(cwd: string, file: string): { config?: BenchConfig; pr
 function goldenSet(dir: string): { files: LoadedGolden[]; problems: Problem[] } {
   const fix = `npm run replay:golden -- ${quote(dir)}   # names each field that is wrong`;
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return { files: [], problems: [{ message: `--golden ${dir}: not a folder`, fix: `${CLI} bench   # leave out --golden to use the shipped set` }] };
-  const read = readGoldenDir(dir);
+  let read: GoldenFile[];
+  try {
+    read = readGoldenDir(dir);
+  } catch (error) {
+    return { files: [], problems: [{ message: `--golden ${dir}: the folder cannot be read (${errorCode(error)})`, fix: `ls -ld ${quote(dir)}   # check that you can read the folder` }] };
+  }
   if (read.length === 0) return { files: [], problems: [{ message: `no golden tickets (*.json) in ${dir}`, fix }] };
   const problems = read.flatMap((file) => ('problems' in file ? [{ message: `${file.name} is not a valid golden ticket: ${file.problems.join('; ')}`, fix }] : []));
   return { files: read.flatMap((file) => ('golden' in file ? [file] : [])), problems };
@@ -80,8 +95,10 @@ function setupProblems(config: BenchConfig): Problem[] {
   const reason = checkSetup(config.settings);
   if (reason === undefined) return [];
   if (config.source === 'defaults') return [{ message: `the default setup cannot start: ${oneLine(reason)}`, fix: 'npm run replay:golden   # the same tickets with no setup; if it fails too, the checkout needs fixing (npm ci)' }];
+  const pricing = config.settings.COST_PRICING_PATH;
+  if (pricing !== undefined && reason.startsWith('pricing file')) return [{ message: `setup "${config.label}" cannot start: ${oneLine(redactText(reason))}`, fix: `ls -l ${quote(pricing)}   # check that the price list exists, is readable and is valid JSON` }];
   const fix = config.source === 'overlay' ? `${CLI} config schema   # lists every setting name and the values it takes` : `\${EDITOR:-vi} ${quote(config.file ?? '')}   # change the setting named above, then run the same bench command again`;
-  return [{ message: `setup "${config.label}" cannot start: ${oneLine(reason)}`, fix }];
+  return [{ message: `setup "${config.label}" cannot start: ${oneLine(redactText(reason))}`, fix }];
 }
 
 const plural = (keys: readonly string[]) => (keys.length === 1 ? `${keys[0] ?? ''}, which the offline benchmark keeps fixed, so it had no effect` : `${keys.join(', ')}, which the offline benchmark keeps fixed, so they had no effect`);

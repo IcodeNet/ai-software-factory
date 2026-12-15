@@ -44,10 +44,41 @@ export interface ReplayResult {
   cost: { amount: number; currency: string } | null;
 }
 
-/** Settings the replay owns: they keep it offline, free and pointed at the throwaway repo, so a definition cannot change them. */
+/**
+ * Settings the replay owns: every key that picks a model, decision service, agent, code host, tracker, notifier or
+ * queue, or that points at the repo, so a definition or overlay cannot take the run online or off the throwaway repo.
+ */
 export const PINNED_KEYS = [
   'WEBHOOK_SECRET',
   'DECISION_PROVIDER',
+  'DECISION_CHAIN',
+  'DECISION_URL',
+  'DECISION_API_KEY',
+  'DECISION_MODEL',
+  'DECISION_AUTH',
+  'DECISION_PRESET',
+  'MODEL_CHAIN_LOW',
+  'MODEL_CHAIN_HIGH',
+  'MODEL_LOW_API_KEY',
+  'MODEL_HIGH_API_KEY',
+  'AGENT_RUNNER_BIN',
+  'AGENT_HUB_URL',
+  'SCALE_QUEUE_ACCOUNT',
+  'SCALE_QUEUE_NAME',
+  'REPO_URL',
+  'BASE_BRANCH',
+  'VCS_TOKEN',
+  'VCS_ORG_URL',
+  'VCS_PROJECT',
+  'VCS_REPOSITORY',
+  'TICKET_ADAPTER',
+  'TICKET_URL',
+  'TICKET_TOKEN',
+  'TICKET_USER',
+  'TICKET_WRITE_BACK',
+  'NOTIFY_ADAPTER',
+  'OWNER_RESOLVERS',
+  'SOURCE_SECRETS',
   'MODEL_LOW_PROVIDER',
   'MODEL_LOW_MODEL',
   'MODEL_LOW_URL',
@@ -86,6 +117,11 @@ export interface LoadedGolden {
 
 export type GoldenFile = LoadedGolden | { name: string; problems: string[] };
 
+/** The system error code (EACCES, ENOENT), which names the cause without quoting any file content. */
+export function errorCode(error: unknown): string {
+  return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'unknown error';
+}
+
 /** Every *.json in the folder, sorted by name; a file that fails the schema comes back with its problems. */
 export function readGoldenDir(dir: string): GoldenFile[] {
   const names = fs
@@ -93,9 +129,15 @@ export function readGoldenDir(dir: string): GoldenFile[] {
     .filter((name) => name.endsWith('.json'))
     .sort();
   return names.map((name) => {
+    let text: string;
+    try {
+      text = fs.readFileSync(path.join(dir, name), 'utf8');
+    } catch (error) {
+      return { name, problems: [`(root): cannot be read (${errorCode(error)})`] };
+    }
     let json: unknown;
     try {
-      json = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      json = JSON.parse(text);
     } catch {
       return { name, problems: ['(root): not valid JSON'] };
     }
@@ -150,8 +192,8 @@ function observe(deps: PipelineDeps, observed: Observed): PipelineDeps {
       observed.repairTiers.push(tier);
       return tier;
     },
-    review: async (diff, criteria) => {
-      const result = await deps.review(diff, criteria);
+    review: async (...args) => {
+      const result = await deps.review(...args);
       observed.reviews.push(result.approved);
       return result;
     },

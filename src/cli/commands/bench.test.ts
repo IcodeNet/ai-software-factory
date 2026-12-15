@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { makeMockCliContext, MOCK_SECRET_VALUE } from '../__mocks__/makeMockCliContext.mock';
 import { makeMockDefinitionFile } from '../__mocks__/makeMockDefinitionFile.mock';
 import { formatText } from '../format';
@@ -87,17 +87,18 @@ describe('benchCommand', () => {
       command: 'bench',
       exitCode: 1,
       data: {},
-      problems: [{ message: `setup "COST_PRICING_PATH=/acme-missing/prices.json" cannot start: pricing file /acme-missing/prices.json is invalid: ENOENT: no such file or directory, open '/acme-missing/prices.json'`, fix: 'npm run factory -- config schema   # lists every setting name and the values it takes' }],
+      problems: [{ message: `setup "COST_PRICING_PATH=/acme-missing/prices.json" cannot start: pricing file /acme-missing/prices.json is invalid: ENOENT: no such file or directory, open '/acme-missing/prices.json'`, fix: "ls -l '/acme-missing/prices.json'   # check that the price list exists, is readable and is valid JSON" }],
     });
   });
 
-  it('should exit 1 with an editor Fix when a definition names a price list that does not exist', async () => {
+  it('should point the Fix at the price list when a definition names one that does not exist', async () => {
     const context = makeMockCliContext();
     const file = makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","limits":{"cost":{"pricingPath":"/acme-missing/prices.json"}}}');
 
     const result = await benchCommand(context, { golden: FIXTURES, definitions: ['factory.json'] });
 
-    expect(result.problems.map((problem) => problem.fix)).toEqual([`\${EDITOR:-vi} '${file}'   # change the setting named above, then run the same bench command again`]);
+    expect(result.problems.map((problem) => problem.fix)).toEqual(["ls -l '/acme-missing/prices.json'   # check that the price list exists, is readable and is valid JSON"]);
+    expect(file).toBe(path.join(context.cwd, 'factory.json'));
   });
 
   it('should keep the results and exit 1 when the report cannot be written after the run', async () => {
@@ -147,6 +148,48 @@ describe('benchCommand', () => {
       ].join('\n'),
     );
   }, 30_000);
+});
+
+describe('benchCommand and secrets', () => {
+  it('should mask the credentials in a URL in the label and the saved report when an overlay holds one', async () => {
+    const context = makeMockCliContext();
+
+    const result = await benchCommand(context, { golden: FIXTURES, overlays: [`MODEL_LOW_URL=https://acme:${MOCK_SECRET_VALUE}@models.example.test/v1`], out: 'bench.json' }, { now: fixedNow });
+
+    expect(result.data.configs?.map((row) => row.label)).toEqual(['defaults', 'MODEL_LOW_URL=https://[redacted]models.example.test/v1']);
+    expect(formatText(result)).not.toContain(MOCK_SECRET_VALUE);
+    expect(fs.readFileSync(path.join(context.cwd, 'bench.json'), 'utf8')).not.toContain(MOCK_SECRET_VALUE);
+  }, 30_000);
+
+  it('should name no text after a ; when that part of an overlay is not a setting', async () => {
+    const result = await benchCommand(makeMockCliContext(), { golden: FIXTURES, overlays: [`MAX_ATTEMPTS=1;${MOCK_SECRET_VALUE}`] });
+
+    expect(result.problems.map((problem) => problem.message)).toEqual(['--overlay part: not a KEY=VALUE pair with a known setting name']);
+  });
+
+  it('should give a Problem with a Fix when the golden folder cannot be read', async () => {
+    vi.spyOn(fs, 'readdirSync').mockImplementation(() => {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    });
+
+    const result = await benchCommand(makeMockCliContext(), { golden: FIXTURES });
+
+    expect(result.problems).toEqual([{ message: `--golden ${FIXTURES}: the folder cannot be read (EACCES)`, fix: `ls -ld '${FIXTURES}'   # check that you can read the folder` }]);
+  });
+
+  it('should give a Problem with a Fix when the definition file cannot be read', async () => {
+    const context = makeMockCliContext();
+    const file = makeMockDefinitionFile(context.cwd);
+    const read = fs.readFileSync;
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((target: fs.PathOrFileDescriptor, options?: unknown) => {
+      if (target === file) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      return read(target, options as BufferEncoding);
+    }) as typeof fs.readFileSync);
+
+    const result = await benchCommand(context, { golden: FIXTURES, definitions: ['factory.json'] });
+
+    expect(result.problems).toEqual([{ message: `--definition ${file}: (root): file cannot be read (EACCES)`, fix: `npm run factory -- definition validate --file '${file}'` }]);
+  });
 });
 
 describe('runCli bench', () => {

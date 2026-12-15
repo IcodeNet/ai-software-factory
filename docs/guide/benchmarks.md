@@ -13,7 +13,7 @@ Nothing to turn on. Run one of these from the factory folder:
 1. `npm run factory -- bench` runs the defaults only, as a baseline. The defaults row uses the factory's built-in defaults, not your `.env` or shell: to try a value such as your own price list (`COST_PRICING_PATH`), pass it with `--overlay` or put it in a `--definition` file.
 2. `npm run factory -- bench --definition factory.json` adds a row for a factory definition file ([ADR 0126](../decisions/0126-factory-definition.md)). Repeat `--definition` to compare several files.
 3. `npm run factory -- bench --overlay MAX_ATTEMPTS=1` adds a row for the defaults with some settings changed. Put `;` between pairs (`--overlay 'MAX_ATTEMPTS=1;CHANGE_RISK_MODE=hold'`) and repeat `--overlay` for more rows.
-4. Add `--out bench-2026-12-15.json` to save the report, or `--json` to print it as JSON.
+4. Add `--out bench-2026-12-15.json` to save the report, or `--json` to print it as JSON (there the report sits under `data`, next to any problems and notes).
 
 ## What happens, step by step
 
