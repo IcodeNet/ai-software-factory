@@ -12,10 +12,12 @@ A factory with benchmarks (Warp's is the model) runs a fixed set of tasks under 
 1. **One command:** `npm run factory -- bench [--definition FILE]... [--overlay KEY=VALUE[;KEY=VALUE]]... [--golden DIR] [--out FILE] [--json]`. It always runs the defaults first, then once per `--definition` (a `factory.json`) and once per `--overlay` (settings laid over the defaults, `;` between pairs, for settings a definition does not hold, such as `MAX_ATTEMPTS`).
 2. **Offline only.** Each ticket runs through the real ticket-to-pr workflow exactly as the golden replay does: keyword decisions, the fake model, the scripted agent, a throwaway git repo and `VCS_PROVIDER=none`. The replay code moved from `scripts/replay-golden.ts` to `src/bench/golden.ts` so both use one copy.
 3. **Pinned settings.** The settings that keep the run offline and pointed at the throwaway repo (`PINNED_KEYS` in `src/bench/golden.ts`: model, decision and agent runner choices, the repo, verify, prepare and delivery-check commands, the baseline check, scans, intake sources, independent tests) are dropped from every config. A config that names one gets a NOTE saying it had no effect. So a benchmark compares how the factory decides (attempts, review, change risk, hooks, gates, cost limit), not which model or agent does the work.
-4. **Figures per config:** tickets matched/total (ended exactly as the golden file expects), delivered (a pull request or pushed branch), steps (workflow steps started, from run events), attempts (edit-and-verify rounds), gate stops (tickets that waited at a human gate or that a hook blocked), and cost (summed from the cost on each finished run, from the price list in `COST_PRICING_PATH`; null when no run reports one or currencies differ). A ticket that no longer matches is listed with its differences. A mismatch is a finding, not a failure: the exit code is 0 once the benchmark ran, and 1 only for bad input.
-5. **Saved reports.** `--out FILE` writes the same JSON as `--json`, with `ranAt` (UTC) and `goldenDir`, so reports can be kept and compared over time. Comparing two saved reports is left to the reader for now.
-6. **Live runs are left out of this part.** `--live` is accepted and refused with a reason: a live run starts real agents and costs money, and needs its own cost warning and limit. It will come in a later part.
-7. **Secrets.** An overlay may not name a secret setting, because the label of each config prints its settings.
+4. **Figures per config:** tickets matched/total (ended exactly as the golden file expects), delivered (a pull request or pushed branch), steps (workflow steps started, from run events), attempts (edit-and-verify rounds), stopped for a person (tickets that waited at a human gate or ended `blocked`: a change-risk hold, a hook or a setup check; the JSON field is `stoppedForPerson`), and cost (summed from the cost on each finished run, from the price list in `COST_PRICING_PATH`; null when no run reports one or currencies differ). A ticket that no longer matches is listed with its differences. A mismatch is a finding, not a failure: the exit code is 0 once the benchmark ran, and 1 only for bad input or a report that could not be saved.
+5. **Checked before running.** The golden folder must be a folder, the folder for `--out` must exist and be writable, and every setup is read with `loadConfig` and wired once (without a ticket), so a bad value such as a missing price list stops the command with a Fix line before any ticket runs. If the report cannot be written after the run, the results are still printed and the command exits 1.
+6. **The defaults row is the code defaults**, not the person's `.env` or shell, so it is the same on every machine. A value of their own (such as `COST_PRICING_PATH`) comes in through `--overlay` or `--definition`.
+7. **Saved reports.** `--out FILE` writes the same JSON as `--json`, with `ranAt` (UTC) and `goldenDir`, so reports can be kept and compared over time. Comparing two saved reports is left to the reader for now.
+8. **Live runs are left out of this part.** `--live` is accepted and refused with a reason: a live run starts real agents and costs money, and needs its own cost warning and limit. It will come in a later part.
+9. **Secrets.** An overlay may not name a secret setting, because the label of each config prints its settings.
 
 ## Consequences
 
@@ -27,11 +29,12 @@ A factory with benchmarks (Warp's is the model) runs a fixed set of tasks under 
 ### Known limits
 
 - `ATTEMPTS` counts 0 for a ticket a hook blocked after editing, because a blocked outcome does not carry its attempt count.
+- Settings that are not pinned can still have local side effects while the benchmark runs: a file notice written under `./data/notices`, or a hook running a local command.
 - Settings that need files (personas folder, routing rules, price list) are read relative to the folder the command runs in, as for the gateway.
 
 ## Where it lives in code
 
-- `src/bench/golden.ts`: the golden file schema, `replayGolden`, `PINNED_KEYS`, `differences`.
+- `src/bench/golden.ts`: the golden file schema, `replayGolden`, `checkSetup`, `PINNED_KEYS`, `differences`.
 - `src/bench/bench.ts`: `runBench` and the report shape.
 - `src/cli/commands/bench.ts`: options, checks, `--out` and the table; wired in `src/cli/run.ts`, `src/cli/format.ts`, `src/cli/commands/help.ts`.
 - `scripts/replay-golden.ts`: now a thin wrapper over `src/bench/golden.ts`.

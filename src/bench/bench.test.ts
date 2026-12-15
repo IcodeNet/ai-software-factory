@@ -28,8 +28,8 @@ describe('runBench', () => {
     expect(report.ranAt).toBe('2026-12-15T09:00:00.000Z');
     expect(report.live).toBe(false);
     expect(report.configs.map(({ tickets: _tickets, ...row }) => row)).toEqual([
-      { label: 'defaults', source: 'defaults', ignored: [], matched: 2, total: 2, delivered: 1, steps: 7, attempts: 2, gateStops: 0, cost: { amount: 0, currency: 'XTS' } },
-      { label: 'MAX_ATTEMPTS=1', source: 'overlay', ignored: ['AGENT_RUNNER'], matched: 1, total: 2, delivered: 0, steps: 5, attempts: 1, gateStops: 0, cost: { amount: 0, currency: 'XTS' } },
+      { label: 'defaults', source: 'defaults', ignored: [], matched: 2, total: 2, delivered: 1, steps: 7, attempts: 2, stoppedForPerson: 0, cost: { amount: 0, currency: 'XTS' } },
+      { label: 'MAX_ATTEMPTS=1', source: 'overlay', ignored: ['AGENT_RUNNER'], matched: 1, total: 2, delivered: 0, steps: 5, attempts: 1, stoppedForPerson: 0, cost: { amount: 0, currency: 'XTS' } },
     ]);
     expect(report.configs[1]?.tickets[0]).toEqual({
       file: 'heal-once.json',
@@ -38,15 +38,15 @@ describe('runBench', () => {
       differences: ['status: expected "branch_pushed", got "quarantined"', 'attempts: expected 2, got 1', 'reviews: expected [true], got []', 'lessonsDistilled: expected 1, got 0'],
       steps: 4,
       attempts: 1,
-      gateStop: false,
+      stoppedForPerson: false,
       cost: { amount: 0, currency: 'XTS' },
     });
   }, 30_000);
 
-  it('should count a gate stop when a hold on change risk blocks the ticket', async () => {
+  it('should count a stop for a person when a hold on change risk blocks the ticket', async () => {
     const report = await runBench([{ label: 'hold', source: 'overlay', settings: { CHANGE_RISK_MODE: 'hold' } }], files, FIXTURES, fixedNow);
 
-    expect(report.configs[0]?.tickets.map((ticket) => [ticket.file, ticket.status, ticket.gateStop])).toEqual([
+    expect(report.configs[0]?.tickets.map((ticket) => [ticket.file, ticket.status, ticket.stoppedForPerson])).toEqual([
       ['heal-once.json', 'blocked', true],
       ['not-code.json', 'ignored', false],
     ]);

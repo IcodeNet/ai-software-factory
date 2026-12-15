@@ -45,14 +45,85 @@ describe('benchCommand', () => {
 
     const result = await benchCommand(context, { golden: 'missing' });
 
-    expect(result.problems).toEqual([{ message: `--golden ${path.join(context.cwd, 'missing')}: folder not found`, fix: 'npm run factory -- bench   # leave out --golden to use the shipped set' }]);
+    expect(result.problems).toEqual([{ message: `--golden ${path.join(context.cwd, 'missing')}: not a folder`, fix: 'npm run factory -- bench   # leave out --golden to use the shipped set' }]);
   });
+
+  it('should exit 1 when --golden names a file', async () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(path.join(context.cwd, 'acme.json'), '{}');
+
+    const result = await benchCommand(context, { golden: 'acme.json' });
+
+    expect(result.problems.map((problem) => problem.message)).toEqual([`--golden ${path.join(context.cwd, 'acme.json')}: not a folder`]);
+  });
+
+  it('should exit 1 before running when the folder for --out does not exist', async () => {
+    const context = makeMockCliContext();
+
+    const result = await benchCommand(context, { golden: FIXTURES, out: 'missing/bench.json' });
+
+    expect(result).toEqual({
+      command: 'bench',
+      exitCode: 1,
+      data: {},
+      problems: [{ message: `--out ${path.join(context.cwd, 'missing', 'bench.json')}: the folder ${path.join(context.cwd, 'missing')} does not exist or cannot be written to`, fix: `npm run factory -- bench --out '${path.join(process.env.TMPDIR ?? '/tmp', 'bench.json')}'   # or create the folder first: mkdir -p '${path.join(context.cwd, 'missing')}'` }],
+    });
+  });
+
+  it('should exit 1 before running when --out names a folder', async () => {
+    const context = makeMockCliContext();
+
+    const result = await benchCommand(context, { golden: FIXTURES, out: '.' });
+
+    expect(result.problems).toEqual([{ message: `--out ${context.cwd}: is a folder, not a file`, fix: `npm run factory -- bench --out '${path.join(context.cwd, 'bench.json')}'` }]);
+  });
+
+  it('should exit 1 before running when an overlay names a price list that does not exist', async () => {
+    const context = makeMockCliContext();
+
+    const result = await benchCommand(context, { golden: FIXTURES, overlays: ['COST_PRICING_PATH=/acme-missing/prices.json'] });
+
+    expect(result).toEqual({
+      command: 'bench',
+      exitCode: 1,
+      data: {},
+      problems: [{ message: `setup "COST_PRICING_PATH=/acme-missing/prices.json" cannot start: pricing file /acme-missing/prices.json is invalid: ENOENT: no such file or directory, open '/acme-missing/prices.json'`, fix: 'npm run factory -- config schema   # lists every setting name and the values it takes' }],
+    });
+  });
+
+  it('should exit 1 with an editor Fix when a definition names a price list that does not exist', async () => {
+    const context = makeMockCliContext();
+    const file = makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","limits":{"cost":{"pricingPath":"/acme-missing/prices.json"}}}');
+
+    const result = await benchCommand(context, { golden: FIXTURES, definitions: ['factory.json'] });
+
+    expect(result.problems.map((problem) => problem.fix)).toEqual([`\${EDITOR:-vi} '${file}'   # change the setting named above, then run the same bench command again`]);
+  });
+
+  it('should keep the results and exit 1 when the report cannot be written after the run', async () => {
+    const context = makeMockCliContext();
+    const failingWrite = () => {
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    };
+
+    const result = await benchCommand(context, { golden: FIXTURES, out: 'bench.json' }, { now: fixedNow, writeFile: failingWrite });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.data.configs?.map((row) => [row.label, row.matched])).toEqual([['defaults', 2]]);
+    expect(result.problems).toEqual([{ message: `--out ${path.join(context.cwd, 'bench.json')}: the report could not be saved (ENOSPC); the results above are complete`, fix: `npm run factory -- bench --json > '${path.join(process.env.TMPDIR ?? '/tmp', 'bench.json')}'   # with the same --definition and --overlay flags` }]);
+  }, 30_000);
+
+  it('should say "it had no effect" in the note when a setup names one pinned setting', async () => {
+    const result = await benchCommand(makeMockCliContext(), { golden: FIXTURES, overlays: ['AGENT_RUNNER=scripted;MAX_ATTEMPTS=2'] });
+
+    expect(result.notes?.map((note) => note.message)).toEqual(['AGENT_RUNNER=scripted;MAX_ATTEMPTS=2 sets AGENT_RUNNER, which the offline benchmark keeps fixed, so it had no effect']);
+  }, 30_000);
 
   it('should run the defaults and the definition, save the report and print a table when --out is given', async () => {
     const context = makeMockCliContext();
     makeMockDefinitionFile(context.cwd);
 
-    const result = await benchCommand(context, { golden: FIXTURES, definitions: ['factory.json'], out: 'bench.json' }, fixedNow);
+    const result = await benchCommand(context, { golden: FIXTURES, definitions: ['factory.json'], out: 'bench.json' }, { now: fixedNow });
 
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(fs.readFileSync(path.join(context.cwd, 'bench.json'), 'utf8')).configs.map((row: { label: string; matched: number }) => [row.label, row.matched])).toEqual([
@@ -61,15 +132,16 @@ describe('benchCommand', () => {
     ]);
     expect(formatText(result)).toBe(
       [
-        `Benchmark of 2 golden tickets from ${FIXTURES}, offline (scripted agent, no network, no cost).`,
+        `Benchmark of 2 golden tickets from ${FIXTURES}, offline (scripted agent, no network, no money spent).`,
         '',
-        'CONFIG                       MATCHED  DELIVERED  STEPS  ATTEMPTS  GATE STOPS  COST',
-        'defaults                     2/2      1          7      2         0           0 XTS',
-        'acme-widgets (factory.json)  2/2      1          7      2         0           0 XTS',
+        'CONFIG                       MATCHED GOLDEN  DELIVERED  STEPS  ATTEMPTS  STOPPED FOR A PERSON  COST',
+        'defaults                     2/2             1          7      2         0                     0 XTS',
+        'acme-widgets (factory.json)  2/2             1          7      2         0                     0 XTS',
         '',
-        'MATCHED: tickets that ended exactly as their golden file expects. DELIVERED: ended with a pull request or a pushed branch.',
-        'STEPS: workflow steps started. ATTEMPTS: agent edit-and-verify rounds. GATE STOPS: tickets that waited for a person or a hook blocked.',
-        'COST: from the price list in COST_PRICING_PATH; the example list uses XTS, a test currency code that is not real money.',
+        'MATCHED GOLDEN: tickets that ended exactly as their golden file expects. DELIVERED: ended with a pull request or a pushed branch.',
+        'STEPS: workflow steps started. ATTEMPTS: agent edit-and-verify rounds.',
+        'STOPPED FOR A PERSON: tickets that waited at a human gate or ended blocked (a change-risk hold, a hook, or a setup check).',
+        'COST: priced from COST_PRICING_PATH; the example list prices the offline model at 0 in XTS, a test currency code that is not real money.',
         '',
         `saved to ${path.join(context.cwd, 'bench.json')}`,
       ].join('\n'),

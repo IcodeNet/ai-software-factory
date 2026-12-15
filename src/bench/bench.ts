@@ -4,6 +4,8 @@ import { differences, type Golden, type LoadedGolden, PINNED_KEYS, replayGolden,
 export interface BenchConfig {
   label: string;
   source: 'defaults' | 'definition' | 'overlay';
+  /** The definition file, for a Fix line. */
+  file?: string;
   settings: Record<string, string>;
 }
 
@@ -15,8 +17,8 @@ export interface BenchTicket {
   differences: string[];
   steps: number;
   attempts: number;
-  /** The run waited at a human gate or a hook blocked it. */
-  gateStop: boolean;
+  /** The run waited at a human gate, or ended blocked (a change-risk hold, a hook or a setup check), so a person must act. */
+  stoppedForPerson: boolean;
   cost: ReplayResult['cost'];
 }
 
@@ -31,7 +33,8 @@ export interface BenchRow {
   delivered: number;
   steps: number;
   attempts: number;
-  gateStops: number;
+  /** Tickets with `stoppedForPerson`. */
+  stoppedForPerson: number;
   /** Null when no run reported a cost; mixed currencies are not added up and also give null. */
   cost: ReplayResult['cost'];
   tickets: BenchTicket[];
@@ -65,7 +68,7 @@ async function benchTicket(name: string, golden: Golden, settings: Record<string
     differences: diff,
     steps: result.steps,
     attempts: result.observed.attempts ?? 0,
-    gateStop: result.gateWaits > 0 || result.observed.status === 'blocked',
+    stoppedForPerson: result.gateWaits > 0 || result.observed.status === 'blocked',
     cost: result.cost,
   };
 }
@@ -86,7 +89,7 @@ export async function runBench(configs: readonly BenchConfig[], files: readonly 
       delivered: tickets.filter((ticket) => ticket.status === 'pr_created' || ticket.status === 'branch_pushed').length,
       steps: tickets.reduce((total, ticket) => total + ticket.steps, 0),
       attempts: tickets.reduce((total, ticket) => total + ticket.attempts, 0),
-      gateStops: tickets.filter((ticket) => ticket.gateStop).length,
+      stoppedForPerson: tickets.filter((ticket) => ticket.stoppedForPerson).length,
       cost: sumCost(tickets),
       tickets,
     });

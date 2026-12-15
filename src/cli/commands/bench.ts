@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { runBench, type BenchConfig, type BenchReport } from '../../bench/bench';
-import { GOLDEN_DIR, readGoldenDir, type LoadedGolden } from '../../bench/golden';
+import { checkSetup, GOLDEN_DIR, readGoldenDir, type LoadedGolden } from '../../bench/golden';
 import { loadDefinition } from '../../definition/load';
 import { definitionToSettings } from '../../definition/to-settings';
 import { findSetting, looksSecretByName, validateValue } from '../settings';
@@ -18,6 +18,9 @@ export interface BenchOptions {
 export type BenchData = Partial<BenchReport> & { savedTo?: string };
 
 const GUIDE = 'docs/guide/benchmarks.md';
+
+/** Single quotes keep a path with spaces as one argument when the Fix line is pasted. */
+const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
 function overlayConfig(text: string): { config?: BenchConfig; problems: Problem[] } {
   const settings: Record<string, string> = {};
@@ -43,55 +46,99 @@ function overlayConfig(text: string): { config?: BenchConfig; problems: Problem[
 function definitionConfig(cwd: string, file: string): { config?: BenchConfig; problems: Problem[] } {
   const absolute = path.resolve(cwd, file);
   const loaded = loadDefinition(absolute);
-  if (!loaded.ok) return { problems: loaded.problems.map((message) => ({ message: `--definition ${absolute}: ${message}`, fix: `${CLI} definition validate --file '${absolute.replace(/'/g, "'\\''")}'` })) };
-  return { config: { label: `${loaded.definition.name} (${path.basename(absolute)})`, source: 'definition', settings: definitionToSettings(loaded.definition) }, problems: [] };
+  if (!loaded.ok) return { problems: loaded.problems.map((message) => ({ message: `--definition ${absolute}: ${message}`, fix: `${CLI} definition validate --file ${quote(absolute)}` })) };
+  return { config: { label: `${loaded.definition.name} (${path.basename(absolute)})`, source: 'definition', file: absolute, settings: definitionToSettings(loaded.definition) }, problems: [] };
 }
 
 function goldenSet(dir: string): { files: LoadedGolden[]; problems: Problem[] } {
-  const fix = `npm run replay:golden -- '${dir.replace(/'/g, "'\\''")}'   # names each field that is wrong`;
-  if (!fs.existsSync(dir)) return { files: [], problems: [{ message: `--golden ${dir}: folder not found`, fix: `${CLI} bench   # leave out --golden to use the shipped set` }] };
+  const fix = `npm run replay:golden -- ${quote(dir)}   # names each field that is wrong`;
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return { files: [], problems: [{ message: `--golden ${dir}: not a folder`, fix: `${CLI} bench   # leave out --golden to use the shipped set` }] };
   const read = readGoldenDir(dir);
   if (read.length === 0) return { files: [], problems: [{ message: `no golden tickets (*.json) in ${dir}`, fix }] };
   const problems = read.flatMap((file) => ('problems' in file ? [{ message: `${file.name} is not a valid golden ticket: ${file.problems.join('; ')}`, fix }] : []));
   return { files: read.flatMap((file) => ('golden' in file ? [file] : [])), problems };
 }
 
+/** The report file's folder must exist and be writable, so a long run is not lost at the end. */
+function outProblems(file: string): Problem[] {
+  const folder = path.dirname(file);
+  const fix = `${CLI} bench --out ${quote(path.join(process.env.TMPDIR ?? '/tmp', path.basename(file)))}   # or create the folder first: mkdir -p ${quote(folder)}`;
+  if (fs.existsSync(file) && fs.statSync(file).isDirectory()) return [{ message: `--out ${file}: is a folder, not a file`, fix: `${CLI} bench --out ${quote(path.join(file, 'bench.json'))}` }];
+  try {
+    if (!fs.statSync(folder).isDirectory()) return [{ message: `--out ${file}: ${folder} is not a folder`, fix }];
+    fs.accessSync(folder, fs.constants.W_OK);
+    return [];
+  } catch {
+    return [{ message: `--out ${file}: the folder ${folder} does not exist or cannot be written to`, fix }];
+  }
+}
+
+const oneLine = (text: string) => text.replace(/\s*\n\s*-?\s*/g, ' ').trim();
+
+/** Every setup is read and wired once before anything runs; the reason is put on one line. */
+function setupProblems(config: BenchConfig): Problem[] {
+  const reason = checkSetup(config.settings);
+  if (reason === undefined) return [];
+  if (config.source === 'defaults') return [{ message: `the default setup cannot start: ${oneLine(reason)}`, fix: 'npm run replay:golden   # the same tickets with no setup; if it fails too, the checkout needs fixing (npm ci)' }];
+  const fix = config.source === 'overlay' ? `${CLI} config schema   # lists every setting name and the values it takes` : `\${EDITOR:-vi} ${quote(config.file ?? '')}   # change the setting named above, then run the same bench command again`;
+  return [{ message: `setup "${config.label}" cannot start: ${oneLine(reason)}`, fix }];
+}
+
+const plural = (keys: readonly string[]) => (keys.length === 1 ? `${keys[0] ?? ''}, which the offline benchmark keeps fixed, so it had no effect` : `${keys.join(', ')}, which the offline benchmark keeps fixed, so they had no effect`);
+
 /**
- * Runs the golden tickets once with the default settings, then once per --definition and per --overlay, all offline
- * with the scripted runner. A ticket that no longer matches its golden file is a difference to read, not a failure.
+ * Runs the golden tickets once with the code defaults, then once per --definition and per --overlay, all offline with
+ * the scripted runner. A ticket that no longer matches its golden file is a difference to read, not a failure.
  */
-export async function benchCommand(context: CliContext, options: BenchOptions, now?: () => Date): Promise<CommandResult<BenchData>> {
+export interface BenchDeps {
+  now?: () => Date;
+  writeFile?: (file: string, text: string) => void;
+}
+
+export async function benchCommand(context: CliContext, options: BenchOptions, deps: BenchDeps = {}): Promise<CommandResult<BenchData>> {
   const fail = (problems: Problem[]): CommandResult<BenchData> => ({ command: 'bench', exitCode: 1, data: {}, problems });
   if (options.live === true) return fail([{ message: 'live benchmark runs are not built yet: a live run would start real agents and cost money, so this version runs offline only', fix: `${CLI} bench   # without --live` }]);
   const goldenDir = path.resolve(context.cwd, options.golden ?? GOLDEN_DIR);
   const golden = goldenSet(goldenDir);
+  const savedTo = options.out === undefined ? undefined : path.resolve(context.cwd, options.out);
   const built = [...(options.definitions ?? []).map((file) => definitionConfig(context.cwd, file)), ...(options.overlays ?? []).map(overlayConfig)];
-  const problems = [...golden.problems, ...built.flatMap((entry) => entry.problems)];
-  if (problems.length > 0) return fail(problems);
+  const inputProblems = [...golden.problems, ...(savedTo === undefined ? [] : outProblems(savedTo)), ...built.flatMap((entry) => entry.problems)];
+  if (inputProblems.length > 0) return fail(inputProblems);
   const configs: BenchConfig[] = [{ label: 'defaults', source: 'defaults', settings: {} }, ...built.flatMap((entry) => (entry.config === undefined ? [] : [entry.config]))];
-  const report = await runBench(configs, golden.files, goldenDir, now);
-  const notes = report.configs
-    .filter((row) => row.ignored.length > 0)
-    .map((row) => ({ message: `${row.label} sets ${row.ignored.join(', ')}, which the offline benchmark keeps fixed, so they had no effect`, fix: `none needed; ${GUIDE} lists what a benchmark can compare` }));
-  if (options.out === undefined) return { command: 'bench', exitCode: 0, data: report, problems: [], notes };
-  const savedTo = path.resolve(context.cwd, options.out);
-  fs.writeFileSync(savedTo, `${JSON.stringify(report, null, 2)}\n`);
+  const setup = configs.flatMap(setupProblems);
+  if (setup.length > 0) return fail(setup);
+  let report: BenchReport;
+  try {
+    report = await runBench(configs, golden.files, goldenDir, deps.now);
+  } catch (error) {
+    return fail([{ message: `the benchmark stopped: ${error instanceof Error ? error.message : 'unknown error'}`, fix: `LOG_LEVEL=info ${CLI} bench   # same flags; shows the pipeline's own log lines` }]);
+  }
+  const notes = report.configs.filter((row) => row.ignored.length > 0).map((row) => ({ message: `${row.label} sets ${plural(row.ignored)}`, fix: `none needed; ${GUIDE} lists what a benchmark can compare` }));
+  if (savedTo === undefined) return { command: 'bench', exitCode: 0, data: report, problems: [], notes };
+  try {
+    (deps.writeFile ?? fs.writeFileSync)(savedTo, `${JSON.stringify(report, null, 2)}\n`);
+  } catch (error) {
+    // The results are still printed, so the run is not lost.
+    const reason = error instanceof Error && 'code' in error ? String(error.code) : 'unknown error';
+    return { command: 'bench', exitCode: 1, data: report, problems: [{ message: `--out ${savedTo}: the report could not be saved (${reason}); the results above are complete`, fix: `${CLI} bench --json > ${quote(path.join(process.env.TMPDIR ?? '/tmp', 'bench.json'))}   # with the same --definition and --overlay flags` }], notes };
+  }
   return { command: 'bench', exitCode: 0, data: { ...report, savedTo }, problems: [], notes };
 }
 
 /** A table a person can read without the docs: each column is explained under it. */
 export function formatBench(data: BenchData, table: (rows: string[][]) => string): string {
   if (data.configs === undefined) return '';
-  const rows = data.configs.map((row) => [row.label, `${row.matched}/${row.total}`, String(row.delivered), String(row.steps), String(row.attempts), String(row.gateStops), row.cost === null ? 'not reported' : `${row.cost.amount} ${row.cost.currency}`]);
+  const rows = data.configs.map((row) => [row.label, `${row.matched}/${row.total}`, String(row.delivered), String(row.steps), String(row.attempts), String(row.stoppedForPerson), row.cost === null ? 'not reported' : `${row.cost.amount} ${row.cost.currency}`]);
   const differing = data.configs.flatMap((row) => row.tickets.filter((ticket) => !ticket.matched).map((ticket) => `  ${row.label}, ${ticket.file}: ${ticket.differences.join('; ')}`));
   return [
-    `Benchmark of ${data.configs[0]?.total ?? 0} golden tickets from ${data.goldenDir ?? ''}, offline (scripted agent, no network, no cost).`,
+    `Benchmark of ${data.configs[0]?.total ?? 0} golden tickets from ${data.goldenDir ?? ''}, offline (scripted agent, no network, no money spent).`,
     '',
-    table([['CONFIG', 'MATCHED', 'DELIVERED', 'STEPS', 'ATTEMPTS', 'GATE STOPS', 'COST'], ...rows]),
+    table([['CONFIG', 'MATCHED GOLDEN', 'DELIVERED', 'STEPS', 'ATTEMPTS', 'STOPPED FOR A PERSON', 'COST'], ...rows]),
     '',
-    'MATCHED: tickets that ended exactly as their golden file expects. DELIVERED: ended with a pull request or a pushed branch.',
-    'STEPS: workflow steps started. ATTEMPTS: agent edit-and-verify rounds. GATE STOPS: tickets that waited for a person or a hook blocked.',
-    'COST: from the price list in COST_PRICING_PATH; the example list uses XTS, a test currency code that is not real money.',
+    'MATCHED GOLDEN: tickets that ended exactly as their golden file expects. DELIVERED: ended with a pull request or a pushed branch.',
+    'STEPS: workflow steps started. ATTEMPTS: agent edit-and-verify rounds.',
+    'STOPPED FOR A PERSON: tickets that waited at a human gate or ended blocked (a change-risk hold, a hook, or a setup check).',
+    'COST: priced from COST_PRICING_PATH; the example list prices the offline model at 0 in XTS, a test currency code that is not real money.',
     ...(differing.length === 0 ? [] : ['', 'Tickets that differ from their golden file:', ...differing]),
     ...(data.savedTo === undefined ? [] : ['', `saved to ${data.savedTo}`]),
   ].join('\n');

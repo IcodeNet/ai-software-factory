@@ -177,30 +177,53 @@ function countingSink(result: ReplayResult): EventSink {
   };
 }
 
+/** The settings the replay runs with: `settings` (from a definition or an overlay) sit under the pinned keys, so the run stays offline whatever they say. */
+function offlineConfig(settings: Record<string, string>, root: string, scriptDir: string, repoPath: string, verify: string) {
+  return loadConfig({
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    LOG_LEVEL: process.env.LOG_LEVEL ?? 'silent',
+    ...unpinned(settings),
+    WEBHOOK_SECRET: 'fake-golden-replay-not-a-secret',
+    DECISION_PROVIDER: 'keyword',
+    MODEL_LOW_PROVIDER: 'fake',
+    MODEL_HIGH_PROVIDER: 'fake',
+    AGENT_RUNNER: 'scripted',
+    AGENT_RUNNER_SCRIPT_DIR: scriptDir,
+    SQLITE_DB_PATH: path.join(root, 'memory.db'),
+    REPO_PATH: repoPath,
+    VERIFY_COMMANDS: verify,
+    BASELINE_CHECK: 'false',
+    VCS_PROVIDER: 'none',
+  });
+}
+
+const tempRoot = (name: string) => fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), `golden-${name}-`));
+
 /**
- * Runs one golden ticket through the real ticket-to-pr workflow in a throwaway repo. `settings` (from a definition or
- * an overlay) sit under the pinned keys, so the run stays offline whatever they say.
+ * Reads the settings and wires the factory once with them, without running a ticket, so a bad value (a missing price
+ * list, a personas folder that is not there) is found before any setup runs. Returns the reason, or undefined when fine.
  */
-export async function replayGolden(golden: Golden, settings: Record<string, string> = {}): Promise<ReplayResult> {
-  const root = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), `golden-${golden.ticket.id.toLowerCase()}-`));
+export function checkSetup(settings: Record<string, string>): string | undefined {
+  const root = tempRoot('check');
   try {
-    const config = loadConfig({
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      LOG_LEVEL: process.env.LOG_LEVEL ?? 'silent',
-      ...unpinned(settings),
-      WEBHOOK_SECRET: 'fake-golden-replay-not-a-secret',
-      DECISION_PROVIDER: 'keyword',
-      MODEL_LOW_PROVIDER: 'fake',
-      MODEL_HIGH_PROVIDER: 'fake',
-      AGENT_RUNNER: 'scripted',
-      AGENT_RUNNER_SCRIPT_DIR: prepareScript(root, golden.agentAttempts),
-      SQLITE_DB_PATH: path.join(root, 'memory.db'),
-      REPO_PATH: await prepareRepo(root, golden.repo),
-      VERIFY_COMMANDS: golden.verify,
-      BASELINE_CHECK: 'false',
-      VCS_PROVIDER: 'none',
-    });
+    const config = offlineConfig(settings, root, root, root, 'true');
+    const { memory, cost } = wire(config, createLogger(config.LOG_LEVEL));
+    memory.close();
+    cost.close();
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : 'unknown error';
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** Runs one golden ticket through the real ticket-to-pr workflow in a throwaway repo. */
+export async function replayGolden(golden: Golden, settings: Record<string, string> = {}): Promise<ReplayResult> {
+  const root = tempRoot(golden.ticket.id.toLowerCase());
+  try {
+    const config = offlineConfig(settings, root, prepareScript(root, golden.agentAttempts), await prepareRepo(root, golden.repo), golden.verify);
     const { memory, pipelineDeps, cost } = wire(config, createLogger(config.LOG_LEVEL));
     const result: ReplayResult = { observed: { triage: { needsCode: false, routing: 'skip' }, status: 'ignored', repairTiers: [], reviews: [], lessonsDistilled: 0 }, steps: 0, gateWaits: 0, cost: null };
     try {
