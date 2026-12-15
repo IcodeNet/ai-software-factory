@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { definitionWarning, sourceLabel } from './setting-rows';
+import { saveWarning, sourceLabel } from './setting-rows';
 
 describe('sourceLabel', () => {
   it('should name the factory definition in plain words when the value comes from it', () => {
@@ -11,20 +11,28 @@ describe('sourceLabel', () => {
   });
 });
 
-describe('definitionWarning', () => {
+describe('saveWarning', () => {
   it('should warn that .env will win when a definition value is being changed', () => {
-    expect(definitionWarning({ key: 'CHANGE_RISK_MODE', value: 'note', source: 'definition' }, 'hold')).toBe('This value comes from the factory definition (factory.json). Saving writes it to the settings file (.env), and that line then wins over factory.json until you remove it.');
+    expect(saveWarning({ key: 'CHANGE_RISK_MODE', value: 'note', source: 'definition' }, 'hold')).toBe('This value comes from the factory definition file. Saving writes it to the settings file (.env), and that line then wins over the definition file until you remove it.');
   });
 
   it('should not warn when the draft still holds the definition value', () => {
-    expect(definitionWarning({ key: 'CHANGE_RISK_MODE', value: 'note', source: 'definition' }, 'note')).toBeUndefined();
+    expect(saveWarning({ key: 'CHANGE_RISK_MODE', value: 'note', source: 'definition' }, 'note')).toBeUndefined();
   });
 
   it('should not warn when the value comes from the settings file', () => {
-    expect(definitionWarning({ key: 'CHANGE_RISK_MODE', value: 'note', source: 'file' }, 'hold')).toBeUndefined();
+    expect(saveWarning({ key: 'CHANGE_RISK_MODE', value: 'note', source: 'file' }, 'hold')).toBeUndefined();
   });
 
-  it('should say the definition hooks are still added when HOOKS_ENABLED is changed', () => {
-    expect(definitionWarning({ key: 'HOOKS_ENABLED', value: 'protected-paths', source: 'definition' }, 'other-hook')).toBe('Saving writes this list to the settings file (.env). The hooks the factory definition (factory.json) turns on are still added to it.');
+  it('should say saving has no effect when the shell sets the value', () => {
+    expect(saveWarning({ key: 'CHANGE_RISK_MODE', value: 'note', source: 'shell' }, 'hold')).toBe('The shell that started the console sets this value, and the shell always wins. Saving writes the settings file (.env), but that has no effect while the shell still sets it.');
+  });
+
+  it('should say saving has no effect when the shell and the definition both add hooks', () => {
+    expect(saveWarning({ key: 'HOOKS_ENABLED', value: 'other-hook,protected-paths', source: 'shell+definition' }, 'other-hook')).toBe('The shell that started the console sets this value, and the shell always wins. Saving writes the settings file (.env), but that has no effect while the shell still sets it.');
+  });
+
+  it('should say the definition hooks are pinned into .env when HOOKS_ENABLED is changed', () => {
+    expect(saveWarning({ key: 'HOOKS_ENABLED', value: 'protected-paths', source: 'definition' }, 'protected-paths,other-hook')).toBe("Saving writes this whole list to the settings file (.env), so the hooks the factory definition file turns on are pinned there and stay on even if the definition file later drops them. The definition file's hooks are still added to whatever you save.");
   });
 });

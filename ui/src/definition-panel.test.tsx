@@ -15,7 +15,7 @@ describe('DefinitionPanel', () => {
   it('should list the keys it sets and mark the one the shell wins', () => {
     const html = renderToStaticMarkup(<DefinitionPanel definition={VALID} />);
 
-    expect([html.includes('It sets 2 settings; 1 of them are set again locally'), html.includes('<code>CHANGE_RISK_MODE</code><span class="warn"> (the shell wins)</span>'), html.includes('<code>GATE_EXPIRY_HOURS</code></li>')]).toEqual([true, true, true]);
+    expect([html.includes('It sets 2 settings; 1 of them is set again locally'), html.includes('<code>CHANGE_RISK_MODE</code><span class="warn"> (the shell wins)</span>'), html.includes('<code>GATE_EXPIRY_HOURS</code></li>')]).toEqual([true, true, true]);
   });
 
   it('should show each problem with its validate Fix when the file is invalid', () => {

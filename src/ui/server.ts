@@ -12,10 +12,10 @@ import { configCheck } from '../cli/commands/config-check';
 import { configSet, configUnset } from '../cli/commands/config-set';
 import { demoCommand } from '../cli/commands/demo';
 import { doctorCommand } from '../cli/commands/doctor';
-import { sourceOf, type ValueSource } from '../cli/commands/config-show';
+import { settingSources, type ValueSource } from '../cli/commands/config-show';
 import { definitionFindings } from '../cli/definition-findings';
-import { contextEnv, effectiveEnv, readEnvFile, settingsEnv } from '../cli/env-file';
-import { layerDefinition, type DefinitionLayer } from '../definition/apply';
+import { contextEnv, settingsEnv } from '../cli/env-file';
+import type { DefinitionLayer } from '../definition/apply';
 import { gatewaySecretFix, secretFix } from '../cli/fixes';
 import { listSettings, maskUrlCredentials } from '../cli/settings';
 import type { CliContext, CommandResult } from '../cli/types';
@@ -135,10 +135,8 @@ function definitionView(layer: DefinitionLayer, shell: NodeJS.ProcessEnv): Defin
 
 /** The same picture `config show` gives, grouped for the page; a secret contributes only `isSet`. */
 export function settingsView(context: CliContext): SettingsView {
-  const file = readEnvFile(context.envFile);
-  const layer = layerDefinition(effectiveEnv(file, context.env), context.cwd);
+  const { layer, sourceFor } = settingSources(context);
   const merged = layer.env;
-  const fromDefinition = new Set(layer.state === 'loaded' ? layer.applied : []);
   const groups = new Map<string, SettingView[]>();
   for (const setting of listSettings()) {
     const raw = merged[setting.name];
@@ -151,7 +149,7 @@ export function settingsView(context: CliContext): SettingsView {
       isSet: setting.secret ? isSecretSet(raw) : hasValue,
       default: setting.secret ? null : (setting.default ?? null),
       type: setting.type,
-      source: hasValue ? sourceOf(setting.name, context.env, file.values, fromDefinition) : 'default',
+      source: hasValue ? sourceFor(setting.name) : 'default',
       ...(setting.allowed === undefined ? {} : { allowed: setting.allowed }),
       ...(setting.range === undefined ? {} : { range: setting.range }),
     };

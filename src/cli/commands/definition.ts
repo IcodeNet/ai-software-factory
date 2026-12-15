@@ -27,7 +27,7 @@ export function definitionValidate(context: CliContext, options: { file?: string
   if (result.ok) return { command: 'definition validate', exitCode: 0, data: { file, valid: true, name: result.definition.name }, problems: [] };
   const missing = !fs.existsSync(file);
   // One pasteable line: EDITOR is left unquoted so an editor set with its flags (`EDITOR="editor --wait"`) still splits into its words.
-  const fix = missing ? `cp ${quote(EXAMPLE_FILE)} ${quote(file)}` : `\${EDITOR:-vi} ${quote(file)} && ${CLI} definition validate --file ${quote(file)}   # opens the file in your editor, then checks it again`;
+  const fix = missing ? `cp ${quote(EXAMPLE_FILE)} ${quote(file)}` : `\${EDITOR:-vi} ${quote(file)} && ${CLI} definition validate --file ${quote(file)}   # opens the file in your editor; when the editor closes, checks it again (for an editor that returns at once, run the part after && once you have saved)`;
   return { command: 'definition validate', exitCode: 1, data: { file, valid: false }, problems: result.problems.map((message) => ({ message: `${file}: ${message}`, fix })) };
 }
 

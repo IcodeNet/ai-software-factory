@@ -142,7 +142,7 @@ describe('settingsView', () => {
   });
 
   it('should have no definition when FACTORY_DEFINITION is blank', () => {
-    expect(settingsView(makeMockCliContext()).definition).toBeNull();
+    expect(settingsView(makeMockCliContext({ env: { FACTORY_DEFINITION: '' } })).definition).toBeNull();
   });
 });
 

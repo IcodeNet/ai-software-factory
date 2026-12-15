@@ -41,7 +41,7 @@ export function DefinitionPanel({ definition }: { definition: DefinitionInfo }):
         <>
           <p>
             It sets {definition.keys.length} setting{definition.keys.length === 1 ? '' : 's'}
-            {definition.overridden.length === 0 ? '.' : `; ${definition.overridden.length} of them are set again locally, and the local value wins.`}
+            {definition.overridden.length === 0 ? '.' : `; ${definition.overridden.length === 1 ? '1 of them is' : `${definition.overridden.length} of them are`} set again locally, and the local value wins.`}
           </p>
           <ul className="definition-keys">
             {definition.keys.map((key) => {
