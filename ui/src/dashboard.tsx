@@ -6,6 +6,8 @@ import { ServicesPanel } from './services-panel';
 import { TicketForm } from './ticket-form';
 import { Icon } from './icons';
 import { ScansPanel } from './scans-panel';
+import { WaitingPanel } from './waiting-panel';
+import { inboxFromResponse, type InboxResponse } from './inbox';
 import { TicketTrail } from './ticket-trail';
 import { scansFromResponse, type ScansResponse } from './scans';
 import { ageText, deliveredLine, JOB_STATES, jobsFromResponse, lastOutputText, nextStep, pausedLine, RESUME_FIX, settledTrail, STATE_LABEL, visibleJobs, type JobsResponse, type JobState } from './jobs';
@@ -23,6 +25,8 @@ export function DashboardPage(): ReactElement {
   const [delivered, setDelivered] = useState(false);
   const [showFinished, setShowFinished] = useState(false);
   const [scans, setScans] = useState<ScansResponse | undefined>();
+  const [inbox, setInbox] = useState<InboxResponse | undefined>();
+  const [inboxError, setInboxError] = useState<string | undefined>();
   const [banner, setBanner] = useState<Banner | undefined>();
   const [now, setNow] = useState(() => Date.now());
 
@@ -36,6 +40,9 @@ export function DashboardPage(): ReactElement {
     } else setBanner({ text: result.error.error, fix: result.error.fix });
     const scanResult = await apiRequest<unknown>('GET', '/api/monitor/scans?limit=10');
     if (scanResult.ok) setScans(scansFromResponse(scanResult.data));
+    const inboxResult = await apiRequest<unknown>('GET', '/api/monitor/inbox');
+    setInbox(inboxResult.ok ? inboxFromResponse(inboxResult.data) : undefined);
+    setInboxError(inboxResult.ok ? undefined : inboxResult.error.error);
   }, [state]);
 
   useEffect(() => {
@@ -50,6 +57,7 @@ export function DashboardPage(): ReactElement {
   return (
     <section aria-labelledby="dashboard-heading" className="dashboard">
       <h2 id="dashboard-heading">Dashboard</h2>
+      {(inbox !== undefined || inboxError !== undefined) && <WaitingPanel inbox={inbox} now={now} error={inboxError} />}
       <ServicesPanel />
       <TicketForm />
       <div className="toolbar">

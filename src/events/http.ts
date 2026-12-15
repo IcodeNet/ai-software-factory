@@ -67,7 +67,7 @@ function bearerToken(req: Request): string | undefined {
   return match?.[1];
 }
 
-/** The read-token check shared by every read-only route (`/events`, `/runs`, `/jobs`, `/scans`, `/metrics`, `/cost`, `/pr-templates`); answers 401 on a missing or wrong bearer token. */
+/** The read-token check shared by every read-only route (`/events`, `/runs`, `/jobs`, `/scans`, `/metrics`, `/inbox`, `/cost`, `/pr-templates`); answers 401 on a missing or wrong bearer token. */
 export function requireReadToken(readToken: string): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     const token = bearerToken(req);

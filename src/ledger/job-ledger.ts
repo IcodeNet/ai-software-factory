@@ -237,6 +237,18 @@ export class SqliteJobLedger implements JobLedgerPort {
     return { counts, jobs: rows.map(toJobSummary) };
   }
 
+  /**
+   * Quarantined rows that are still the newest row for their key, newest first, and how many there are. A ticket sent
+   * again gets a newer row, so its old hold drops out without any row being changed.
+   */
+  latestHeld(limit: number): { total: number; jobs: JobSummary[] } {
+    const where = `FROM job_ledger held WHERE held.state = 'quarantined' AND NOT EXISTS (
+      SELECT 1 FROM job_ledger later WHERE later.job_key = held.job_key AND (later.created_at > held.created_at OR (later.created_at = held.created_at AND later.id > held.id)))`;
+    const total = this.db.prepare<[], { total: number }>(`SELECT COUNT(*) AS total ${where}`).get()?.total ?? 0;
+    const rows = this.db.prepare<[number], Row>(`SELECT held.* ${where} ORDER BY held.created_at DESC, held.id DESC LIMIT ?`).all(limit);
+    return { total, jobs: rows.map(toJobSummary) };
+  }
+
   /** Jobs accepted from `fromIso` to `toIso`, oldest first. The payload is read only inside SQLite, for the ticket flag. */
   createdBetween(fromIso: string, toIso: string): WindowJob[] {
     return this.db

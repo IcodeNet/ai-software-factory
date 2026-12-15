@@ -55,10 +55,10 @@ The factory is being brought level with the best software factory platforms whil
 2. **Stages as data:** workflows as a stage graph with checkpoints, including a plan or spec stage with a person. Design proposed in [ADR 0130](../decisions/0130-stages-as-data.md).
 3. **Measurement:** run-level scorers, autonomy and cycle-time figures, and benchmarks that compare models and agents on the same tickets (seeded from the golden replay).
 4. **Self-improvement:** repeated failures turn into proposed pull requests against the factory's own definition.
-5. **Back office:** one "waiting on you" inbox, autonomy and cost-per-PR cards, run trees and scorers in the console.
+5. **Back office:** one "waiting on you" inbox (read-only part built: `GET /inbox` and the Dashboard panel, [ADR 0132](../decisions/0132-waiting-on-you-inbox.md); HQ's approval queue reading it is next), autonomy and cost-per-PR cards, run trees and scorers in the console.
 6. **Intake and write-back:** chat tools as sources, results posted back to the ticket (done for GitHub Issues behind `TICKET_WRITE_BACK`, [ADR 0131](../decisions/0131-ticket-write-back.md); Jira and Azure Boards next), watching the factory's own pull requests after they open, and a way for a local coding agent to hand work to the factory and take it back.
 7. **Scale:** parallel runs, container sandboxes, cached setup per repository and preview links.
 
 ## Working with an HQ (planned)
 
-The factory is planned to sit under an "HQ": a repository that holds a company's plans, decisions and status for both people and agents. HQ sends routine, well-shaped work to the factory and keeps complex work for agent sessions; the factory would report finished work and anything waiting on a person back to HQ. None of this link exists in the code yet; each product works on its own today.
+The factory is planned to sit under an "HQ": a repository that holds a company's plans, decisions and status for both people and agents. HQ sends routine, well-shaped work to the factory and keeps complex work for agent sessions; the factory would report finished work and anything waiting on a person back to HQ. The owner's decision for gates: they are approved in HQ's queue, HQ relays each decision to the factory's gate routes, and the console mirrors it. The factory's side of the list exists: `GET /inbox` lists everything waiting on a person ([ADR 0132](../decisions/0132-waiting-on-you-inbox.md)). HQ reading it is not built yet; each product works on its own today.

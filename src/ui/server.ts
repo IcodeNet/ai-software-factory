@@ -319,6 +319,14 @@ function monitorRouter(options: ProxyOptions): express.Router {
     }
   });
 
+  router.get('/inbox', async (req, res) => {
+    try {
+      await relayJson(res, await fetchUpstream(`${base}/inbox`, req));
+    } catch {
+      gatewayUnreachable(res, options.gatewayUrl);
+    }
+  });
+
   router.get('/runs/:id', async (req, res) => {
     if (!RUN_ID_PATTERN.test(req.params.id)) {
       res.status(400).json({ error: 'run id is invalid' });
