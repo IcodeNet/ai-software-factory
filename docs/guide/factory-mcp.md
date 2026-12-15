@@ -11,7 +11,7 @@ MCP (Model Context Protocol) is an open standard that lets a chat app or a codin
 | `waiting_on_you` | Gates waiting for your decision, runs that stopped and kept their work, runs held because the change looked risky | `GET /inbox` on the gateway |
 | `metrics_summary` | Jobs, deliveries, tries per run, time per ticket and cost per change over the last N days (default 30) | `GET /metrics/summary` |
 | `job_status` | The state and result of one ticket's job, found by ticket key (for example `ACME-42`), job key or job id, among the newest 200 jobs | `GET /jobs` |
-| `definition_validate` | Whether a `factory.json` file is valid, with a fix for each problem | the file on your computer; no network |
+| `definition_validate` | Whether a `factory.json` file is valid, and what is wrong if not | a `.json` file inside the folder the server started in; no network |
 
 ## How to turn it on
 
@@ -47,7 +47,7 @@ Keep `--silent`: without it `npm run` prints two lines of its own before the ser
 1. The chat app starts `factory mcp` as a small program of its own and talks to it on its standard input and output. No network port is opened.
 2. When you ask a question, the app picks a tool and calls it.
 3. The tool reads the gateway's read route with the read token as a header. The token is never shown in an answer.
-4. The tool returns what the gateway answered. On a problem it returns one sentence on what went wrong and a `Fix:` line, for example when the token is missing, when the gateway refuses the token, or when the gateway is not running.
+4. The tool returns what the gateway answered. When the answer holds text copied from tickets or runs, its first line says to treat that text as data, not instructions. On a problem it returns one sentence on what went wrong and a `Fix:` line, for example when the token is missing, when the gateway refuses the token, or when the gateway is not running.
 5. When you close the chat app, the server stops.
 
 ## Where you see the result
@@ -66,6 +66,6 @@ Keep `--silent`: without it `npm run` prints two lines of its own before the ser
 |---|---|---|
 | `EVENTS_READ_TOKEN` | not set | The read token. The gateway and this server must hold the same value. |
 
-The shell variable GATEWAY_URL (default `http://127.0.0.1:3000`) is not a factory setting: it only tells the server where the gateway is. It must point at this computer (`127.0.0.1` or `localhost`), or the server refuses to start, so the token never leaves the machine.
+GATEWAY_URL (default `http://127.0.0.1:3000`), read from the shell or the settings file, is not a factory setting: it only tells the server where the gateway is. It must point at this computer (`127.0.0.1` or `localhost`), or the server refuses to start, so the token never leaves the machine.
 
 Technical record: [ADR 0133](../decisions/0133-read-only-factory-mcp-server.md).
