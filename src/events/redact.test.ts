@@ -30,6 +30,74 @@ describe('redactText', () => {
     expect(redactText('verify passed on attempt 2')).toBe('verify passed on attempt 2');
   });
 
+  it.each([
+    ['VCS_TOKEN=fake-supersecretvalue1234567890', 'an upper-case name ending in TOKEN'],
+    ['TICKET_TOKEN: fake-ticketvalue', 'a name ending in TOKEN with a colon'],
+    ['MODEL_LOW_API_KEY=fake-modelkeyvalue', 'a name ending in API_KEY'],
+    ['WEBHOOK_SECRET=fake-webhookvalue', 'a name ending in SECRET'],
+    ['DB_PASSWORD=fake-dbvalue', 'a name ending in PASSWORD'],
+    ['AZURE_DEVOPS_PAT=fake-patvalue', 'a name ending in PAT'],
+    ['SIGNING_KEY=fake-signingvalue', 'an upper-case name ending in KEY'],
+    ['SERVICE_CREDENTIALS=fake-credvalue', 'a name ending in CREDENTIALS'],
+    ['client_secret=fake-clientvalue', 'a lower-case name ending in secret'],
+    ['vcs-token: fake-dashvalue', 'a dashed name ending in token'],
+    ['"VCS_TOKEN": "fake-jsonvalue"', 'a quoted JSON key'],
+  ])('should mask %s when the setting name ends in a secret word (%s)', (secret) => {
+    expect(redactText(`env ${secret} end`)).not.toContain('fake-');
+  });
+
+  it('should mask the value of a prefixed token setting when it is written as an environment line', () => {
+    expect(redactText('export VCS_TOKEN=fake-supersecretvalue1234567890')).toBe('export [redacted]');
+  });
+
+  /** Built from pieces so the secret-scan hook does not read the source as a real key. All values are invented. */
+  const letters = (count: number): string => 'fakeletters'.repeat(8).slice(0, count);
+  const upper = (count: number): string => 'FAKEUPPER'.repeat(4).slice(0, count);
+  it.each([
+    [['sk', 'ant', 'api03', letters(30)].join('-'), 'an Anthropic key with letters only'],
+    [['sk', 'proj', letters(30)].join('-'), 'an OpenAI project key with letters only'],
+    [['sk', letters(30)].join('-'), 'an OpenAI key with letters only'],
+    [['ghp', letters(36)].join('_'), 'a GitHub personal token with letters only'],
+    [['gho', letters(36)].join('_'), 'a GitHub OAuth token with letters only'],
+    [['github', 'pat', letters(40)].join('_'), 'a GitHub fine-grained token with letters only'],
+    [['xoxb', letters(24)].join('-'), 'a Slack bot token with letters only'],
+    [['xoxp', letters(24)].join('-'), 'a Slack user token with letters only'],
+    ['AKIA' + upper(16), 'an AWS access key id'],
+    ['ASIA' + upper(16), 'an AWS temporary access key id'],
+    [letters(52), 'an older Azure DevOps PAT (52 lower-case characters)'],
+    [upper(20) + letters(56) + 'AZDO' + 'Fake', 'a newer Azure DevOps PAT (84 characters with AZDO)'],
+  ])('should mask a known token shape when it holds no digit (%#: %s)', (token) => {
+    expect(redactText(`using ${token} now`)).toBe('using [redacted] now');
+  });
+
+  it.each([
+    'the token expired, rotate the API key and finish the password reset flow',
+    'ticket PROJ-1234 and AB#567 are linked to issue #42',
+    'pushed branch fix/redactor-gaps and quarantine/PROJ-12',
+    'feature/add-token-refresh merged into main',
+    'commit 8cb57cf and 8cb57cf1a2b3 passed the checks',
+    'see https://github.com/IcodeNet/ai-software-factory/pull/25 for details',
+    'opened https://example.test/runs/42?page=2&sort=desc',
+    'monkey: banana, sort_key=name, primary key: id',
+    'the task-runner and sk-learn are just words',
+    'Asia region is ASIA and AKIA is short',
+  ])('should keep ordinary text when it holds no credential (%s)', (text) => {
+    expect(redactText(text)).toBe(text);
+  });
+
+  it('should mask only the random part of a web address path when the path holds a webhook secret', () => {
+    const secretPart = 'Fake' + 'webhookpart'.repeat(2) + '12345';
+    expect(redactText(`posted to https://hooks.example.test/services/T0001/B0002/${secretPart} ok`)).toBe('posted to https://hooks.example.test/services/T0001/B0002/[redacted] ok');
+  });
+
+  it('should mask a long random string with slashes when it is not inside a web address', () => {
+    expect(redactText('value abcD3fGh/ijK9lmN/opQ7rsT/uvWxYz12/345 end')).toBe('value [redacted] end');
+  });
+
+  it('should still mask a full 40-character commit hash when it cannot be told apart from an older hex token', () => {
+    expect(redactText('commit 8cb57cf1a2b3c4d5e6f708192a3b4c5d6e7f8091 ok')).toBe('commit [redacted] ok');
+  });
+
   it('should cut a long string when it exceeds the per-string limit', () => {
     expect(redactText('a'.repeat(600))).toBe(`${'a'.repeat(500)}…`);
   });
@@ -40,6 +108,17 @@ describe('redactPayload', () => {
     expect(redactPayload({ apiKey: 'plain', nested: { client_secret: 'x', Authorization: 'y', userEmail: 'z' } })).toEqual({
       apiKey: '[redacted]',
       nested: { client_secret: '[redacted]', Authorization: '[redacted]', userEmail: '[redacted]' },
+    });
+  });
+
+  it('should drop the whole value when the key names a personal access token', () => {
+    expect(redactPayload({ AZURE_DEVOPS_PAT: 'plain', adoPat: 'plain', 'vcs-pat': 'plain', path: 'src/a.ts', patch: 'diff', compat: 'yes' })).toEqual({
+      AZURE_DEVOPS_PAT: '[redacted]',
+      adoPat: '[redacted]',
+      'vcs-pat': '[redacted]',
+      path: 'src/a.ts',
+      patch: 'diff',
+      compat: 'yes',
     });
   });
 

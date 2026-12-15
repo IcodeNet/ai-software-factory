@@ -5,28 +5,84 @@ export const REDACTED = '[redacted]';
 /** Key names whose values are dropped whole, whatever they hold. Matched after removing `_` and `-` and lower-casing. */
 const SECRET_KEY = /(secret|token|password|passwd|passphrase|apikey|authorization|auth|cookie|credential|privatekey|signature|session|email)/;
 
+/**
+ * Known vendor token shapes, masked whether or not they hold a digit. They match the shapes the secret-scan hook
+ * (`.agents/hooks/secret-scan.sh`) and the review gate (`src/adapters/decision/keyword.ts`) reject, plus Azure DevOps
+ * personal access tokens (PATs): the older 52-character lower-case form and the newer 84-character form with `AZDO` in it.
+ */
+const KNOWN_TOKEN_RULES: readonly RegExp[] = [
+  /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
+  /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+  /\b[A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4}\b/g,
+  /\b[a-z2-7]{52}\b/g,
+];
+
+/** Words that end a setting's name when its value is a secret, in any case, with or without a prefix such as `VCS_` or `client-`. */
+const SECRET_NAME = 'secret|token|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key';
+
+/**
+ * `NAME=value` and `NAME: value` where NAME names a secret. The first rule takes `VCS_TOKEN=`, `webhook_secret:`,
+ * `MODEL_LOW_API_KEY=` and the bare words. The second takes upper-case setting names that end in `_KEY`, `_PAT` or
+ * `_CREDENTIAL(S)`, such as `AZURE_DEVOPS_PAT=`; it is case-sensitive so ordinary words like `monkey:` or `sort_key=` stay.
+ */
+const ASSIGNMENT_RULES: readonly RegExp[] = [
+  new RegExp(`\\b(?:[A-Za-z0-9]+[_-])*(?:${SECRET_NAME})["']?\\s*[:=]\\s*\\S+`, 'gi'),
+  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:KEY|PAT|CREDENTIALS?)["']?\s*[:=]\s*\S+/g,
+];
+
 /** Patterns inside free text. Order matters: the specific shapes run before the generic long-token rule. */
 const TEXT_RULES: readonly RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
   /(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/g,
+  ...ASSIGNMENT_RULES,
+  ...KNOWN_TOKEN_RULES,
   /\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g,
   /\b[A-Za-z][A-Za-z0-9_-]{1,10}_[A-Za-z0-9]{16,}\b/g,
-  /\b(?:secret|token|password|passwd|api[_-]?key|access[_-]?key)\s*[:=]\s*\S+/gi,
   /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
-  /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{32,}={0,2}/g,
 ];
+
+/** Long random strings (32+ characters with a letter and a digit), such as keys with no known prefix. Runs last. */
+const LONG_TOKEN = /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{32,}={0,2}/g;
+
+/** One part of a web address path that still looks random: 20+ characters with a letter and a digit (a webhook secret, for example). */
+const RANDOM_PATH_PART = /^(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9+_-]{20,}={0,2}$/;
+
+/**
+ * Inside a web address, a long run of `/`-separated words is a path such as `com/IcodeNet/repo/pull/25`, not one key.
+ * There only the parts that still look random are masked, so links stay readable. Elsewhere the whole run is masked.
+ */
+function maskLongToken(match: string, offset: number, whole: string): string {
+  const wordStart = Math.max(whole.lastIndexOf(' ', offset), whole.lastIndexOf('\n', offset), whole.lastIndexOf('\t', offset)) + 1;
+  const inWebAddress = match.includes('/') && whole.slice(wordStart, offset).includes('://');
+  if (!inWebAddress) return REDACTED;
+  return match
+    .split('/')
+    .map((part) => (RANDOM_PATH_PART.test(part) ? REDACTED : part))
+    .join('/');
+}
 
 const MAX_DEPTH = 6;
 const MAX_ARRAY_ITEMS = 50;
 const MAX_STRING_CHARS = 500;
 
+/** Key names that end in a personal access token marker (`AZURE_DEVOPS_PAT`, `vcs-pat`, `adoPat`). Kept apart so `path` and `patch` are not caught. */
+const PAT_KEY = [/(?:^|[_-])pat$/i, /[a-z0-9]Pat$/];
+
 function normaliseKey(key: string): string {
   return key.replace(/[_-]/g, '').toLowerCase();
 }
 
+function isSecretKey(key: string): boolean {
+  return SECRET_KEY.test(normaliseKey(key)) || PAT_KEY.some((rule) => rule.test(key));
+}
+
 export function redactText(text: string): string {
-  const masked = TEXT_RULES.reduce((current, rule) => current.replace(rule, REDACTED), text);
+  const masked = TEXT_RULES.reduce((current, rule) => current.replace(rule, REDACTED), text).replace(LONG_TOKEN, maskLongToken);
   return masked.length > MAX_STRING_CHARS ? `${masked.slice(0, MAX_STRING_CHARS)}…` : masked;
 }
 
@@ -36,7 +92,7 @@ function redactValue(value: unknown, depth: number): unknown {
   if (depth >= MAX_DEPTH) return REDACTED;
   if (Array.isArray(value)) return value.slice(0, MAX_ARRAY_ITEMS).map((item) => redactValue(item, depth + 1));
   if (typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, SECRET_KEY.test(normaliseKey(key)) ? REDACTED : redactValue(inner, depth + 1)]));
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, isSecretKey(key) ? REDACTED : redactValue(inner, depth + 1)]));
   }
   return undefined;
 }
