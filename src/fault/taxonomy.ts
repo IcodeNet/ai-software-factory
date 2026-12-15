@@ -53,3 +53,8 @@ export function classifyStop(cause: StopCause, reason: string): Fault {
 }
 
 export const FAULT_CODES: readonly string[] = [...RULES.map((rule) => rule.fault.code), UNKNOWN_FAULT.code];
+
+/** The fixed fault for a code, so a report can explain a stored code without the reason text; undefined for an unknown code. */
+export function faultForCode(code: string): Fault | undefined {
+  return code === UNKNOWN_FAULT.code ? UNKNOWN_FAULT : RULES.find((rule) => rule.fault.code === code)?.fault;
+}

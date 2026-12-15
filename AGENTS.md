@@ -13,7 +13,7 @@ npm run lint               # oxlint src; warnings fail it too (--deny-warnings)
 npm test                   # vitest run
 npm run build              # dist/; `npm run doctor` runs the built bundle
 npm run dev                # gateway with reload
-npm run factory -- doctor  # set up and check: also `config show|check|schema|init|set|unset`, `definition validate|schema`, `demo` and `mcp` (read-only MCP server on stdio; run as `npm run --silent factory -- mcp`)
+npm run factory -- doctor  # set up and check: also `config show|check|schema|init|set|unset`, `definition validate|schema`, `improve propose`, `demo` and `mcp` (read-only MCP server on stdio; run as `npm run --silent factory -- mcp`)
 npm run sample:ticket      # offline end-to-end run, no keys needed
 npm run replay:golden      # 5 invented tickets; exits 1 if an outcome changes
 npm run hooks:install      # git hooks from .agents/hooks
@@ -41,6 +41,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | The setup and monitor pages (`factory ui`) | ADRs 0081 and 0083; `ui/src/`, `ui/static/`, `src/ui/server.ts`; `npm run ui:check` |
 | Scheduled gap scans | ADR 0084; `src/scan/`, `src/ports/scanner.ts`; settings `SCAN_*` |
 | Self-improvement (agent scan, draft or auto) | ADR 0107; `src/scan/agent-scanner.ts`, `src/scan/queue-ticket.ts`, `personas/improver.md`; `SELF_IMPROVE_MODE` |
+| Proposals to change `factory.json` from repeated failures (`improve propose`) | ADR 0135; `src/improve/`, `src/cli/commands/improve.ts`; `docs/guide/improvement-proposals.md` |
 | Run cost, agent cost or the spending limit | ADRs 0100, 0101, 0104 and 0106; `src/cost/`, `docs/runbooks/cost-tracking.md`; `COST_*` |
 | The commit author the factory uses | ADR 0102; `src/vcs/git-workspace.ts`; `COMMIT_AUTHOR_NAME`, `COMMIT_AUTHOR_EMAIL` |
 | The look of the pages (colours, logo) | ADR 0105; `ui/static/tokens.css`, `ui/static/app.css`, `src/ui/contrast.test.ts` |

@@ -8,6 +8,7 @@ import { definitionSchema, definitionValidate } from './commands/definition';
 import { demoCommand } from './commands/demo';
 import { doctorCommand } from './commands/doctor';
 import { helpCommand } from './commands/help';
+import { improveProposeCommand } from './commands/improve';
 import { mcpCommand } from './commands/mcp';
 import { prFixCommand, prStatusCommand } from './commands/pr';
 import { resumeCommand } from './commands/resume';
@@ -31,6 +32,7 @@ const OPTIONS = {
   vcs: { type: 'string' },
   decision: { type: 'string' },
   'repo-path': { type: 'string' },
+  days: { type: 'string' },
 } as const;
 
 /** Shortcut flags for `config init`, each mapped to the setting it fills. */
@@ -98,6 +100,9 @@ const HANDLERS: Record<string, Handler> = {
   doctor: exact(1, 'doctor', (cli) => doctorCommand(cli.context)),
   demo: exact(1, 'demo', (cli) => demoCommand(cli.context)),
   resume: exact(1, 'resume --ticket FILE', (cli) => resumeCommand(cli.context, { ticket: cli.values.ticket, from: cli.values.from, job: cli.values.job })),
+  improve: exact(2, 'improve propose [--days N]', (cli) =>
+    cli.words[1] === 'propose' ? improveProposeCommand(cli.context, { days: cli.values.days }) : Promise.reject(new UsageError(`unknown improve command "${cli.words[1] ?? ''}"; use propose`, 'npm run factory -- help')),
+  ),
   scan: exact(2, 'scan run', (cli) => (cli.words[1] === 'run' ? scanRunCommand(cli.context) : Promise.reject(new UsageError(`unknown scan command "${cli.words[1] ?? ''}"; use run`, 'npm run factory -- help')))),
   pr: exact(2, 'pr status --pr N | pr fix --ticket FILE --pr N', (cli) => {
     if (cli.words[1] === 'status') return prStatusCommand(cli.context, { pr: cli.values.pr });
