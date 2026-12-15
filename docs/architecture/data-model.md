@@ -21,7 +21,7 @@ The same file also holds `job_ledger` and `delivery_ids` ([ADR 0050](../decision
 | `use_count` | INTEGER | How many times a search handed this lesson out. |
 | `last_used_at` | TEXT | When it was last handed out; drives the 30-day stale rule. |
 | `helped_count` | INTEGER | How many tickets given this lesson then pushed their change ([ADR 0112](../decisions/0112-lessons-in-repair-and-review.md)). |
-| `missed_count` | INTEGER | How many tickets given this lesson were still held after failing checks. At 3 misses, with no more helps than misses, the status becomes `retired` and recall skips it ([ADR 0117](../decisions/0117-retire-lessons-that-keep-missing.md)). |
+| `missed_count` | INTEGER | How many tickets given this lesson were still held after failing checks. A stop before the agent worked (failed prepare, failing baseline check, plan stop) does not count. At 3 misses, with no more helps than misses, the status becomes `retired` and recall skips it ([ADR 0117](../decisions/0117-retire-lessons-that-keep-missing.md)). |
 
 ## `episodes_fts` index
 

@@ -45,7 +45,8 @@ export interface AgentUsage {
 
 export type AgentRunResult =
   | { status: 'ok'; output?: string; usage?: AgentUsage }
-  | { status: 'failed'; reason: string; retryable: boolean }
+  /** `notStarted` means the agent program itself could not be launched (missing or misconfigured), so it did no work. */
+  | { status: 'failed'; reason: string; retryable: boolean; notStarted?: true }
   | { status: 'timed_out'; reason: string }
   | { status: 'policy_refused'; reason: string };
 

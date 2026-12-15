@@ -13,6 +13,8 @@ export interface ReviewResult {
   findings?: ReviewFinding[];
   /** One line per reviewer on a panel: who, what they said, how many findings. Labels and counts only, so it may go into run events. */
   verdicts?: ReviewerVerdict[];
+  /** A reviewer's agent program could not be launched (missing, or refused by the spending limit), so no review happened. */
+  notStarted?: true;
 }
 
 export interface ReviewerVerdict {
