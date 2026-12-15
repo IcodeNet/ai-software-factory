@@ -1,0 +1,18 @@
+{
+  "ticket": {
+    "id": "GOLD-3",
+    "title": "Access request for the staging dashboard",
+    "description": "Please grant the new starter access to the staging dashboard before the onboarding meeting.",
+    "acceptanceCriteria": "The new starter can sign in"
+  },
+  "repo": { "check.js": "console.log('check passed');\n" },
+  "verify": "node check.js",
+  "agentAttempts": [],
+  "expected": {
+    "triage": { "needsCode": false, "routing": "skip" },
+    "status": "ignored",
+    "repairTiers": [],
+    "reviews": [],
+    "lessonsDistilled": 0
+  }
+}

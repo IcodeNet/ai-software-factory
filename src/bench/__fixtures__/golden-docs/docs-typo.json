@@ -1,0 +1,22 @@
+{
+  "ticket": {
+    "id": "GOLD-1",
+    "title": "Fix typo in README",
+    "description": "The README says 'recieve' instead of 'receive'.",
+    "acceptanceCriteria": "README.md spells receive correctly and check.js passes"
+  },
+  "repo": {
+    "README.md": "Services recieve events.\n",
+    "check.js": "const fs = require('node:fs');\nif (fs.readFileSync('README.md', 'utf8').includes('recieve')) { console.error('typo still present'); process.exit(1); }\nconsole.log('check passed');\n"
+  },
+  "verify": "node check.js",
+  "agentAttempts": [{ "README.md": "Services receive events.\n" }],
+  "expected": {
+    "triage": { "needsCode": true, "routing": "low" },
+    "status": "branch_pushed",
+    "attempts": 1,
+    "repairTiers": [],
+    "reviews": [true],
+    "lessonsDistilled": 0
+  }
+}

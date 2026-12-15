@@ -16,6 +16,7 @@ npm run dev                # gateway with reload
 npm run factory -- doctor  # set up and check: also `config show|check|schema|init|set|unset`, `definition validate|schema`, `improve propose [--open-pr]`, `demo` and `mcp` (read-only MCP server on stdio; run as `npm run --silent factory -- mcp`)
 npm run sample:ticket      # offline end-to-end run, no keys needed
 npm run replay:golden      # 5 invented tickets; exits 1 if an outcome changes
+npm run factory -- bench   # the golden tickets under the defaults, each --definition and each --overlay; table or --json, --out saves it
 npm run hooks:install      # git hooks from .agents/hooks
 npm run build:ui           # the browser pages into dist/ui; `npm run ui` refuses to start without it
 npm run typecheck:ui       # tsc for ui/
@@ -58,6 +59,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | Putting ticket, defect or signal text into a prompt | ADR 0127; `untrustedBlock` in `src/lib/untrusted-text.ts` |
 | The factory definition (`factory.json`) | ADR 0126; `docs/architecture/factory-definition.md`; `src/definition/` (`apply.ts` is the merge), `src/cli/commands/definition.ts`; `FACTORY_DEFINITION` |
 | Which settings file the gateway reads | `src/lib/load-env.ts` (shell, then `.env`, then `FACTORY_DEFINITION`; `factory.env` is no longer read, ADR 0122) |
+| Benchmarks and golden replay (`factory bench`, `replay:golden`) | ADR 0136; `docs/guide/benchmarks.md`, `docs/runbooks/golden-replay.md`; `src/bench/`, `src/cli/commands/bench.ts` |
 | Local stand-ins for manual testing | ADR 0082; `src/standins/`, `scripts/standins.ts` |
 | A human gate | `docs/architecture/human-gates.md`; `src/gate/` |
 | The risk-capture workflow | `docs/architecture/risk-capture.md`; `src/risk/` |

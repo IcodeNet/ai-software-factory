@@ -51,6 +51,10 @@ FAIL  gold-4-unfixable.json
 | `gold-4-unfixable.json` | Permission error: quarantined at once, no retry. |
 | `gold-5-never-converges.json` | Three failed attempts, then quarantined. |
 
+## Compare setups
+
+`npm run factory -- bench` runs the same tickets under the defaults and under each `--definition` or `--overlay` you give, and prints the figures side by side. See [Benchmarks](../guide/benchmarks.md) and ADR 0136. The replay code lives in `src/bench/golden.ts`.
+
 ## Add a ticket
 
 Copy a file, change it, run the replay, and commit it once it passes. Keep the text invented. Never paste a real ticket.
