@@ -7,6 +7,8 @@ import { TicketForm } from './ticket-form';
 import { Icon } from './icons';
 import { ScansPanel } from './scans-panel';
 import { WaitingPanel } from './waiting-panel';
+import { MetricsPanel } from './metrics-panel';
+import { metricsFromResponse, type MetricsView } from './metrics';
 import { inboxFromResponse, type InboxResponse } from './inbox';
 import { TicketTrail } from './ticket-trail';
 import { scansFromResponse, type ScansResponse } from './scans';
@@ -27,6 +29,7 @@ export function DashboardPage(): ReactElement {
   const [scans, setScans] = useState<ScansResponse | undefined>();
   const [inbox, setInbox] = useState<InboxResponse | undefined>();
   const [inboxError, setInboxError] = useState<string | undefined>();
+  const [metrics, setMetrics] = useState<{ view?: MetricsView | undefined; error?: string | undefined } | undefined>();
   const [banner, setBanner] = useState<Banner | undefined>();
   const [now, setNow] = useState(() => Date.now());
 
@@ -45,6 +48,16 @@ export function DashboardPage(): ReactElement {
     setInboxError(inboxResult.ok ? undefined : inboxResult.error.error);
   }, [state]);
 
+  /** Heavier than the job list, so it is read when the page opens and on Refresh, not every 10 seconds. */
+  const loadMetrics = useCallback(async () => {
+    const result = await apiRequest<unknown>('GET', '/api/monitor/metrics/summary?days=30');
+    setMetrics(result.ok ? { view: metricsFromResponse(result.data) } : { error: result.error.error });
+  }, []);
+
+  useEffect(() => {
+    void loadMetrics();
+  }, [loadMetrics]);
+
   useEffect(() => {
     void load();
     const timer = window.setInterval(() => void load(), REFRESH_MS);
@@ -58,10 +71,17 @@ export function DashboardPage(): ReactElement {
     <section aria-labelledby="dashboard-heading" className="dashboard">
       <h2 id="dashboard-heading">Dashboard</h2>
       {(inbox !== undefined || inboxError !== undefined) && <WaitingPanel inbox={inbox} now={now} error={inboxError} />}
+      {metrics !== undefined && <MetricsPanel metrics={metrics.view} error={metrics.error} />}
       <ServicesPanel />
       <TicketForm />
       <div className="toolbar">
-        <button type="button" onClick={() => void load()}>
+        <button
+          type="button"
+          onClick={() => {
+            void load();
+            void loadMetrics();
+          }}
+        >
           Refresh
         </button>
         <span className="count">Updates every 10 seconds</span>

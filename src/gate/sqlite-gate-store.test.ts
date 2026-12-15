@@ -175,6 +175,20 @@ describe('SqliteGateStore expiry', () => {
   });
 });
 
+describe('SqliteGateStore.answeredBetween', () => {
+  it('should count gates a person answered and leave out an expiry when both happened in the window', async () => {
+    const gates = makeStore();
+    await gates.open(makeMockGateInput({ id: 'g-1' }));
+    await gates.open(makeMockGateInput({ id: 'g-2' }));
+    await gates.decide('g-1', makeMockApprover(), { kind: 'approve', itemId: 'proposal' });
+    await gates.confirm('g-1', makeMockApprover());
+    clock = LATER;
+    await gates.expireDue();
+
+    expect(gates.answeredBetween('2026-10-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')).toBe(1);
+  });
+});
+
 describe('SqliteGateStore listing and audit', () => {
   it('should list open and decided gates when some are pending', async () => {
     const gates = makeStore();

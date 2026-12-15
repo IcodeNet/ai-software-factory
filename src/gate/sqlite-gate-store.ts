@@ -207,6 +207,11 @@ export class SqliteGateStore implements GateStore {
     return this.db.prepare<[], AuditRow>(`SELECT ${AUDIT_COLUMNS} FROM gate_audit ORDER BY seq`).all().map(toAuditEntry);
   }
 
+  /** Gates a person decided, confirmed or rejected in the window; an expiry is written by `system` and is not counted. */
+  answeredBetween(fromIso: string, toIso: string): number {
+    return this.db.prepare<[string, string], { count: number }>(`SELECT COUNT(DISTINCT gate_id) AS count FROM gate_audit WHERE who <> 'system' AND at >= ? AND at <= ?`).get(fromIso, toIso)?.count ?? 0;
+  }
+
   async expireDue(): Promise<string[]> {
     const due = this.db.prepare<[string], { id: string }>(`SELECT id FROM gates WHERE state IN ('open', 'decided') AND expires_at <= ? ORDER BY expires_at`).all(this.now().toISOString());
     return due.filter((row) => this.expireIfDue(row.id)).map((row) => row.id);

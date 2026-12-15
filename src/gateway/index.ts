@@ -161,7 +161,7 @@ function main(): void {
     bodyLimit: config.REQUEST_BODY_LIMIT,
     isReady: () => !shuttingDown && repoReady && memory.isHealthy(),
     templates: intake.templates,
-    events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress(), metrics: { jobs: durability.ledger, runEvents: intake.eventLog, costs: config.COST_PRICING_PATH === undefined ? undefined : cost, retention: { jobsDays: config.JOB_LEDGER_ENABLED ? config.JOB_LEDGER_RETENTION_DAYS : undefined, eventsDays: config.EVENTS_RETENTION_DAYS } } },
+    events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress(), metrics: { jobs: durability.ledger, runEvents: intake.eventLog, gates: edges.gates, costs: config.COST_PRICING_PATH === undefined ? undefined : cost, retention: { jobsDays: config.JOB_LEDGER_ENABLED ? config.JOB_LEDGER_RETENTION_DAYS : undefined, eventsDays: config.EVENTS_RETENTION_DAYS } } },
     inbound: { sources: edges.sources, submit: edges.submitEvent },
     extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), ...inboxRouters({ gates: edges.gates, jobs: durability.ledger }, intake.events?.readToken), ...prTemplatesRouters(config.PR_TEMPLATES_DIR, intake.events?.readToken)],
     intake: durability.intake,

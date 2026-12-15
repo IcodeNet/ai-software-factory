@@ -48,8 +48,8 @@ export interface EdgeWiring {
   scanRouter: Router;
   /** Stops live runs; empty unless GATE_APPROVE_TOKEN is set. */
   stopRouter: Router;
-  /** Read by the `/inbox` route for the gates waiting on a person. */
-  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint'>;
+  /** Read by the `/inbox` route for the gates waiting on a person, and by `/metrics/summary` for the gates a person answered. */
+  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween'>;
   close: () => void;
 }
 

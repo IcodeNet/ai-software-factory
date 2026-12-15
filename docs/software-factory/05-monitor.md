@@ -10,7 +10,7 @@
 | What is a run doing right now, and what did it do? | Console **Monitor** (live steps, replay slider); `GET /events`, `/runs`, `/runs/:id` | `EVENTS_READ_TOKEN`, same value for gateway and console |
 | Why did a ticket stop? | The ticket's step trail on the Dashboard: the failed step, the fault code and one sentence of what to do | — |
 | Is the setup still healthy? | Console **Doctor**; `npm run factory -- doctor` | — |
-| Over the last N days: how much was delivered, how long did it take, what did each change cost? | `GET /metrics/summary?days=30` (JSON, read-only; see [Metrics summary](#metrics-summary)) | `EVENTS_READ_TOKEN`; cost figures need `COST_PRICING_PATH` |
+| Over the last N days: how much was delivered, how often did a person step in, how long did each step take, what did each change cost? | Console **Dashboard**, "Last 30 days" panel; `GET /metrics/summary?days=30` (JSON, read-only; see [Metrics summary](#metrics-summary)) | `EVENTS_READ_TOKEN`; cost figures need `COST_PRICING_PATH` |
 | What is it costing? | Console **Cost** (by day, week or month; agents vs the factory's own calls; limit used); `npm run cost:report` | a price list (`COST_PRICING_PATH`) |
 | Who approved what? | Gate audit log; `npm run audit:export` | `GATE_APPROVE_TOKEN` |
 | Which steps are switched on? | Console **Pipeline** | — |
@@ -19,7 +19,7 @@ Screen by screen: [The console](../guide/screens.md). Logs are structured JSON l
 
 ## What to watch each week
 
-1. **Delivered share:** finished tickets that left a branch or pull request you can use. The Dashboard shows it for the newest 50 jobs it loads; `GET /metrics/summary` gives it over the whole window.
+1. **Delivered share and autonomy:** finished tickets that left a branch or pull request you can use, and the share that did so with no person stepping in. The Dashboard's Delivered line counts the newest 50 jobs it loads; its Last 30 days panel and `GET /metrics/summary` cover the whole window.
 2. **Needs a person:** the "Waiting on you" panel lists gates, quarantined runs and runs held for change risk, oldest first. Each should have an owner and a decision.
 3. **Repeat faults:** the same fault code again and again usually means a setup gap (a red baseline, a missing install step) rather than a bad ticket.
 4. **Cost per run and the spending limit:** the Cost screen.
@@ -47,13 +47,18 @@ curl -s -H "Authorization: Bearer $EVENTS_READ_TOKEN" "http://127.0.0.1:3000/met
 | `delivered` | `count` and `share` of finished tickets that are done with a pull request or a pushed branch. "No changes" and holds do not count; defects, alerts, changes and signals are left out. The Dashboard's Delivered filter uses the same rule | job ledger result line |
 | `quarantined`, `heldAtGate` | quarantined jobs; runs whose last event is a gate wait | job ledger; run events |
 | `attempts` | finished runs, median tries per run (the highest try count of any step), and `repairedShare`: finished runs that succeeded but needed a repair (more than one try) | run events |
-| `cycleTime` | median minutes from accepted to finished for tickets, and `stepMedianMinutes` per step (first start to last end) | job ledger; run events |
-| `cost` | `currency`, `total`, `runs`, `medianPerRun`, `medianPerDeliveredChange`, `estimatedShare` | run costs |
-| `autonomy` | always `null`: it needs merge data from the code host, and the factory never merges | — |
+| `cycleTime` | `medianMinutes`: median minutes from accepted to finished for tickets. `steps`: per step, `medianMinutes`, `p90Minutes` (the 90th percentile: nine in ten runs took at most this many minutes) and `runs` (how many runs were timed), each from the step's first start to its last end in one run. `stepMedianMinutes` repeats the medians for older readers | job ledger; run events |
+| `cost` | `currency` (the price list's, for example `USD`), `total`, `runs`, `medianPerRun`, `medianPerDeliveredChange` (all runs of one delivered ticket added up, then the median), `estimatedShare`, and `mostExpensive`: the 5 costliest runs, each with `runId`, `ticket` (the job key), `title`, `amount` and `link` (the pull request, when there is one) | run costs; job ledger |
+| `autonomy` | `finished` (finished tickets, once per job key), `handsOff` (of those, delivered on their only row with no gate wait and no resume) and `rate` (`handsOff` / `finished`, from 0 to 1). Steering notes are not stored, so they are not seen | job ledger; run events |
+| `interventions` | how often a person stepped in: `gateDecisions` (gates a person decided, confirmed or rejected; an expiry does not count), `resumes` (`factory resume` runs), `quarantines` (jobs stopped for a person), `steers` (always `null`: steering notes are not stored) | gate audit; job ledger |
 | `coverage`, `partial` | days each source still holds (`jobsDays`, `runsDays`, `costDays`), and whether any figure used part of the data | retention settings; event read limit |
 | `reasons` | why a figure is null or partial, keyed by its path, for example `"cost": "cost tracking is off (COST_PRICING_PATH)"` | — |
 
-The window cannot reach past what is kept: finished jobs leave the ledger after `JOB_LEDGER_RETENTION_DAYS` and events after `EVENTS_RETENTION_DAYS`; a longer window says so in `coverage` and `reasons`. At most 100 000 run events are read, the newest first. The console does not show these figures yet.
+The window cannot reach past what is kept: finished jobs leave the ledger after `JOB_LEDGER_RETENTION_DAYS` and events after `EVENTS_RETENTION_DAYS`; a longer window says so in `coverage` and `reasons`. At most 100 000 run events are read, the newest first.
+
+**What counts as a person stepping in** ([ADR 0133](../decisions/0133-autonomy-interventions-and-step-times.md)): a gate wait on any of the job's runs, a `factory resume` of it, or the same job key sent again in the window. **What cannot be timed:** time in the queue before a run starts, time waiting at a gate (the step ends in a later run, so it is left out), and the pull request's review and merge on the code host. Review runs inside the verify step.
+
+**On the Dashboard.** The "Last 30 days" panel, below "Waiting on you", shows four tiles: *Delivered hands-off* (autonomy as a percentage, with "5 of 8 finished tickets"), *Times a person stepped in* (the sum, then each kind), *Typical cost per delivered change* (the median, in the price list's currency) and *Typical time to finish a ticket* (the median, in minutes or hours). Below them, a time-per-step table (typical, slow = 9 in 10 runs took at most this, runs timed) and the most expensive runs with their title and pull request. A figure that cannot be worked out shows a dash and "Not known:" with the reason. The panel is read when the page opens and when you press Refresh.
 
 ## Waiting on you
 
@@ -82,4 +87,4 @@ The inbox only reads. Approving or rejecting still happens on the gate routes. A
 
 ## Planned
 
-Autonomy (the share of merged pull requests that needed no human code change, which needs merge data from the code host), Last 30 days tiles on the Dashboard, the most expensive changes listed, and run-level scorer results. HQ reading the inbox for its approval queue is next. See [How we build it](02-how-we-build-it.md#where-it-is-going).
+Merged without changes (the share of merged pull requests that needed no human code change, which needs merge data from the code host), storing steering notes so they can be counted, and run-level scorer results. HQ reading the inbox for its approval queue is next. See [How we build it](02-how-we-build-it.md#where-it-is-going).

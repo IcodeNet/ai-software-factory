@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { makeMockWindowJob } from './__mocks__/makeMockWindowJob.mock';
 import { makeMockRunCostRow } from './__mocks__/makeMockRunCostRow.mock';
 import { makeMockRunEvent } from './__mocks__/makeMockRunEvent.mock';
-import { AUTONOMY_REASON, median, summariseMetrics, type MetricsInput } from './summary';
+import { median, p90, STEERS_REASON, summariseMetrics, type MetricsInput } from './summary';
 
 const WINDOW = { from: new Date('2026-11-03T00:00:00.000Z'), to: new Date('2026-12-03T00:00:00.000Z'), days: 30 };
 const EMPTY: MetricsInput = { ...WINDOW, jobs: [], events: [], eventsTruncated: false, costs: [] };
@@ -40,6 +40,16 @@ describe('median', () => {
 
   it('should give null when there are no values', () => {
     expect(median([])).toBeNull();
+  });
+});
+
+describe('p90', () => {
+  it('should give the value nine in ten are at or below when there are ten values', () => {
+    expect(p90([10, 1, 2, 3, 4, 5, 6, 7, 8, 9])).toBe(9);
+  });
+
+  it('should give null when there are no values', () => {
+    expect(p90([])).toBeNull();
   });
 });
 
@@ -97,6 +107,7 @@ describe('summariseMetrics', () => {
     const summary = summariseMetrics({ ...EMPTY, events: [...HEALED_RUN, ...CLEAN_RUN] });
 
     expect(summary.cycleTime.stepMedianMinutes).toEqual({ verify: 6 });
+    expect(summary.cycleTime.steps).toEqual({ verify: { medianMinutes: 6, p90Minutes: 10, runs: 2 } });
   });
 
   it('should count a run as held at a gate when its last event is a gate wait', () => {
@@ -141,7 +152,19 @@ describe('summariseMetrics', () => {
 
     const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, PUSHED, HELD], costs });
 
-    expect(summary.cost).toEqual({ currency: 'USD', total: 1.05, runs: 4, medianPerRun: 0.225, medianPerDeliveredChange: 0.425, estimatedShare: 0.25 });
+    expect(summary.cost).toMatchObject({ currency: 'USD', total: 1.05, runs: 4, medianPerRun: 0.225, medianPerDeliveredChange: 0.425, estimatedShare: 0.25 });
+  });
+
+  it('should list the costliest runs first with the title and pull request of their job when runs were priced', () => {
+    const costs = [makeMockRunCostRow({ runId: 'ticket-to-pr:ACME-3:c1', amount: 0.2 }), makeMockRunCostRow(), makeMockRunCostRow({ runId: 'ticket-to-pr:GONE-1:d1', amount: 0.1 })];
+
+    const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, HELD], costs });
+
+    expect(summary.cost?.mostExpensive).toEqual([
+      { runId: 'ticket-to-pr:ACME-1:a1', ticket: 'ACME-1', title: 'Add greet helper', amount: 0.5, link: 'https://example.test/acme/widgets/pull/7' },
+      { runId: 'ticket-to-pr:ACME-3:c1', ticket: 'ACME-3', title: 'Add greet helper', amount: 0.2, link: null },
+      { runId: 'ticket-to-pr:GONE-1:d1', ticket: 'GONE-1', title: null, amount: 0.1, link: null },
+    ]);
   });
 
   it('should give null cost with a reason when cost tracking is off', () => {
@@ -158,11 +181,30 @@ describe('summariseMetrics', () => {
     expect(summary.reasons.cost).toBe('runs in the window were priced in more than one currency');
   });
 
-  it('should leave autonomy null with the merge-data reason when any summary is made', () => {
-    const summary = summariseMetrics(EMPTY);
+  it('should count a finished ticket as hands-off only when it delivered on its only row with no gate wait', () => {
+    const resent = [makeMockWindowJob({ id: 'job-7', key: 'ACME-7', state: 'quarantined', result: 'held (VERIFY_FAILED): red' }), makeMockWindowJob({ id: 'job-8', key: 'ACME-7', createdAt: '2026-11-21T09:00:00.000Z' })];
+    const resumed = makeMockWindowJob({ id: 'job-9', key: 'ACME-9', source: 'factory-resume' });
+    const gated = makeMockWindowJob({ id: 'job-10', key: 'ACME-10' });
+    const gateWait = makeMockRunEvent({ runId: 'ticket-to-pr:ACME-10:e1', type: 'gate.waiting', step: 'approve', payload: {} });
 
-    expect(summary.autonomy).toBeNull();
-    expect(summary.reasons.autonomy).toBe(AUTONOMY_REASON);
+    const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, HELD, RUNNING, ...resent, resumed, gated], events: [gateWait] });
+
+    expect(summary.autonomy).toEqual({ finished: 5, handsOff: 1, rate: 0.2 });
+  });
+
+  it('should count each kind of intervention and say steering notes are not stored when a summary is made', () => {
+    const resumed = makeMockWindowJob({ id: 'job-9', key: 'ACME-3', source: 'factory-resume' });
+
+    const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, HELD, resumed], gatesAnswered: 2 });
+
+    expect(summary.interventions).toEqual({ gateDecisions: 2, steers: null, quarantines: 1, resumes: 1 });
+    expect(summary.reasons['interventions.steers']).toBe(STEERS_REASON);
+  });
+
+  it('should give null autonomy and interventions with a reason when the job ledger is off', () => {
+    const summary = summariseMetrics({ ...EMPTY, jobs: undefined });
+
+    expect([summary.autonomy, summary.interventions.resumes, summary.reasons.autonomy]).toEqual([null, null, 'the job ledger is off (JOB_LEDGER_ENABLED)']);
   });
 
   it('should echo the window when a summary is made', () => {

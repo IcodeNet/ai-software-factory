@@ -293,3 +293,7 @@ td.ok, td.fail, td.warn { white-space: nowrap; }
 .review-tile-name { font-weight: 700; }
 .review-tile-approved { color: var(--fx-success); border-color: var(--fx-success); background: var(--fx-success-soft); }
 .review-tile-rejected { color: var(--fx-danger); border-color: var(--fx-danger); background: var(--fx-danger-soft); }
+/* Last 30 days figures on the Dashboard. */
+.metric-tiles { grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); }
+.metric-tile { background: var(--fx-surface); border: 1px solid var(--fx-border); border-radius: var(--fx-radius); }
+.metric-costly { padding-left: 1.25rem; overflow-wrap: anywhere; }

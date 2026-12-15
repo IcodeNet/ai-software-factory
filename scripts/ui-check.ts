@@ -350,6 +350,12 @@ async function main(): Promise<void> {
       return equal(await open.eval("(()=>{const w=document.querySelector('.waiting'); return {heading:w.querySelector('h3').innerText, empty:w.innerText.includes('Nothing is waiting on you')}})()"), { heading: 'Waiting on you (0)', empty: true });
     });
 
+    await check('Dashboard: the Last 30 days panel reads the real metrics summary and shows a hands-off share once CHK-1 is delivered', async () => {
+      await open.eval("location.hash='#/dashboard'");
+      await open.waitFor("!!document.querySelector('.metrics .metric-tile')", 20000);
+      return equal(await open.eval("(()=>{const m=document.querySelector('.metrics'); return {heading:m.querySelector('h3').innerText, share:/^\\d+%$/.test(m.querySelector('.metric-tile .tile-count').innerText)}})()"), { heading: 'Last 30 days', share: true });
+    });
+
     const shots = process.env.UI_CHECK_SHOTS;
     if (shots !== undefined) fs.mkdirSync(shots, { recursive: true });
     /** Saves a screenshot when UI_CHECK_SHOTS is set. The shots are dark unless a check asks for the light theme. */

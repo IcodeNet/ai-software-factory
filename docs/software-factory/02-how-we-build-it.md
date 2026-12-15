@@ -53,9 +53,9 @@ The factory is being brought level with the best software factory platforms whil
 
 1. **Factory as code:** one versioned definition file for the repositories, workflows, agents, automations and limits, changed by pull request. `factory.json` has a schema, an example and `npm run factory -- definition validate`, and the gateway reads it at startup when `FACTORY_DEFINITION` names it, under the shell and `.env` ([factory-definition.md](../architecture/factory-definition.md)).
 2. **Stages as data:** workflows as a stage graph with checkpoints, including a plan or spec stage with a person. Design proposed in [ADR 0130](../decisions/0130-stages-as-data.md).
-3. **Measurement:** run-level scorers, autonomy and cycle-time figures, and benchmarks that compare models and agents on the same tickets (seeded from the golden replay).
+3. **Measurement:** run-level scorers, autonomy and cycle-time figures (autonomy, interventions, time per step and the costliest runs built: `GET /metrics/summary` and the Dashboard's Last 30 days panel, [ADR 0133](../decisions/0133-autonomy-interventions-and-step-times.md)), and benchmarks that compare models and agents on the same tickets (seeded from the golden replay).
 4. **Self-improvement:** repeated failures turn into proposed pull requests against the factory's own definition.
-5. **Back office:** one "waiting on you" inbox (read-only part built: `GET /inbox` and the Dashboard panel, [ADR 0132](../decisions/0132-waiting-on-you-inbox.md); HQ's approval queue reading it is next), autonomy and cost-per-PR cards, run trees and scorers in the console.
+5. **Back office:** one "waiting on you" inbox (read-only part built: `GET /inbox` and the Dashboard panel, [ADR 0132](../decisions/0132-waiting-on-you-inbox.md); HQ's approval queue reading it is next), autonomy and cost-per-PR cards (built, ADR 0133), run trees and scorers in the console.
 6. **Intake and write-back:** chat tools as sources, results posted back to the ticket (done for GitHub Issues, Jira and Azure Boards behind `TICKET_WRITE_BACK`, [ADR 0131](../decisions/0131-ticket-write-back.md)), watching the factory's own pull requests after they open, and a way for a local coding agent to hand work to the factory and take it back.
 7. **Scale:** parallel runs, container sandboxes, cached setup per repository and preview links.
 
