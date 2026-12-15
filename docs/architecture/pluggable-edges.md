@@ -122,6 +122,8 @@ Implementation status: built (`src/adapters/ticket/`, `src/adapters/notify/`).
 
 Every adapter redacts title and body text (`redactText`) before it writes or sends, as a second line behind the caller.
 
+Write-back (`TICKET_WRITE_BACK=on`, ADR 0131): after an event of kind `ticket` from `POST /sources/:id` finishes, `src/gateway/write-back.ts` posts one comment on the ticket it came from. `originTicketRef` in `src/adapters/ticket/index.ts` finds that ticket: `github-issues` reads the issue from the event's `origin` link, `stdout` prints under the correlation id, and `file` posts nothing because it only holds tickets it created.
+
 ## Gateway wiring
 
 Not done in this change: `src/gateway/**` is owned elsewhere. The lines to add are in the report for the parent and in ADR 0023.

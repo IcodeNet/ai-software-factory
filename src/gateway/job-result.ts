@@ -54,3 +54,25 @@ export function resultOf(outcome: unknown): string | undefined {
   const lines = runs.map(lineFor).filter((line): line is string => line !== undefined).slice(0, MAX_PARTS);
   return lines.length === 0 ? undefined : lines.join(' | ');
 }
+
+const HELD_NEXT_STEP = 'A person should look at the kept work and the run on the monitor page, then send the ticket again or close it.';
+
+/** One run as a short comment for its ticket. A held run gives the kept branch and the next step, never its reason, because a reason can quote check or agent output. */
+function writeBackLineFor(run: unknown): string | undefined {
+  if (!isRecord(run)) return undefined;
+  const outputs = isRecord(run.outputs) ? run.outputs : {};
+  const delivered = run.status === 'completed' ? (isRecord(outputs.dispatch) ? deliveredLine(outputs.dispatch) : undefined) : deliveredLine(run);
+  if (delivered !== undefined) return `Result: ${delivered}.`;
+  if (run.status !== 'quarantined' && run.status !== 'blocked') return undefined;
+  const kept = text(run.preserved) ?? text(run.branch);
+  const action = isRecord(run.fault) ? text(run.fault.action) : undefined;
+  const held = kept === undefined ? 'Result: held for a person to look at.' : `Result: held for a person to look at; the work is kept on branch ${kept}.`;
+  return `${held} Next step: ${action ?? HELD_NEXT_STEP}`;
+}
+
+/** The comment the factory posts on the ticket a job came from, or nothing when the job produced no result a person could follow. */
+export function writeBackText(outcome: unknown): string | undefined {
+  const runs = isRecord(outcome) && Array.isArray(outcome.results) ? outcome.results : [outcome];
+  const lines = runs.map(writeBackLineFor).filter((line): line is string => line !== undefined).slice(0, MAX_PARTS);
+  return lines.length === 0 ? undefined : ['The software factory finished work on this ticket.', ...lines].join('\n\n');
+}

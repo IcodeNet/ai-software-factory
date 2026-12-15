@@ -12,6 +12,7 @@ import { redactText } from '../../events/redact';
 import { describeCallFailure, HttpError, type FetchLike } from '../../lib/http';
 import type { DryRunDraft, TicketDraft, TicketPort, TicketRef, TicketUpdate } from '../../ports/ticket';
 import { TicketUnavailableError } from '../../ports/ticket';
+import type { WorkEvent } from '../../ports/work-event';
 
 export const GITHUB_ISSUES_TICKET_ID = 'github-issues';
 
@@ -43,6 +44,16 @@ export interface GithubIssuesTicketOptions {
 function issueBody(draft: Pick<TicketDraft, 'body' | 'priority' | 'parentRef' | 'correlationId'>): string {
   const meta = [draft.priority ? `Priority: ${draft.priority}` : '', draft.parentRef ? `Parent: ${draft.parentRef}` : '', `Correlation: ${draft.correlationId}`].filter((line) => line.length > 0);
   return `${redactText(draft.body)}\n\n---\n${meta.join('\n')}`;
+}
+
+const ISSUE_PAGE = /^https:\/\/github\.com\/([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})\/issues\/(\d{1,10})$/;
+
+/** The issue an event from the github-issues source came from, read from its origin link (kept after a restart, unlike the raw payload). */
+export function githubIssueRefOf(event: Pick<WorkEvent, 'source' | 'links'>): string | undefined {
+  if (event.source !== GITHUB_ISSUES_TICKET_ID) return undefined;
+  const origin = event.links.find((link) => link.rel === 'origin');
+  const match = origin === undefined ? null : ISSUE_PAGE.exec(origin.url);
+  return match?.[1] && match[2] ? `${match[1]}#${match[2]}` : undefined;
 }
 
 function splitRef(ref: string): { repo: string; number: string } {

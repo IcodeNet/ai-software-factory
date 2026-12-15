@@ -1,7 +1,8 @@
 import type { TICKET_ADAPTER_IDS } from '../../config/env';
 import type { TicketPort } from '../../ports/ticket';
+import type { WorkEvent } from '../../ports/work-event';
 import { FileTicketAdapter } from './file';
-import { GITHUB_ISSUES_TICKET_ID, GithubIssuesTicketAdapter } from './github-issues';
+import { GITHUB_ISSUES_TICKET_ID, GithubIssuesTicketAdapter, githubIssueRefOf } from './github-issues';
 import { StdoutTicketAdapter } from './stdout';
 
 export type TicketAdapterId = (typeof TICKET_ADAPTER_IDS)[number];
@@ -19,4 +20,15 @@ export function buildTicketAdapter(settings: TicketSettings): TicketPort {
     return new GithubIssuesTicketAdapter({ token: settings.TICKET_TOKEN });
   }
   return new FileTicketAdapter({ dir: settings.TICKET_DIR });
+}
+
+/**
+ * The ref, in the ticket adapter's own form, of the ticket an event came from; undefined when this adapter cannot
+ * comment there. `stdout` prints any ticket's comment; `file` only holds tickets it created itself.
+ */
+export function originTicketRef(adapter: TicketAdapterId, event: Pick<WorkEvent, 'kind' | 'source' | 'links' | 'correlationId'>): string | undefined {
+  if (event.kind !== 'ticket') return undefined;
+  if (adapter === GITHUB_ISSUES_TICKET_ID) return githubIssueRefOf(event);
+  if (adapter === 'stdout') return event.correlationId;
+  return undefined;
 }

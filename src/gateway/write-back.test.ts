@@ -1,0 +1,117 @@
+import { describe, expect, it, vi } from 'vitest';
+import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
+import type { LabelledWorkEvent } from '../ports/source';
+import type { TicketPort } from '../ports/ticket';
+import { writeBackText } from './job-result';
+import { createWriteBack } from './write-back';
+
+const EVENT: LabelledWorkEvent = {
+  id: 'generic-json:ACME-7',
+  kind: 'ticket',
+  source: 'generic-json',
+  receivedAt: '2026-12-01T10:00:00.000Z',
+  title: 'Add a discount field to Acme Widgets checkout',
+  body: 'Private ticket text that must never be posted back',
+  links: [],
+  fingerprint: 'generic-json:ACME-7',
+  correlationId: 'generic-json:ACME-7',
+  hops: 0,
+  revision: 0,
+  raw: undefined,
+};
+const PR = { trail: [], results: [{ status: 'completed', outputs: { dispatch: { status: 'pr_created', ticketId: 'ACME-7', attempts: 1, pullRequest: 'https://git.example.test/acme/widgets/pull/7' } } }] };
+const HELD = { trail: [], results: [{ status: 'quarantined', reason: 'baseline check failed: $ npx tsc\nagent said secret things', fault: { code: 'BASELINE_RED', action: 'Fix the repository, then send the ticket again.' }, preserved: 'quarantine/acme-7' }] };
+
+function makeTicket(comment: TicketPort['comment'] = vi.fn(async () => ({ commentId: 'c-1' }))): TicketPort {
+  return { id: 'fake', create: vi.fn() as TicketPort['create'], update: vi.fn(), transition: vi.fn(), comment };
+}
+
+describe('writeBackText', () => {
+  it('should give the pull request link when one was opened', () => {
+    expect(writeBackText(PR)).toBe('The software factory finished work on this ticket.\n\nResult: pull request https://git.example.test/acme/widgets/pull/7.');
+  });
+
+  it('should give the pushed branch when there is no pull request provider', () => {
+    expect(writeBackText({ status: 'branch_pushed', ticketId: 'ACME-7', attempts: 2, branch: 'ai-factory/acme-7' })).toContain('Result: branch ai-factory/acme-7 pushed (no pull request provider).');
+  });
+
+  it('should say no changes were needed when the agent changed nothing', () => {
+    expect(writeBackText({ status: 'no_changes', ticketId: 'ACME-7' })).toContain('Result: no changes were needed.');
+  });
+
+  it('should give the kept branch and the next step but not the reason or the code when the run was held', () => {
+    expect(writeBackText(HELD)).toBe('The software factory finished work on this ticket.\n\nResult: held for a person to look at; the work is kept on branch quarantine/acme-7. Next step: Fix the repository, then send the ticket again.');
+  });
+
+  it('should give a plain next step when a blocked run kept no branch and named no action', () => {
+    expect(writeBackText({ status: 'blocked', ticketId: 'ACME-7', stepId: 'triage', reason: 'hook said no' })).toBe('The software factory finished work on this ticket.\n\nResult: held for a person to look at. Next step: A person should look at the kept work and the run on the monitor page, then send the ticket again or close it.');
+  });
+
+  it('should give nothing when the ticket was ignored', () => {
+    expect(writeBackText({ status: 'ignored', ticketId: 'ACME-7', needsHuman: false })).toBeUndefined();
+  });
+});
+
+describe('createWriteBack', () => {
+  it('should post one comment on the ticket the event came from when the job opened a pull request', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const writeBack = createWriteBack({ ticket: makeTicket(comment), refFor: () => 'ACME-7', logger: makeMockLogger() });
+
+    await writeBack(EVENT, PR);
+
+    expect(comment).toHaveBeenCalledWith('ACME-7', 'The software factory finished work on this ticket.\n\nResult: pull request https://git.example.test/acme/widgets/pull/7.');
+  });
+
+  it('should never post the ticket text when it writes back', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const writeBack = createWriteBack({ ticket: makeTicket(comment), refFor: () => 'ACME-7', logger: makeMockLogger() });
+
+    await writeBack(EVENT, HELD);
+
+    expect(JSON.stringify(comment.mock.calls)).not.toContain('Private ticket text');
+    expect(JSON.stringify(comment.mock.calls)).not.toContain('agent said');
+  });
+
+  it('should post only once when the same job finishes twice', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const writeBack = createWriteBack({ ticket: makeTicket(comment), refFor: () => 'ACME-7', logger: makeMockLogger() });
+
+    await writeBack(EVENT, PR);
+    await writeBack(EVENT, PR);
+
+    expect(comment).toHaveBeenCalledTimes(1);
+  });
+
+  it('should post nothing when the adapter cannot comment where the event came from', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const writeBack = createWriteBack({ ticket: makeTicket(comment), refFor: () => undefined, logger: makeMockLogger() });
+
+    await writeBack(EVENT, PR);
+
+    expect(comment).not.toHaveBeenCalled();
+  });
+
+  it('should post nothing when the job produced no result', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const writeBack = createWriteBack({ ticket: makeTicket(comment), refFor: () => 'ACME-7', logger: makeMockLogger() });
+
+    await writeBack(EVENT, { trail: [], results: [] });
+
+    expect(comment).not.toHaveBeenCalled();
+  });
+
+  it('should resolve without throwing when the tracker refuses the comment', async () => {
+    const writeBack = createWriteBack({ ticket: makeTicket(async () => Promise.reject(new Error('tracker down'))), refFor: () => 'ACME-7', logger: makeMockLogger() });
+
+    await expect(writeBack(EVENT, PR)).resolves.toBeUndefined();
+  });
+
+  it('should mask a secret when one appears in the result line', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const writeBack = createWriteBack({ ticket: makeTicket(comment), refFor: () => 'ACME-7', logger: makeMockLogger() });
+
+    await writeBack(EVENT, { status: 'branch_pushed', ticketId: 'ACME-7', attempts: 1, branch: 'ai-factory/sample_InventedKey0123456789' });
+
+    expect(comment).toHaveBeenCalledWith('ACME-7', 'The software factory finished work on this ticket.\n\nResult: branch ai-factory/[redacted] pushed (no pull request provider).');
+  });
+});

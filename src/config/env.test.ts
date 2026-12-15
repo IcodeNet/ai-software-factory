@@ -164,6 +164,14 @@ describe('loadConfig pluggable edge settings', () => {
     expect(() => loadConfig({ ...BASE, TICKET_ADAPTER: 'github-issues' })).toThrow('TICKET_TOKEN is required when TICKET_ADAPTER=github-issues');
   });
 
+  it('should keep write-back off when TICKET_WRITE_BACK is not set', () => {
+    expect(loadConfig(BASE).TICKET_WRITE_BACK).toBe('off');
+  });
+
+  it('should reject a value other than off or on when TICKET_WRITE_BACK is misspelt', () => {
+    expect(() => loadConfig({ ...BASE, TICKET_WRITE_BACK: 'yes' })).toThrow(/TICKET_WRITE_BACK/);
+  });
+
   it('should reject a zero dedupe window when DEDUPE_WINDOW_MINUTES is 0', () => {
     expect(() => loadConfig({ ...BASE, DEDUPE_WINDOW_MINUTES: '0' })).toThrow(/DEDUPE_WINDOW_MINUTES/);
   });

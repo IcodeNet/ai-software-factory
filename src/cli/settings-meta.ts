@@ -103,6 +103,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
   TICKET_ADAPTER: { group: 'edges', type: 'enum', description: 'Ticket output adapter id.' },
   TICKET_DIR: { group: 'edges', type: 'path', description: 'Where the file ticket adapter writes.' },
   TICKET_TOKEN: { group: 'edges', type: 'string', secret: true, requiredWhen: 'TICKET_ADAPTER=github-issues', description: 'Token for a hosted ticket adapter.' },
+  TICKET_WRITE_BACK: { group: 'edges', type: 'enum', description: 'on posts each ticket\'s result (pull request, pushed branch, held or no change needed) as one comment on the ticket it came from.' },
   NOTIFY_ADAPTER: { group: 'edges', type: 'enum', description: 'Notice output adapter id.' },
   NOTIFY_DIR: { group: 'edges', type: 'path', description: 'Where the file notice adapter writes.' },
   NOTIFY_QUIET: { group: 'edges', type: 'boolean', description: 'Send a defect notice only when the diagnosis is confident enough to act on; the ticket comment is always written.' },

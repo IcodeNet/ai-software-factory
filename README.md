@@ -177,6 +177,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `TICKET_ADAPTER` | no | `file` | `file`, `stdout` or `github-issues`. `github-issues` needs `TICKET_TOKEN`. |
 | `TICKET_DIR` | no | `./data/tickets` | Where the `file` ticket adapter writes. |
 | `TICKET_TOKEN` | no | not set | Token for the `github-issues` ticket adapter. |
+| `TICKET_WRITE_BACK` | no | `off` | `on` posts each ticket's result (pull request link, pushed branch, held with the next step, or no change needed) as one comment on the ticket it came from, through `TICKET_ADAPTER`. Works for `github-issues` tickets (and prints with `stdout`); see [write-back](docs/guide/write-back.md). |
 | `NOTIFY_ADAPTER` | no | `file` | `file` or `stdout`. |
 | `NOTIFY_DIR` | no | `./data/notices` | Where the `file` notice adapter writes. |
 | `NOTIFY_QUIET` | no | `false` | Send a defect notice only when the diagnosis confidence reaches `DEFECT_FIX_CONFIDENCE`. The ticket comment is always written. |
@@ -402,7 +403,7 @@ After that, `.github/workflows/deploy.yml` builds, pushes and rolls out each com
 - Move the queue to Azure Service Bus so more than one replica can share it. Queued tickets already survive a restart through the job ledger ([docs/runbooks/job-ledger.md](docs/runbooks/job-ledger.md)); the queue itself is still one in-memory queue per process.
 - Inject AST context (Tree-sitter / Repomix) into prompts. Not built yet.
 - A per-agent-container topology for runners that need one (see ADR 0018).
-- Post the ticket-to-pr result back to the Jira / ADO ticket. The defect responder already posts comments through the ticket adapter; the ticket-to-pr flow does not.
+- Write-back to Jira and Azure Boards tickets. Done for GitHub Issues: set `TICKET_WRITE_BACK=on` and the factory posts each ticket's result as one comment on the issue it came from ([guide](docs/guide/write-back.md), ADR 0131). Jira and Azure Boards need a ticket adapter that can comment there first.
 
 ## Documentation
 
