@@ -1,11 +1,10 @@
+import { mismatchedEventHost, mismatchedWorkItemHost, originTicketRef, originWorkItemRef, trackerUrlOf, type TicketAdapterId } from '../adapters/ticket';
 import { redactText } from '../events/redact';
 import type { Logger } from '../logging/logger';
 import type { LabelledWorkEvent } from '../ports/source';
-import type { TicketPort } from '../ports/ticket';
+import type { WorkItem } from '../ports/work-item';
+import { TicketUnavailableError, type TicketPort } from '../ports/ticket';
 import { writeBackText } from './job-result';
-
-/** How many posted job keys are remembered; enough for a long run of queued tickets, small enough to stay in memory. */
-const REMEMBERED_POSTS = 1000;
 
 /** A job's input: an event from a source, or a work item from the legacy tracker route. */
 type JobInput = Pick<LabelledWorkEvent, 'id'> & Partial<Pick<LabelledWorkEvent, 'source'>>;
@@ -14,6 +13,8 @@ export interface WriteBackDeps<T extends JobInput> {
   ticket: TicketPort;
   /** The ticket's ref in the adapter's own form, or undefined when the adapter cannot comment on where the job came from. */
   refFor: (input: T) => string | undefined;
+  /** The host of a ticket address that names this tracker but is not under TICKET_URL, so the skip is logged where an operator sees it. */
+  mismatchedHost?: (input: T) => string | undefined;
   logger: Logger;
 }
 
@@ -22,17 +23,19 @@ export type WriteBack<T extends JobInput = LabelledWorkEvent> = (input: T, outco
 
 /**
  * A side effect after the result is known: it never throws, so a tracker that is down never fails the job.
- * Each event id is posted at most once per process; a job that runs again after a restart does the work again
- * and so gets a fresh comment for its fresh result.
+ * Each run is posted at most once. A run is keyed by its input object, which is built once per delivery and once per
+ * recovery, so the same ticket sent again (a tracker id never changes) gets a fresh comment for its fresh result.
  */
 export function createWriteBack<T extends JobInput>(deps: WriteBackDeps<T>): WriteBack<T> {
-  const posted = new Set<string>();
-  return async (event, outcome) => {
-    const log = deps.logger.child({ eventId: event.id, ...(event.source === undefined ? {} : { source: event.source }), ticketAdapter: deps.ticket.id });
-    if (posted.has(event.id)) return;
-    const ref = deps.refFor(event);
+  const posted = new WeakSet<T>();
+  return async (input, outcome) => {
+    const log = deps.logger.child({ eventId: input.id, ...(input.source === undefined ? {} : { source: input.source }), ticketAdapter: deps.ticket.id });
+    if (posted.has(input)) return;
+    const ref = deps.refFor(input);
     if (ref === undefined) {
-      log.debug('write-back skipped: the ticket adapter cannot comment where this event came from');
+      const host = deps.mismatchedHost?.(input);
+      if (host !== undefined) log.info({ ticketHost: host, fix: 'set TICKET_URL to the address this ticket came from' }, 'write-back skipped: the ticket address is not under TICKET_URL');
+      else log.debug('write-back skipped: the ticket adapter cannot comment where this event came from');
       return;
     }
     const body = writeBackText(outcome);
@@ -40,14 +43,41 @@ export function createWriteBack<T extends JobInput>(deps: WriteBackDeps<T>): Wri
       log.debug('write-back skipped: the job produced no result to post');
       return;
     }
-    posted.add(event.id);
-    if (posted.size > REMEMBERED_POSTS) posted.delete(posted.values().next().value ?? event.id);
+    posted.add(input);
     try {
       const { commentId } = await deps.ticket.comment(ref, redactText(body));
       log.info({ commentId }, 'result posted back on the ticket');
     } catch (error) {
-      posted.delete(event.id);
-      log.warn({ error: error instanceof Error ? error.name : 'unknown' }, 'could not post the result back on the ticket; the job result is unchanged');
+      posted.delete(input);
+      const status = error instanceof TicketUnavailableError ? error.status : undefined;
+      log.warn({ error: error instanceof Error ? error.name : 'unknown', ...(status === undefined ? {} : { status }) }, 'could not post the result back on the ticket; the job result is unchanged');
     }
+  };
+}
+
+/** Runs a job, then posts its result; with no write-back it only runs the job. */
+export function afterRun<T extends JobInput, R>(run: (input: T) => Promise<R>, writeBack: WriteBack<T> | undefined): (input: T) => Promise<R> {
+  return async (input) => {
+    const outcome = await run(input);
+    await writeBack?.(input, outcome);
+    return outcome;
+  };
+}
+
+export interface WriteBackSettings {
+  TICKET_WRITE_BACK: 'off' | 'on';
+  TICKET_ADAPTER: TicketAdapterId;
+  TICKET_URL?: string;
+  VCS_ORG_URL?: string;
+}
+
+/** One write-back for routed events and one for the legacy tracker route's work items; both undefined when it is off. */
+export function buildWriteBacks(settings: WriteBackSettings, ticket: TicketPort, logger: Logger): { event?: WriteBack<LabelledWorkEvent>; workItem?: WriteBack<WorkItem> } {
+  if (settings.TICKET_WRITE_BACK !== 'on') return {};
+  const adapter = settings.TICKET_ADAPTER;
+  const trackerUrl = trackerUrlOf(settings);
+  return {
+    event: createWriteBack<LabelledWorkEvent>({ ticket, logger, refFor: (event) => originTicketRef(adapter, event, trackerUrl), mismatchedHost: (event) => mismatchedEventHost(adapter, event, trackerUrl) }),
+    workItem: createWriteBack<WorkItem>({ ticket, logger, refFor: (item) => originWorkItemRef(adapter, item, trackerUrl), mismatchedHost: (item) => mismatchedWorkItemHost(adapter, item, trackerUrl) }),
   };
 }

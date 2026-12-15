@@ -455,6 +455,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (TOKEN_TICKET_ADAPTERS.includes(ticketAdapter) && !result.data.TICKET_TOKEN) issues.push(`TICKET_TOKEN is required when TICKET_ADAPTER=${ticketAdapter}`);
   const ticketAddress = result.data.TICKET_URL ?? (ticketAdapter === 'azure-devops-boards' ? result.data.VCS_ORG_URL : undefined);
   if (ADDRESS_TICKET_ADAPTERS.includes(ticketAdapter) && ticketAddress === undefined) issues.push(`TICKET_URL is required when TICKET_ADAPTER=${ticketAdapter}`);
+  if (ADDRESS_TICKET_ADAPTERS.includes(ticketAdapter) && result.data.TICKET_URL === undefined && ticketAddress !== undefined && !ticketAddress.startsWith('https://')) issues.push(`VCS_ORG_URL must start with https:// when it is the tracker address for TICKET_ADAPTER=${ticketAdapter}; or set TICKET_URL`);
   if (result.data.PERSONAS_PROJECT_DIR !== undefined && result.data.PERSONAS_DIR === undefined) issues.push('PERSONAS_PROJECT_DIR needs PERSONAS_DIR: project files can only narrow the defaults');
   if (result.data.PR_TEMPLATE !== undefined && result.data.PR_TEMPLATES_DIR === undefined) issues.push('PR_TEMPLATE needs PR_TEMPLATES_DIR');
   if (result.data.COST_LIMIT !== undefined && result.data.COST_PRICING_PATH === undefined) issues.push('COST_LIMIT needs cost tracking: COST_PRICING_PATH must not be none');

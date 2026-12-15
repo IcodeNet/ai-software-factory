@@ -3,6 +3,7 @@ import type { FetchLike } from '../../lib/http';
 import { TicketUnavailableError } from '../../ports/ticket';
 import { BoardsTicketAdapter, boardsOriginOf } from './azure-devops-boards';
 import { JiraTicketAdapter, jiraOriginOf } from './jira';
+import { makeMockTicketDraft } from './__mocks__/makeMockTicketDraft.mock';
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -42,13 +43,33 @@ describe('JiraTicketAdapter', () => {
   it('should throw without the token when the site answers 403', async () => {
     const adapter = new JiraTicketAdapter({ siteUrl: SITE, token: 'sample-token-value', fetchImpl: async () => jsonResponse(403, { message: 'no' }) });
 
-    await expect(adapter.comment('SHOP-12', 'hello')).rejects.toThrow(`ticket provider jira unavailable: HTTP 403 from ${SITE}/rest/api/2/issue/SHOP-12/comment`);
+    await expect(adapter.comment('SHOP-12', 'hello')).rejects.toMatchObject({ message: `ticket provider jira unavailable: HTTP 403 from ${SITE}/rest/api/2/issue/SHOP-12/comment`, status: 403 });
   });
 
   it('should refuse to edit a ticket when asked, because it only comments', async () => {
     const adapter = new JiraTicketAdapter({ siteUrl: SITE, token: 'sample-token-value' });
 
     await expect(adapter.update()).rejects.toBeInstanceOf(TicketUnavailableError);
+  });
+});
+
+describe('a dry-run create on a comment-only adapter', () => {
+  it('should preview the draft with a warning and send nothing when the adapter is jira', async () => {
+    const fetchImpl = vi.fn<FetchLike>();
+    const preview = await new JiraTicketAdapter({ siteUrl: SITE, token: 'sample-token-value', fetchImpl }).create(makeMockTicketDraft(), { dryRun: true });
+
+    expect(preview).toMatchObject({ mode: 'dry-run', warnings: ['jira: this adapter can only comment so far; use github-issues or file to create, edit or move tickets'] });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('should preview the draft with a warning when the adapter is azure-devops-boards', async () => {
+    const preview = await new BoardsTicketAdapter({ organisationUrl: ORG, token: 'sample-token-value' }).create(makeMockTicketDraft(), { dryRun: true });
+
+    expect(preview.warnings).toHaveLength(1);
+  });
+
+  it('should refuse a real create', async () => {
+    await expect(new BoardsTicketAdapter({ organisationUrl: ORG, token: 'sample-token-value' }).create(makeMockTicketDraft())).rejects.toBeInstanceOf(TicketUnavailableError);
   });
 });
 

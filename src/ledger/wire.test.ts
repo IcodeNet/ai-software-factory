@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
 import { makeMockWorkItem } from '../ports/__mocks__/makeMockWorkItem.mock';
 import { makeMockWorkEvent } from '../workflows/__mocks__/makeMockWorkEvent.mock';
+import { buildWriteBacks, afterRun } from '../gateway/write-back';
+import type { TicketPort } from '../ports/ticket';
+import type { WorkItem } from '../ports/work-item';
 import { eventRecord, jobRebuilder, wireIntakeDurability, workItemRecord } from './wire';
 import type { JobRow } from './job-ledger';
 
@@ -61,5 +64,28 @@ describe('jobRebuilder', () => {
 
   it('should return undefined when the stored payload has an unknown shape', () => {
     expect(jobRebuilder({ runWorkItem: vi.fn(), runEvent: vi.fn() })(rowWith({ kind: 'mystery' }))).toBeUndefined();
+  });
+});
+
+describe('a legacy route item with its tracker address', () => {
+  const ITEM: WorkItem = { ...makeMockWorkItem(), id: 'SHOP-12', origin: 'https://acme-widgets.tracker.example/browse/SHOP-12' };
+
+  it('should read the origin back when the job is rebuilt after a restart', async () => {
+    const runWorkItem = vi.fn(async () => undefined);
+
+    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith(workItemRecord(ITEM).payload))?.();
+
+    expect(runWorkItem).toHaveBeenCalledWith(ITEM);
+  });
+
+  it('should post the result on the ticket when a recovered job finishes', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const ticket: TicketPort = { id: 'fake', create: vi.fn() as TicketPort['create'], update: vi.fn(), transition: vi.fn(), comment };
+    const writeBacks = buildWriteBacks({ TICKET_WRITE_BACK: 'on', TICKET_ADAPTER: 'jira', TICKET_URL: 'https://acme-widgets.tracker.example' }, ticket, makeMockLogger());
+    const runWorkItem = afterRun(async (_item: WorkItem) => ({ status: 'no_changes', ticketId: 'SHOP-12' }), writeBacks.workItem);
+
+    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith(JSON.parse(JSON.stringify(workItemRecord(ITEM).payload))))?.();
+
+    expect(comment).toHaveBeenCalledWith('SHOP-12', 'Update from the software factory:\n\nResult: no changes were needed.');
   });
 });

@@ -8,15 +8,15 @@
  *   https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate
  * - Webhook `resource.url` is the work item's (or its update's) REST address:
  *   https://learn.microsoft.com/en-us/azure/devops/service-hooks/events#workitem.updated
- * Sent: one `add` of `/fields/System.History`. Read back: `rev`. Creating, editing and moving work items are not built yet.
+ * Sent: one `add` of `/fields/System.History`. Read back: `rev`. Creating, editing and moving work items are not built yet; a dry-run create returns a preview with a warning.
  */
 import { z } from 'zod';
 import { redactText } from '../../events/redact';
 import type { FetchLike } from '../../lib/http';
-import type { DryRunDraft, TicketPort, TicketRef } from '../../ports/ticket';
+import type { DryRunDraft, TicketDraft, TicketPort, TicketRef } from '../../ports/ticket';
 import { TicketUnavailableError } from '../../ports/ticket';
 import type { WorkEvent } from '../../ports/work-event';
-import { linkTail, trackerRequest, unsupported } from './tracker-http';
+import { commentOnlyDryRun, linkTail, trackerRequest, unsupported } from './tracker-http';
 
 export const AZURE_DEVOPS_BOARDS_TICKET_ID = 'azure-devops-boards';
 export const AZURE_DEVOPS_API_VERSION = '7.1';
@@ -32,10 +32,10 @@ export function boardsOriginOf(resourceUrl: unknown, id: string): string | undef
   return `${match[1]}/_apis/wit/workItems/${id}`;
 }
 
-/** The work item id, only when the origin link is under the configured organisation (one collection or project part allowed). */
+/** The work item id, only when the origin link is under the configured organisation (one collection or project part allowed, percent-encoded or not). */
 export function boardsRefOf(origin: string | undefined, organisationUrl: string | undefined): string | undefined {
   const tail = linkTail(origin, organisationUrl);
-  const match = tail === undefined ? null : /^(?:[A-Za-z0-9_-]{1,64}\/)?_apis\/wit\/workItems\/(\d{1,10})$/.exec(tail);
+  const match = tail === undefined ? null : /^(?:[A-Za-z0-9_%-]{1,200}\/)?_apis\/wit\/workItems\/(\d{1,10})$/.exec(tail);
   return match?.[1];
 }
 
@@ -62,9 +62,10 @@ export class BoardsTicketAdapter implements TicketPort {
 
   constructor(private readonly options: BoardsTicketOptions) {}
 
-  create(draft: unknown, options: { dryRun: true }): Promise<DryRunDraft>;
-  create(draft: unknown, options?: { dryRun?: false }): Promise<TicketRef>;
-  async create(): Promise<DryRunDraft | TicketRef> {
+  create(draft: TicketDraft, options: { dryRun: true }): Promise<DryRunDraft>;
+  create(draft: TicketDraft, options?: { dryRun?: false }): Promise<TicketRef>;
+  async create(draft: TicketDraft, options?: { dryRun?: boolean }): Promise<DryRunDraft | TicketRef> {
+    if (options?.dryRun) return commentOnlyDryRun(this.id, draft);
     throw unsupported(this.id);
   }
 

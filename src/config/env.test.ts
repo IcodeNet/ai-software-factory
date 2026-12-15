@@ -172,6 +172,10 @@ describe('loadConfig pluggable edge settings', () => {
     expect(() => loadConfig({ ...BASE, TICKET_ADAPTER: 'azure-devops-boards', TICKET_TOKEN: 'sample-token-value', VCS_ORG_URL: 'https://boards.example.test/acme' })).not.toThrow();
   });
 
+  it('should reject VCS_ORG_URL as the boards address when it is not https', () => {
+    expect(() => loadConfig({ ...BASE, TICKET_ADAPTER: 'azure-devops-boards', TICKET_TOKEN: 'sample-token-value', VCS_ORG_URL: 'http://boards.example.test/acme' })).toThrow('VCS_ORG_URL must start with https://');
+  });
+
   it('should reject a tracker address that is not https', () => {
     expect(() => loadConfig({ ...BASE, TICKET_URL: 'http://tracker.acme.example' })).toThrow(/TICKET_URL/);
   });

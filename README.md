@@ -174,11 +174,11 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `SOURCE_PROJECTS` | no | `default` | Folder names the `file` source may read. |
 | `ROUTING_RULES_PATH` | no | not set | JSON rules that pick a workflow per event. Unset means tickets run `ticket-to-pr` and everything else is only logged. |
 | `DEDUPE_WINDOW_MINUTES` | no | `30` | A repeat of the same event fingerprint inside this window is dropped. |
-| `TICKET_ADAPTER` | no | `file` | `file`, `stdout`, `github-issues`, `jira` or `azure-devops-boards`. The hosted ones need `TICKET_TOKEN`; `jira` and `azure-devops-boards` also need `TICKET_URL` and can only comment so far. |
+| `TICKET_ADAPTER` | no | `file` | `file`, `stdout`, `github-issues`, `jira` or `azure-devops-boards`. The hosted ones need `TICKET_TOKEN`; `jira` and `azure-devops-boards` also need `TICKET_URL` and can only comment so far (dry-run previews still work). |
 | `TICKET_DIR` | no | `./data/tickets` | Where the `file` ticket adapter writes. |
 | `TICKET_TOKEN` | no | not set | Token for the `github-issues`, `jira` or `azure-devops-boards` ticket adapter. |
-| `TICKET_URL` | no | not set | The tracker's https address for `jira` (the site) or `azure-devops-boards` (the organisation; falls back to `VCS_ORG_URL`). Write-back only comments on tickets whose address is under it. |
-| `TICKET_USER` | no | not set | Account name sent with `TICKET_TOKEN` as basic auth (a Jira cloud site: the account email). Unset sends the token as a bearer token. |
+| `TICKET_URL` | no | not set | The tracker's https address for `jira` (the site) or `azure-devops-boards` (the organisation; if unset, `VCS_ORG_URL` is used and must be https). Write-back only comments on tickets whose address is under it. |
+| `TICKET_USER` | no | not set | Account name sent with `TICKET_TOKEN` as basic auth (a Jira Cloud site: the account email). Unset sends the token as a bearer token. |
 | `TICKET_WRITE_BACK` | no | `off` | `on` posts each ticket's result (pull request link, pushed branch, held, or no change needed) as one comment on the ticket it came from, through `TICKET_ADAPTER`. Posts when the ticket came from the tracker `TICKET_ADAPTER` names: `github-issues`, `jira` or `azure-devops-boards` tickets at their `/sources` route, and `jira` or `azure-devops-boards` tickets at `/webhooks/jira-or-ado` (`stdout` prints it instead); see [write-back](docs/guide/write-back.md). |
 | `NOTIFY_ADAPTER` | no | `file` | `file` or `stdout`. |
 | `NOTIFY_DIR` | no | `./data/notices` | Where the `file` notice adapter writes. |

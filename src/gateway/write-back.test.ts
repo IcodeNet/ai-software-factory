@@ -1,10 +1,12 @@
+import { Writable } from 'node:stream';
+import pino from 'pino';
 import { describe, expect, it, vi } from 'vitest';
 import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
 import type { LabelledWorkEvent } from '../ports/source';
-import type { TicketPort } from '../ports/ticket';
+import { TicketUnavailableError, type TicketPort } from '../ports/ticket';
 import type { WorkItem } from '../ports/work-item';
 import { writeBackText } from './job-result';
-import { createWriteBack } from './write-back';
+import { afterRun, buildWriteBacks, createWriteBack } from './write-back';
 
 const EVENT: LabelledWorkEvent = {
   id: 'generic-json:ACME-7',
@@ -22,6 +24,17 @@ const EVENT: LabelledWorkEvent = {
 };
 const PR = { trail: [], results: [{ status: 'completed', outputs: { dispatch: { status: 'pr_created', ticketId: 'ACME-7', attempts: 1, pullRequest: 'https://git.example.test/acme/widgets/pull/7' } } }] };
 const HELD = { trail: [], results: [{ status: 'quarantined', reason: 'baseline check failed: $ npx tsc\nagent said secret things', fault: { code: 'BASELINE_RED', action: 'Fix the repository, then send the ticket again.' }, preserved: 'quarantine/acme-7' }] };
+
+function makeCapturingLogger() {
+  const lines: Array<Record<string, unknown>> = [];
+  const sink = new Writable({ write: (chunk, _encoding, done) => (lines.push(JSON.parse(String(chunk)) as Record<string, unknown>), done()) });
+  return { lines, logger: pino({ level: 'info' }, sink) };
+}
+
+const SITE = 'https://acme-widgets.tracker.example';
+const JIRA_ON = { TICKET_WRITE_BACK: 'on' as const, TICKET_ADAPTER: 'jira' as const, TICKET_URL: SITE };
+const ITEM: WorkItem = { id: 'SHOP-12', title: 'Add gift wrap', description: '', acceptanceCriteria: '', origin: `${SITE}/browse/SHOP-12` };
+const NO_CHANGES = { status: 'no_changes', ticketId: 'SHOP-12' };
 
 function makeTicket(comment: TicketPort['comment'] = vi.fn(async () => ({ commentId: 'c-1' }))): TicketPort {
   return { id: 'fake', create: vi.fn() as TicketPort['create'], update: vi.fn(), transition: vi.fn(), comment };
@@ -131,5 +144,71 @@ describe('createWriteBack', () => {
     await writeBack({ id: 'SHOP-12', title: 'Add gift wrap', description: '', acceptanceCriteria: '', origin: 'https://tracker.acme.example/browse/SHOP-12' }, { status: 'no_changes', ticketId: 'SHOP-12' });
 
     expect(comment).toHaveBeenCalledWith('SHOP-12', 'Update from the software factory:\n\nResult: no changes were needed.');
+  });
+
+  it('should post again when the same ticket is sent again as a new run', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const writeBack = createWriteBack({ ticket: makeTicket(comment), refFor: () => 'ACME-7', logger: makeMockLogger() });
+
+    await writeBack(EVENT, PR);
+    await writeBack({ ...EVENT }, PR);
+
+    expect(comment).toHaveBeenCalledTimes(2);
+  });
+
+  it('should log at info with the host when the ticket address is not under TICKET_URL', async () => {
+    const { lines, logger } = makeCapturingLogger();
+    const writeBack = createWriteBack({ ticket: makeTicket(), refFor: () => undefined, mismatchedHost: () => 'old-site.tracker.example', logger });
+
+    await writeBack(EVENT, PR);
+
+    expect(lines).toContainEqual(expect.objectContaining({ level: 30, ticketHost: 'old-site.tracker.example', msg: 'write-back skipped: the ticket address is not under TICKET_URL' }));
+  });
+
+  it('should log the HTTP status when the tracker refuses the comment', async () => {
+    const { lines, logger } = makeCapturingLogger();
+    const writeBack = createWriteBack({ ticket: makeTicket(async () => Promise.reject(new TicketUnavailableError('fake', 'HTTP 403', 403))), refFor: () => 'ACME-7', logger });
+
+    await writeBack(EVENT, PR);
+
+    expect(lines).toContainEqual(expect.objectContaining({ level: 40, status: 403, error: 'TicketUnavailableError' }));
+  });
+});
+
+describe('afterRun', () => {
+  it('should return the run outcome and post it when write-back is set', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const run = afterRun(async (_item: WorkItem) => NO_CHANGES, createWriteBack<WorkItem>({ ticket: makeTicket(comment), refFor: (item) => item.id, logger: makeMockLogger() }));
+
+    await expect(run(ITEM)).resolves.toEqual(NO_CHANGES);
+    expect(comment).toHaveBeenCalledWith('SHOP-12', 'Update from the software factory:\n\nResult: no changes were needed.');
+  });
+
+  it('should only run the job when write-back is off', async () => {
+    await expect(afterRun(async (_item: WorkItem) => NO_CHANGES, undefined)(ITEM)).resolves.toEqual(NO_CHANGES);
+  });
+});
+
+describe('buildWriteBacks', () => {
+  it('should build nothing when TICKET_WRITE_BACK is off', () => {
+    expect(buildWriteBacks({ ...JIRA_ON, TICKET_WRITE_BACK: 'off' }, makeTicket(), makeMockLogger())).toEqual({});
+  });
+
+  it('should post on the configured site when a legacy route item links there', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+
+    await buildWriteBacks(JIRA_ON, makeTicket(comment), makeMockLogger()).workItem?.(ITEM, NO_CHANGES);
+
+    expect(comment).toHaveBeenCalledWith('SHOP-12', 'Update from the software factory:\n\nResult: no changes were needed.');
+  });
+
+  it('should log the other host and post nothing when the item links to another site', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const { lines, logger } = makeCapturingLogger();
+
+    await buildWriteBacks(JIRA_ON, makeTicket(comment), logger).workItem?.({ ...ITEM, origin: 'https://old-site.tracker.example/browse/SHOP-12' }, NO_CHANGES);
+
+    expect(comment).not.toHaveBeenCalled();
+    expect(lines).toContainEqual(expect.objectContaining({ ticketHost: 'old-site.tracker.example' }));
   });
 });

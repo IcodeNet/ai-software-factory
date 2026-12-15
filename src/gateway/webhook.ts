@@ -124,9 +124,13 @@ export type ParseResult = { ok: true; item: WorkItem; workItemType?: string } | 
 
 const ECHO: ParseResult = { ok: false, error: 'the tracker sent back the factory\'s own comment', echo: true };
 
-/** The tracker's notice of a comment the factory itself posted; running it again would loop. */
+/**
+ * The tracker's notice of a comment the factory itself posted; running it again would loop. Only an entry that starts
+ * with the lead (after any opening HTML tags) counts, so a person quoting it mid-comment is still handled; a person's
+ * comment that starts with it is ignored on purpose.
+ */
 function isOwnComment(text: unknown): boolean {
-  return typeof text === 'string' && text.includes(WRITE_BACK_LEAD);
+  return typeof text === 'string' && text.replace(/^(?:\s|<[^<>]{0,200}>)*/, '').startsWith(WRITE_BACK_LEAD);
 }
 
 const historySchema = z.looseObject({ 'System.History': z.union([z.string(), z.looseObject({ newValue: z.string() })]) });
@@ -146,7 +150,7 @@ function parsed(item: WorkItem, workItemType: string | undefined): ParseResult {
 export function parseWorkItem(body: unknown): ParseResult {
   const jira = jiraSchema.safeParse(body);
   if (jira.success) {
-    if (isOwnComment(richTextToPlain(jira.data.comment?.body).trimStart().slice(0, WRITE_BACK_LEAD.length))) return ECHO;
+    if (isOwnComment(richTextToPlain(jira.data.comment?.body))) return ECHO;
     const { key, fields, self } = jira.data.issue;
     const origin = jiraOriginOf(self, key);
     return parsed({ id: key, title: fields.summary, description: fields.description ?? '', acceptanceCriteria: '', ...(origin === undefined ? {} : { origin }) }, fields.issuetype?.name);

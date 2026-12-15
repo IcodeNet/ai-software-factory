@@ -126,7 +126,7 @@ export class GithubIssuesTicketAdapter implements TicketPort {
     } catch (error) {
       throw new TicketUnavailableError(this.id, describeCallFailure(error));
     }
-    if (!response.ok) throw new TicketUnavailableError(this.id, new HttpError(response.status, url).message);
+    if (!response.ok) throw new TicketUnavailableError(this.id, new HttpError(response.status, url).message, response.status);
     try {
       return await response.json();
     } catch (error) {

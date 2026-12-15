@@ -55,6 +55,14 @@ describe('originTicketRef for trackers with a configured address', () => {
     expect(originTicketRef('jira', { ...KEYED, links: [{ rel: 'origin', url: `${SITE}.evil.example/browse/SHOP-12` }] }, SITE)).toBeUndefined();
   });
 
+  it('should give the key when the host differs only in letter case', () => {
+    expect(originTicketRef('jira', { ...KEYED, links: [{ rel: 'origin', url: 'https://ACME-Widgets.tracker.example/browse/SHOP-12' }] }, SITE)).toBe('SHOP-12');
+  });
+
+  it('should give nothing when the link carries a user name before the host', () => {
+    expect(originTicketRef('jira', { ...KEYED, links: [{ rel: 'origin', url: 'https://acme-widgets.tracker.example@elsewhere.example/browse/SHOP-12' }] }, SITE)).toBeUndefined();
+  });
+
   it('should give nothing when the link names another key than the event', () => {
     expect(originTicketRef('jira', { ...KEYED, links: [{ rel: 'origin', url: `${SITE}/browse/SHOP-13` }] }, SITE)).toBeUndefined();
   });
@@ -69,6 +77,10 @@ describe('originTicketRef for trackers with a configured address', () => {
 
   it('should give the work item number when the link carries one collection or project part', () => {
     expect(originTicketRef('azure-devops-boards', { ...BOARD, links: [{ rel: 'origin', url: `${ORG}/Shop/_apis/wit/workItems/42` }] }, ORG)).toBe('42');
+  });
+
+  it('should give the work item number when the project part is percent-encoded', () => {
+    expect(originTicketRef('azure-devops-boards', { ...BOARD, links: [{ rel: 'origin', url: `${ORG}/Gift%20Shop/_apis/wit/workItems/42` }] }, ORG)).toBe('42');
   });
 
   it('should give nothing when the work item link has a dot segment', () => {

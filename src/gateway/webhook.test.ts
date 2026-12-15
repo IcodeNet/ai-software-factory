@@ -58,6 +58,14 @@ describe('parseWorkItem', () => {
     expect(parseWorkItem({ resource: { id: 9, workItemId: 42, fields: { 'System.History': { newValue: '<div>Update from the software factory:<br>' } }, revision: { fields: { 'System.Title': 'Fix login' } } } })).toMatchObject({ ok: false, echo: true });
   });
 
+  it('should still parse the item when a person quotes the lead in the middle of a discussion entry', () => {
+    expect(parseWorkItem({ resource: { id: 9, workItemId: 42, fields: { 'System.History': { newValue: '<div>The bot said: Update from the software factory: done</div>' } }, revision: { fields: { 'System.Title': 'Fix login' } } } })).toMatchObject({ ok: true });
+  });
+
+  it('should still parse the item when a person quotes the lead in the middle of an issue comment', () => {
+    expect(parseWorkItem({ comment: { body: 'Why did it say "Update from the software factory:"?' }, issue: { key: 'PROJ-7', fields: { summary: 'Add greet' } } })).toMatchObject({ ok: true });
+  });
+
   it('should still parse the item when a person wrote the comment', () => {
     expect(parseWorkItem({ comment: { body: 'Please also cover refunds' }, issue: { key: 'PROJ-7', fields: { summary: 'Add greet' } } })).toMatchObject({ ok: true });
   });

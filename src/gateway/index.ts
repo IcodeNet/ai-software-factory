@@ -25,6 +25,7 @@ import { guardAgentRunner, wirePersonasAndHooks } from './personas-hooks';
 import { wireEdges } from './edges';
 import { JobQueue } from './job-queue';
 import { processTicket, type PipelineDeps } from './pipeline';
+import { afterRun } from './write-back';
 import { AzureStorageQueueAdapter } from '../adapters/queue/azure-storage-queue';
 import { runBlindTests } from '../workflows/blind-test-run';
 import { costRouters } from '../cost/http';
@@ -151,11 +152,7 @@ function main(): void {
       logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'could not clone the target repository; staying not ready');
     });
 
-  const runWorkItem = async (item: WorkItem): Promise<unknown> => {
-    const outcome = await processTicket(item, eventedDeps);
-    await edges.writeBackWorkItem(item, outcome);
-    return outcome;
-  };
+  const runWorkItem = afterRun((item: WorkItem) => processTicket(item, eventedDeps), edges.writeBackWorkItem);
 
   const app = createApp({
     logger,

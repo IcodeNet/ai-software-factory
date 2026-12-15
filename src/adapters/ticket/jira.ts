@@ -4,15 +4,15 @@
  * - Basic auth with an account email and API token (Cloud): https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/
  * - Bearer personal access token (Data Center): https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html
  * - Webhook `issue.self` is the issue's REST address: https://developer.atlassian.com/cloud/jira/platform/webhooks/#example-callback-for-an-issue-related-event
- * Sent: `body`. Read back: `id`. Creating, editing and moving issues are not built yet, so those calls refuse.
+ * Sent: `body`. Read back: `id`. Creating, editing and moving issues are not built yet, so those calls refuse; a dry-run create returns a preview with a warning.
  */
 import { z } from 'zod';
 import { redactText } from '../../events/redact';
 import type { FetchLike } from '../../lib/http';
-import type { DryRunDraft, TicketPort, TicketRef } from '../../ports/ticket';
+import type { DryRunDraft, TicketDraft, TicketPort, TicketRef } from '../../ports/ticket';
 import { TicketUnavailableError } from '../../ports/ticket';
 import type { WorkEvent } from '../../ports/work-event';
-import { trackerRequest, linkTail, unsupported } from './tracker-http';
+import { commentOnlyDryRun, linkTail, trackerRequest, unsupported } from './tracker-http';
 
 export const JIRA_TICKET_ID = 'jira';
 
@@ -55,9 +55,10 @@ export class JiraTicketAdapter implements TicketPort {
 
   constructor(private readonly options: JiraTicketOptions) {}
 
-  create(draft: unknown, options: { dryRun: true }): Promise<DryRunDraft>;
-  create(draft: unknown, options?: { dryRun?: false }): Promise<TicketRef>;
-  async create(): Promise<DryRunDraft | TicketRef> {
+  create(draft: TicketDraft, options: { dryRun: true }): Promise<DryRunDraft>;
+  create(draft: TicketDraft, options?: { dryRun?: false }): Promise<TicketRef>;
+  async create(draft: TicketDraft, options?: { dryRun?: boolean }): Promise<DryRunDraft | TicketRef> {
+    if (options?.dryRun) return commentOnlyDryRun(this.id, draft);
     throw unsupported(this.id);
   }
 

@@ -7,6 +7,7 @@ import { FileTicketAdapter } from './file';
 import { GITHUB_ISSUES_TICKET_ID, GithubIssuesTicketAdapter, githubIssueRefOf } from './github-issues';
 import { JIRA_TICKET_ID, JiraTicketAdapter, jiraEventRefOf, jiraRefOf } from './jira';
 import { StdoutTicketAdapter } from './stdout';
+import { linkHost } from './tracker-http';
 
 export type TicketAdapterId = (typeof TICKET_ADAPTER_IDS)[number];
 
@@ -72,4 +73,16 @@ export function originWorkItemRef(adapter: TicketAdapterId, item: Pick<WorkItem,
     return id !== undefined && item.id === `ADO-${id}` ? id : undefined;
   }
   return undefined;
+}
+
+/** The host of an event's address when it came from this adapter's tracker but is not under TICKET_URL; for the operator's log. */
+export function mismatchedEventHost(adapter: TicketAdapterId, event: Pick<WorkEvent, 'id' | 'kind' | 'source' | 'links' | 'correlationId'>, trackerUrl?: string): string | undefined {
+  if (!COMMENT_ONLY_TICKET_ADAPTERS.has(adapter) || event.source !== adapter || originTicketRef(adapter, event, trackerUrl) !== undefined) return undefined;
+  return linkHost(event.links.find((link) => link.rel === 'origin')?.url);
+}
+
+/** The same for a legacy tracker route item that kept an address. */
+export function mismatchedWorkItemHost(adapter: TicketAdapterId, item: Pick<WorkItem, 'id' | 'origin'>, trackerUrl?: string): string | undefined {
+  if (!COMMENT_ONLY_TICKET_ADAPTERS.has(adapter) || originWorkItemRef(adapter, item, trackerUrl) !== undefined) return undefined;
+  return linkHost(item.origin);
 }
