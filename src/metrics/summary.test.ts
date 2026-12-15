@@ -107,7 +107,36 @@ describe('summariseMetrics', () => {
     const summary = summariseMetrics({ ...EMPTY, events: [...HEALED_RUN, ...CLEAN_RUN] });
 
     expect(summary.cycleTime.stepMedianMinutes).toEqual({ verify: 6 });
-    expect(summary.cycleTime.steps).toEqual({ verify: { medianMinutes: 6, p90Minutes: 10, runs: 2 } });
+    expect(summary.cycleTime.steps).toEqual([{ workflow: 'ticket-to-pr', step: 'verify', medianMinutes: 6, p90Minutes: 10, runs: 2 }]);
+  });
+
+  it('should time a step name once per workflow when two workflows share it', () => {
+    const defectTriage = [
+      makeMockRunEvent({ runId: 'defect-responder:BUG-1:d1', workflow: 'defect-responder', step: 'triage' }),
+      makeMockRunEvent({ runId: 'defect-responder:BUG-1:d1', workflow: 'defect-responder', step: 'triage', type: 'step.finished', timestamp: '2026-11-20T09:03:00.000Z' }),
+    ];
+    const ticketTriage = [
+      makeMockRunEvent({ step: 'triage' }),
+      makeMockRunEvent({ step: 'triage', type: 'step.finished', timestamp: '2026-11-20T09:05:00.000Z' }),
+    ];
+
+    const summary = summariseMetrics({ ...EMPTY, events: [...ticketTriage, ...defectTriage] });
+
+    expect(summary.cycleTime.steps.map((row) => [row.workflow, row.step, row.medianMinutes])).toEqual([
+      ['defect-responder', 'triage', 2],
+      ['ticket-to-pr', 'triage', 4],
+    ]);
+    expect(summary.cycleTime.stepMedianMinutes).toEqual({ triage: 3 });
+  });
+
+  it('should say why the figures are partial and that hands-off may read high when events are kept fewer days than the window', () => {
+    const summary = summariseMetrics({ ...EMPTY, days: 90, retention: { jobsDays: 90, eventsDays: 14 } });
+
+    expect(summary.partialBecause).toEqual(['run events are kept 14 days (EVENTS_RETENTION_DAYS), so run figures cover only the last 14 days; gate waits before that are not seen, so the hands-off share may read high']);
+  });
+
+  it('should give no partial lines when every source covers the window', () => {
+    expect(summariseMetrics(EMPTY).partialBecause).toEqual([]);
   });
 
   it('should count a run as held at a gate when its last event is a gate wait', () => {
@@ -195,9 +224,11 @@ describe('summariseMetrics', () => {
   it('should count each kind of intervention and say steering notes are not stored when a summary is made', () => {
     const resumed = makeMockWindowJob({ id: 'job-9', key: 'ACME-3', source: 'factory-resume' });
 
-    const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, HELD, resumed], gatesAnswered: 2 });
+    const resent = makeMockWindowJob({ id: 'job-11', key: 'ACME-1', createdAt: '2026-11-21T09:00:00.000Z' });
 
-    expect(summary.interventions).toEqual({ gateDecisions: 2, steers: null, quarantines: 1, resumes: 1 });
+    const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, HELD, resumed, resent], gatesAnswered: 2 });
+
+    expect(summary.interventions).toEqual({ gateDecisions: 2, steers: null, quarantines: 1, resumes: 1, resends: 1 });
     expect(summary.reasons['interventions.steers']).toBe(STEERS_REASON);
   });
 

@@ -34,6 +34,8 @@ export interface MetricsInput {
 }
 
 export interface StepTime {
+  workflow: string;
+  step: string;
   medianMinutes: number;
   /** Nine in ten runs finished the step within this many minutes. */
   p90Minutes: number;
@@ -62,12 +64,14 @@ export interface MetricsSummary {
   quarantined: number | null;
   heldAtGate: number;
   attempts: { finishedRuns: number; median: number | null; repairedShare: number | null };
-  cycleTime: { medianMinutes: number | null; stepMedianMinutes: Record<string, number>; steps: Record<string, StepTime> };
+  cycleTime: { medianMinutes: number | null; stepMedianMinutes: Record<string, number>; steps: StepTime[] };
   cost: { currency: string; total: number; runs: number; medianPerRun: number | null; medianPerDeliveredChange: number | null; estimatedShare: number; mostExpensive: CostlyRun[] } | null;
   /** Finished tickets (one per job key) and how many were delivered with no person stepping in; see ADR 0134. */
   autonomy: { finished: number; handsOff: number; rate: number | null } | null;
   /** How often a person stepped in, by kind; null when its source is off or not stored. */
-  interventions: { gateDecisions: number | null; steers: null; quarantines: number | null; resumes: number | null };
+  interventions: { gateDecisions: number | null; steers: null; quarantines: number | null; resumes: number | null; resends: number | null };
+  /** Plain lines saying why `partial` is true and what that does to the figures; empty when it is false. */
+  partialBecause: string[];
   /** Why a figure is null or partial, keyed by its path in this object. */
   reasons: Record<string, string>;
 }
@@ -115,9 +119,9 @@ function attemptOf(event: RunEvent): number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 1;
 }
 
-/** Per step, first start to last finish or failure in each run; a step with no end in the same run (still running, or paused at a gate) is left out. */
-function stepMinutes(runs: Map<string, RunEvent[]>): Record<string, StepTime> {
-  const spans = new Map<string, number[]>();
+/** Per workflow step, first start to last finish or failure in each run; a step with no end in the same run (still running, or paused at a gate) is left out. */
+function stepSpans(runs: Map<string, RunEvent[]>): Map<string, { workflow: string; step: string; values: number[] }> {
+  const spans = new Map<string, { workflow: string; step: string; values: number[] }>();
   for (const events of runs.values()) {
     const started = new Map<string, string>();
     const ended = new Map<string, string>();
@@ -126,16 +130,42 @@ function stepMinutes(runs: Map<string, RunEvent[]>): Record<string, StepTime> {
       if (event.type === 'step.started' && !started.has(event.step)) started.set(event.step, event.timestamp);
       if (event.type === 'step.finished' || event.type === 'step.failed') ended.set(event.step, event.timestamp);
     }
+    const workflow = events[0]?.workflow ?? '';
     for (const [step, start] of started) {
       const end = ended.get(step);
       const span = end === undefined ? undefined : minutes(start, end);
       if (span === undefined) continue;
-      const list = spans.get(step);
-      if (list === undefined) spans.set(step, [span]);
-      else list.push(span);
+      const key = `${workflow}/${step}`;
+      const entry = spans.get(key);
+      if (entry === undefined) spans.set(key, { workflow, step, values: [span] });
+      else entry.values.push(span);
     }
   }
-  return Object.fromEntries([...spans].map(([step, values]) => [step, { medianMinutes: median(values) ?? 0, p90Minutes: p90(values) ?? 0, runs: values.length }]));
+  return spans;
+}
+
+/** One row per workflow step, grouped by workflow in the order each step was first seen. */
+function stepTimes(runs: Map<string, RunEvent[]>): StepTime[] {
+  const rows = [...stepSpans(runs).values()].map(({ workflow, step, values }) => ({ workflow, step, medianMinutes: median(values) ?? 0, p90Minutes: p90(values) ?? 0, runs: values.length }));
+  return rows.sort((a, b) => a.workflow.localeCompare(b.workflow));
+}
+
+/** The older shape: one median per step name, across workflows. */
+function stepMedians(runs: Map<string, RunEvent[]>): Record<string, number> {
+  const byStep = new Map<string, number[]>();
+  for (const { step, values } of stepSpans(runs).values()) byStep.set(step, [...(byStep.get(step) ?? []), ...values]);
+  return Object.fromEntries([...byStep].map(([step, values]) => [step, median(values) ?? 0]));
+}
+
+/** Rows that repeat a job key already seen in the window, not counting resumes: the work was sent again. */
+function resendsOf(jobs: readonly WindowJob[]): number {
+  const seen = new Set<string>();
+  let resends = 0;
+  for (const job of jobs.filter((each) => each.source !== RESUME_SOURCE)) {
+    if (seen.has(job.key)) resends += 1;
+    seen.add(job.key);
+  }
+  return resends;
 }
 
 /**
@@ -233,13 +263,19 @@ export function summariseMetrics(input: MetricsInput): MetricsSummary {
   if (input.gatesAnswered === undefined) reasons['interventions.gateDecisions'] = 'the gate store was not read';
   const gatedKeys = new Set([...runs.values()].flatMap((events) => (events.some((event) => event.type === 'gate.waiting') ? [eventIdOf(events[0]?.runId ?? '')] : [])));
   if (input.costs === undefined) reasons.cost = 'cost tracking is off (COST_PRICING_PATH)';
-  const steps = stepMinutes(runs);
+  const steps = stepTimes(runs);
   const autonomy = input.jobs === undefined ? null : autonomyOf(input.jobs, gatedKeys);
   if (autonomy?.rate === null) reasons['autonomy.rate'] = 'no finished tickets in the window';
   const jobsDays = Math.min(input.days, input.retention?.jobsDays ?? input.days);
   const runsDays = Math.min(input.days, input.retention?.eventsDays ?? input.days);
   if (jobs !== undefined && jobsDays < input.days) reasons['coverage.jobsDays'] = `finished jobs are kept ${jobsDays} days (JOB_LEDGER_RETENTION_DAYS), so job figures cover only the last ${jobsDays} days`;
   if (runsDays < input.days) reasons['coverage.runsDays'] = `run events are kept ${runsDays} days (EVENTS_RETENTION_DAYS), so run figures cover only the last ${runsDays} days`;
+  const missedGates = 'gate waits before that are not seen, so the hands-off share may read high';
+  const partialBecause = [
+    ...(jobs !== undefined && jobsDays < input.days ? [reasons['coverage.jobsDays'] ?? ''] : []),
+    ...(runsDays < input.days ? [`${reasons['coverage.runsDays'] ?? ''}; ${missedGates}`] : []),
+    ...(input.eventsTruncated ? [`only the newest ${MAX_METRIC_EVENTS.toLocaleString('en-US')} run events were read; ${missedGates}`] : []),
+  ];
   return {
     window: { from: input.from.toISOString(), to: input.to.toISOString(), days: input.days },
     coverage: { jobsDays, runsDays, costDays: input.days },
@@ -253,7 +289,7 @@ export function summariseMetrics(input: MetricsInput): MetricsSummary {
       median: median(finishedRuns.map((run) => run.attempts)),
       repairedShare: share(finishedRuns.filter((run) => run.succeeded && run.attempts > 1).length, finishedRuns.length),
     },
-    cycleTime: { medianMinutes: jobs?.cycle ?? null, stepMedianMinutes: Object.fromEntries(Object.entries(steps).map(([step, time]) => [step, time.medianMinutes])), steps },
+    cycleTime: { medianMinutes: jobs?.cycle ?? null, stepMedianMinutes: stepMedians(runs), steps },
     cost: input.costs === undefined ? null : costFigures(input.costs, input.jobs, jobs?.deliveredKeys, reasons),
     autonomy,
     interventions: {
@@ -261,7 +297,9 @@ export function summariseMetrics(input: MetricsInput): MetricsSummary {
       steers: null,
       quarantines: jobs?.quarantined ?? null,
       resumes: input.jobs?.filter((job) => job.source === RESUME_SOURCE).length ?? null,
+      resends: input.jobs === undefined ? null : resendsOf(input.jobs),
     },
+    partialBecause,
     reasons,
   };
 }

@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { durationText, interventionsText, interventionTotal, isWebLink, moneyText, percentText, STEP_LABEL, type MetricsView } from './metrics';
+import { durationText, interventionsText, interventionTotal, isWebLink, moneyText, percentText, stepLabel, workflowLabel, type MetricsView } from './metrics';
 
 function Tile({ label, value, detail }: { label: string; value: string; detail: string }): ReactElement {
   return (
@@ -24,20 +24,21 @@ export function MetricsPanel({ metrics, error }: { metrics: MetricsView | undefi
     );
   const { autonomy, interventions, cycleTime, cost, reasons } = metrics;
   const why = (key: string): string => `Not known: ${reasons[key] ?? 'no data yet'}.`;
-  const steps = Object.entries(cycleTime.steps);
+  const steps = cycleTime.steps;
   const handsOff = autonomy !== null && autonomy.rate !== null ? { ...autonomy, rate: autonomy.rate } : undefined;
   const perChange = cost !== null && cost.medianPerDeliveredChange !== null ? moneyText(cost.medianPerDeliveredChange, cost.currency) : undefined;
   const total = interventionTotal(interventions);
   return (
     <section aria-labelledby="metrics-heading" className="metrics">
       <h3 id="metrics-heading">Last {metrics.window.days} days</h3>
+      {metrics.partialBecause.length > 0 && <p role="note">These figures are partial: {metrics.partialBecause.join('; ')}.</p>}
       <div className="tiles metric-tiles" role="group" aria-label="figures for the last days">
         <Tile
           label="Delivered hands-off"
           value={handsOff === undefined ? '—' : percentText(handsOff.rate)}
           detail={handsOff === undefined ? why(autonomy === null ? 'autonomy' : 'autonomy.rate') : `${handsOff.handsOff} of ${handsOff.finished} finished tickets reached a pull request or pushed branch with no person stepping in. Steering notes are not stored, so they are not counted.`}
         />
-        <Tile label="Times a person stepped in" value={total === null ? '—' : String(total)} detail={total === null ? why('interventions.quarantines') : interventionsText(interventions)} />
+        <Tile label="Times work needed a person" value={total === null ? '—' : String(total)} detail={total === null ? why('interventions.quarantines') : interventionsText(interventions)} />
         <Tile
           label="Typical cost per delivered change"
           value={perChange ?? '—'}
@@ -53,6 +54,7 @@ export function MetricsPanel({ metrics, error }: { metrics: MetricsView | undefi
           <table>
             <thead>
               <tr>
+                <th scope="col">Work</th>
                 <th scope="col">Step</th>
                 <th scope="col">Typical (median)</th>
                 <th scope="col">Slow (9 in 10 runs took at most)</th>
@@ -60,9 +62,10 @@ export function MetricsPanel({ metrics, error }: { metrics: MetricsView | undefi
               </tr>
             </thead>
             <tbody>
-              {steps.map(([step, time]) => (
-                <tr key={step}>
-                  <th scope="row">{STEP_LABEL[step] ?? step}</th>
+              {steps.map((time) => (
+                <tr key={`${time.workflow}/${time.step}`}>
+                  <td>{workflowLabel(time.workflow)}</td>
+                  <th scope="row">{stepLabel(time.workflow, time.step)}</th>
                   <td>{durationText(time.medianMinutes)}</td>
                   <td>{durationText(time.p90Minutes)}</td>
                   <td>{time.runs}</td>

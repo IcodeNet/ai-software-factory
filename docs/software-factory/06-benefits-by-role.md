@@ -4,7 +4,7 @@ A software factory pays off when a team has a steady backlog of routine, well-de
 
 ## CTO and head of engineering
 
-- **Numbers for agent ROI.** On the Dashboard's Last 30 days panel and `GET /metrics/summary`: autonomy (the share of finished tickets that reached a pull request or pushed branch with no person stepping in), how often a person stepped in and how, the typical (median) cost per delivered change in your price list's currency, the time each step takes, and the five most expensive runs. The Cost screen splits spend by day, week or month. Comparing that with the hours a person would have spent is yours to do.
+- **Numbers for agent ROI.** On the Dashboard's Last 30 days panel and `GET /metrics/summary`: autonomy (the share of finished tickets that reached a pull request or pushed branch with no person stepping in), how often work needed a person and why (decisions at a gate, resumes, tickets sent again, runs stopped for a person), the typical (median) cost per delivered change in your price list's currency, the time each step of each workflow takes, and the five most expensive runs. The Cost screen splits spend by day, week or month. Comparing that with the hours a person would have spent is yours to do.
 - **One place to govern agents.** Instead of every developer running their own agent with their own keys, agents run in one place with fenced permissions, an audit trail, a spending limit and a stop switch.
 - **No lock-in.** Model host, coding agent and code host are adapters. A better or cheaper model is a settings change.
 - **Data stays where you put it.** Local models by default; your own cloud if you deploy; secrets masked before anything is stored.
