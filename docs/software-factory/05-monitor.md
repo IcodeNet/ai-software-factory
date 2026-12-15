@@ -24,7 +24,7 @@ Screen by screen: [The console](../guide/screens.md). Logs are structured JSON l
 2. **Needs a person:** the "Waiting on you" panel lists gates, quarantined runs and runs held for change risk, oldest first. Each should have an owner and a decision.
 3. **Repeat faults:** the same fault code again and again usually means a setup gap (a red baseline, a missing install step) rather than a bad ticket.
 4. **Cost per run and the spending limit:** the Cost screen.
-5. **Review catch rate and golden replay:** run them after changing models, personas or thresholds. [Review catch rate](../runbooks/review-catch-rate.md), [Golden replay](../runbooks/golden-replay.md)
+5. **Review catch rate and golden replay:** run them after changing models, personas or thresholds. [Review catch rate](../runbooks/review-catch-rate.md), [Golden replay](../runbooks/golden-replay.md). To compare setups before you switch, run `npm run factory -- bench --definition factory.json` ([Benchmarks](../guide/benchmarks.md)): the golden tickets under the defaults and under your file, with matched tickets, steps, attempts, tickets stopped for a person and cost side by side.
 
 ## When something goes wrong
 
