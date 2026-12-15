@@ -150,6 +150,20 @@ describe('benchCommand', () => {
   }, 30_000);
 });
 
+describe('benchCommand when a ticket throws', () => {
+  it('should exit 0, add a note and list the failed ticket with its error when a persona guard refuses the scripted change', async () => {
+    const personas = path.join(__dirname, '..', '..', '..', 'personas');
+
+    const result = await benchCommand(makeMockCliContext(), { golden: FIXTURES, overlays: [`REVIEWER_ADAPTER=persona-agent;PERSONAS_DIR=${personas}`] }, { now: fixedNow });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.notes).toEqual([
+      { message: `REVIEWER_ADAPTER=persona-agent;PERSONAS_DIR=${personas}: 1 of 2 tickets failed to run (status "failed"); the error is listed with the differences`, fix: "LOG_LEVEL=info npm run factory -- bench   # same flags; shows the pipeline's own log lines" },
+    ]);
+    expect(formatText(result)).toContain(`REVIEWER_ADAPTER=persona-agent;PERSONAS_DIR=${personas}, heal-once.json: status: expected "branch_pushed", got "failed"; error: persona coder changed files outside its policy: greet.js`);
+  }, 30_000);
+});
+
 describe('benchCommand and secrets', () => {
   it('should mask the credentials in a URL in the label and the saved report when an overlay holds one', async () => {
     const context = makeMockCliContext();

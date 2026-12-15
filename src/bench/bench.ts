@@ -1,3 +1,4 @@
+import { redactText } from '../events/redact';
 import { differences, type Golden, type LoadedGolden, PINNED_KEYS, replayGolden, type ReplayResult } from './golden';
 
 /** One factory setup to compare: the defaults, a factory.json, or a few settings laid over the defaults. */
@@ -11,6 +12,7 @@ export interface BenchConfig {
 
 export interface BenchTicket {
   file: string;
+  /** The pipeline outcome, or `failed` when the run threw (as the gateway queue marks a job that throws). */
   status: string;
   /** True when the outcome is exactly what the golden file expects; a different setup can differ on purpose. */
   matched: boolean;
@@ -20,6 +22,8 @@ export interface BenchTicket {
   /** The run waited at a human gate, or ended blocked (a change-risk hold, a hook or a setup check), so a person must act. */
   stoppedForPerson: boolean;
   cost: ReplayResult['cost'];
+  /** Why the run threw, masked; only on a `failed` ticket. */
+  error?: string;
 }
 
 export interface BenchRow {
@@ -35,6 +39,8 @@ export interface BenchRow {
   attempts: number;
   /** Tickets with `stoppedForPerson`. */
   stoppedForPerson: number;
+  /** Tickets whose run threw, so they have no outcome; the rest of the setup still ran. */
+  failed: number;
   /** Null when no run reported a cost; mixed currencies are not added up and also give null. */
   cost: ReplayResult['cost'];
   tickets: BenchTicket[];
@@ -58,8 +64,20 @@ function sumCost(tickets: readonly BenchTicket[]): ReplayResult['cost'] {
   return { amount: Math.round(costs.reduce((total, cost) => total + cost.amount, 0) * 1e6) / 1e6, currency };
 }
 
+/** The error text is masked (the run-event redactor) and put on one line, because it can quote ticket or agent text. */
+export function failureMessage(error: unknown): string {
+  return redactText(error instanceof Error ? error.message : 'unknown error').replace(/\s+/g, ' ').trim();
+}
+
+/** A ticket whose run threw is recorded as `failed` for this setup, so the other tickets and setups still run. */
 async function benchTicket(name: string, golden: Golden, settings: Record<string, string>): Promise<BenchTicket> {
-  const result = await replayGolden(golden, settings);
+  let result: ReplayResult;
+  try {
+    result = await replayGolden(golden, settings);
+  } catch (error) {
+    const message = failureMessage(error);
+    return { file: name, status: 'failed', matched: false, differences: [`status: expected ${JSON.stringify(golden.expected.status)}, got "failed"`, `error: ${message}`], steps: 0, attempts: 0, stoppedForPerson: false, cost: null, error: message };
+  }
   const diff = differences(golden.expected, result.observed);
   return {
     file: name,
@@ -90,6 +108,7 @@ export async function runBench(configs: readonly BenchConfig[], files: readonly 
       steps: tickets.reduce((total, ticket) => total + ticket.steps, 0),
       attempts: tickets.reduce((total, ticket) => total + ticket.attempts, 0),
       stoppedForPerson: tickets.filter((ticket) => ticket.stoppedForPerson).length,
+      failed: tickets.filter((ticket) => ticket.status === 'failed').length,
       cost: sumCost(tickets),
       tickets,
     });

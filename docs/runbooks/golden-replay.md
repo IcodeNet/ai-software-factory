@@ -22,6 +22,8 @@ FAIL  gold-4-unfixable.json
       status: expected "branch_pushed", got "quarantined"
 ```
 
+A ticket whose run throws an error also gets a `FAIL` line, with the error (secrets masked) after `the run threw:`, and the other tickets are still checked.
+
 1. Decide whether the change is intended. If your code change meant to alter this outcome, edit the `expected` block in that file in the same change, and say why in the PR.
 2. If it was not intended, your change broke a behaviour. Fix the code, not the golden file.
 3. Add `LOG_LEVEL=info` before the command to see the pipeline's own log lines.
