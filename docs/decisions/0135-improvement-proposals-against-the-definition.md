@@ -15,7 +15,7 @@ This ADR number was taken while the benchmarks work (build plan step 6) ran in p
 2. **Deterministic grouping, no model.** Each run's cause is the fault code its result line names (only a code in the taxonomy's list is trusted), otherwise the taxonomy's reading of the stored error. A cause is "repeated" when it hit at least 3 different tickets (`MIN_REPEATS`). The fault code already is the grouping a model would have to invent, it is the same on every run, it costs nothing, and it needs no untrusted text in a prompt. A model is worth adding only for causes the taxonomy calls `UNCLASSIFIED` (part 2).
 3. **Changes come from a rule table, and most causes have no rule.** A rule exists only where the definition has one safe, bounded change for the cause. Part 1 has one: `AGENT_TIMED_OUT` doubles `agents.timeoutMs` (from the definition, or the 15-minute default), never above 4 hours. Every other repeated cause (a failing check, the spending limit, a risky change, a hook) is listed with the fault's fixed advice and no change, because each needs a person's judgement. Lessons are not in the definition, so the report lists them by id and counts only.
 4. **A report first.** The command prints the report (or one JSON object with `--json`) and changes nothing. Item 5 is the only path that writes, and only when asked.
-5. **Second change: `--open-pr` opens one pull request and never merges.** It needs a definition file (`FACTORY_DEFINITION`, or `./factory.json`) checked in to a git repository, and `VCS_PROVIDER` set to a code host. It makes a worktree on a branch named from a hash of the changes (`factory-improve/<hash>`), applies the changes to the base branch's copy of the file, checks the result against the definition schema, refuses if any other file changed, then commits, pushes and opens the pull request through the existing `GitWorkspace` and `createPullRequestOpener`. The worktree is always removed. There is no merge call in the code path.
+5. **Second change: `--open-pr` opens one pull request and never merges.** It needs a definition file (`FACTORY_DEFINITION`, or `./factory.json`) checked in to a git repository, and `VCS_PROVIDER` set to a code host. It makes a worktree on a branch named from a hash of the changes (`factory-improve/<hash>`), applies the changes to the base branch's copy of the file, checks the result against the definition schema, refuses if any other file changed, then commits, pushes and opens the pull request through the existing `GitWorkspace` and `createPullRequestOpener`. Before the push it refreshes its copy of the remote `factory-improve/*` branches, so a branch deleted after an earlier proposal does not block the push. The worktree is always removed. There is no merge call in the code path.
 6. **Untrusted text stays out (ADR 0127).** No text from a run is given to an agent in part 1. The evidence lines, and the pull request body of item 5, hold only factory-made values: fault codes with the taxonomy's fixed sentence, job ids, ticket ids in their branch-safe form (`ticketSlug`), times and kept branch names matched by a strict pattern. Reason lines can quote check output or ticket text, so they are never copied into evidence or a pull request; a person reads them on the Dashboard. When part 2 gives run text to a model, it must wrap it with `untrustedBlock` under a new source label.
 
 ## Consequences
@@ -31,16 +31,19 @@ This ADR number was taken while the benchmarks work (build plan step 6) ran in p
 - A model for `UNCLASSIFIED` causes, and changes to personas or workflows.
 - Linking the pull request back from the runs (a comment on the quarantine branch or ticket).
 
-## Proved by running it (first change)
+## Proved by running it
 
 - `src/improve/propose.test.ts`: grouping, the 3-ticket threshold, the cap, advice-only causes, a made-up code in a result line ignored.
 - `src/improve/evidence.test.ts` on real SQLite files: rows in the window, retired lessons, a missing file not created, no table added to an empty file.
-- `src/cli/commands/improve.test.ts`: the report text, a rare cause, an invalid `factory.json`, a bad `--days`.
+- `src/improve/open-pr.test.ts` with a fake code host: only the field changes, another changed file is refused before any push, an invalid base copy is refused, the worktree is always removed.
+- `src/cli/commands/improve.test.ts`: the report text, an invalid `factory.json`, a bad `--days`; `--open-pr` through the fake, `VCS_PROVIDER=none` refused, nothing opened when nothing repeats, and a pull request body that does not quote the run's reason.
 - A run of `npm run factory -- improve propose` against a seeded SQLite file printed the report with the proposed change and listed a single held ticket (whose reason held an instruction) as rare, without its text.
+- `--open-pr` with real git against a local bare repository and a stand-in `gh` on `PATH`: the branch `factory-improve/<hash>` reached the remote holding only the changed `factory.json` (`timeoutMs` 1800000), the stand-in received the title and body, and the worktree was removed. Running it again, with the branch still on the remote and after deleting it there, also worked; the first try at the second case failed on a stale lease, which the refresh above fixed. Not run against a real code host.
 
 ## Where it lives in code
 
 - `src/improve/evidence.ts`: `readEvidence`, the read-only SQLite reader.
 - `src/improve/propose.ts`: `groupFailures`, `buildProposal` and the rule table.
-- `src/cli/commands/improve.ts`: the command and its report.
+- `src/improve/open-pr.ts`: `openProposalPr`, `gitProposalVcs`.
+- `src/cli/commands/improve.ts`: the command, its report and the pull request body.
 - `src/fault/taxonomy.ts`: `faultForCode`.

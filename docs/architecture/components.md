@@ -36,7 +36,7 @@ Each module has one job. Outside calls (HTTP, child processes) are passed in as 
 
 ## `src/improve`
 
-- **`evidence.ts`** reads failed and held jobs from the job ledger and lessons that keep missing (ADR 0117) from the gateway's SQLite file, opened read-only. **`propose.ts`** groups them by fault code with no model, keeps causes on 3 or more tickets, and turns the few with a safe rule into changes to `factory.json`, checked against the definition schema. Run by `npm run factory -- improve propose`, which changes nothing (`src/cli/commands/improve.ts`, [ADR 0135](../decisions/0135-improvement-proposals-against-the-definition.md)).
+- **`evidence.ts`** reads failed and held jobs from the job ledger and lessons that keep missing (ADR 0117) from the gateway's SQLite file, opened read-only. **`propose.ts`** groups them by fault code with no model, keeps causes on 3 or more tickets, and turns the few with a safe rule into changes to `factory.json`, checked against the definition schema. **`open-pr.ts`** writes only the definition file on a `factory-improve/<hash>` branch and opens one pull request; there is no merge call. Run by `npm run factory -- improve propose [--open-pr]` (`src/cli/commands/improve.ts`, [ADR 0135](../decisions/0135-improvement-proposals-against-the-definition.md)).
 
 ## `src/inbox`
 

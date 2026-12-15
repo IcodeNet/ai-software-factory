@@ -36,7 +36,7 @@ npm run factory -- definition validate --file acme.json
 npm run factory -- definition schema > factory.schema.json
 ```
 
-`npm run factory -- improve propose` reads repeated failures and proposes changes to this file, checked by the same schema; it changes nothing ([ADR 0135](../decisions/0135-improvement-proposals-against-the-definition.md)).
+`npm run factory -- improve propose` reads repeated failures and proposes changes to this file, checked by the same schema; with `--open-pr` it opens a pull request that changes only this file ([ADR 0135](../decisions/0135-improvement-proposals-against-the-definition.md)).
 
 Each problem names the field path, such as `agents.runner`. `definition schema` prints the JSON Schema for editors and review tools; it carries the shape and the allowed ids, while the secret and separator checks run only in `validate`.
 

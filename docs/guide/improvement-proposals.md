@@ -1,10 +1,10 @@
 # Improvement proposals: the factory suggests changes to its own definition
 
-When the same kind of failure keeps happening, the factory says so, shows you the runs, and proposes a change to its definition file (`factory.json`).
+When the same kind of failure keeps happening, the factory says so, shows you the runs, and can open a pull request that changes its definition file (`factory.json`).
 
 ## What it is for
 
-Every failed or held run is stored with a fault code: a short name for why it stopped, such as AGENT_TIMED_OUT (the coding agent ran out of time). One failure says little. The same cause on three or more tickets says the factory's setup may be wrong. This command finds those repeats and proposes a fix you can review, with the runs that led to it as evidence. It never changes anything on its own.
+Every failed or held run is stored with a fault code: a short name for why it stopped, such as AGENT_TIMED_OUT (the coding agent ran out of time). One failure says little. The same cause on three or more tickets says the factory's setup may be wrong. This command finds those repeats and proposes a fix you can review, with the runs that led to it as evidence. It never changes anything unless you ask, and it never merges.
 
 ## How to turn it on
 
@@ -17,6 +17,11 @@ Every failed or held run is stored with a fault code: a short name for why it st
 
    Add `--days 7` to read only the last week (default 30 days, at most 365), or `--json` for one JSON object.
 3. To compare against your own definition, set `FACTORY_DEFINITION` to it, or run the command in the folder that holds `factory.json`.
+4. To open a pull request, the definition must be checked in to a git repository with an `origin` remote, and `VCS_PROVIDER` must name your code host. Then:
+
+   ```sh
+   npm run factory -- improve propose --open-pr
+   ```
 
 ## What happens, step by step
 
@@ -24,22 +29,27 @@ Every failed or held run is stored with a fault code: a short name for why it st
 2. It puts each run under its fault code and counts different tickets, so a ticket that failed twice counts once.
 3. A cause on 3 or more tickets is "repeated". For each one the report shows what the code means and every run behind it: the job id, the ticket, when, and the branch where the work was kept.
 4. Where the definition has one safe change for the cause, the report proposes it. Today there is one: when agents keep running out of time, the agent time limit (`agents.timeoutMs` in `factory.json`) is doubled, up to 4 hours. Every other cause, such as failing checks or the spending limit, gets advice only, because a person must decide.
-5. You apply a change you agree with by editing `factory.json` through a pull request, and check it with `npm run factory -- definition validate`. Opening that pull request for you is the next step of this feature.
+5. Without `--open-pr`, you apply a change you agree with by editing `factory.json` through a pull request, and check it with `npm run factory -- definition validate`.
+6. With `--open-pr`, the factory makes a branch named `factory-improve/` plus a short code, starting from the base branch. It changes only the definition file, checks it against the definition schema, refuses if any other file changed, and opens one pull request that lists the changes and the runs as evidence. A person reviews and merges it, or closes it. The factory never merges it.
 
 ## Where you see the result
 
-- In the terminal: the report. Evidence lines hold only values the factory made itself (fault codes, job ids, ticket ids in branch-safe form, branch names), never the run's own reason text, which can quote a ticket.
+- In the terminal: the report, and the pull request link when one was opened.
+- On your code host: the pull request, titled `Factory improvement: …`, for example `Factory improvement: agent time limit 15 minutes to 30 minutes`. Its body follows the same rule as the evidence lines below.
+- In the report, evidence lines hold only values the factory made itself (fault codes, job ids, ticket ids in branch-safe form, branch names), never the run's own reason text, which can quote a ticket.
 - A job id matches a row on the console's Dashboard.
 
 ## How to turn it off
 
-1. It only runs when you type the command, and it changes nothing. There is nothing to turn off.
+1. It only runs when you type the command. Leave out `--open-pr` and nothing is changed.
+2. To undo a proposal, close its pull request without merging.
 
 ## Settings
 
 | Setting | Default | What it does |
 |---|---|---|
 | `FACTORY_DEFINITION` | (blank) | The definition file to compare against; without it, `./factory.json` is used when it exists. |
+| `VCS_PROVIDER` | `none` | Must name a code host for `--open-pr`. |
 | `SQLITE_DB_PATH` | `./data/factory-memory.db` | Where the runs and lessons are read from. |
 
 Technical record: ADR 0135, linked as [`../decisions/0135-improvement-proposals-against-the-definition.md`](../decisions/0135-improvement-proposals-against-the-definition.md).
