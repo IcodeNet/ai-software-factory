@@ -6,7 +6,7 @@ import { readEvidence } from '../../improve/evidence';
 import { gitProposalVcs, openProposalPr, type CodeHost, type ProposalVcs } from '../../improve/open-pr';
 import { buildProposal, MIN_REPEATS, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
-import { contextEnv } from '../env-file';
+import { contextEnv, effectiveEnv, readEnvFile } from '../env-file';
 import { CLI, UsageError, type CliContext, type CommandResult, type Problem } from '../types';
 import { DEFAULT_DEFINITION_FILE } from './definition';
 
@@ -64,7 +64,9 @@ export async function improveProposeCommand(context: CliContext, options: { days
   const definitionFile = definitionPath(context, env);
   const loaded = definitionFile === undefined ? undefined : loadDefinition(definitionFile);
   const definition = loaded?.ok === true ? loaded.definition : undefined;
-  const proposal = buildProposal(evidence.jobs, evidence.lessons, definition);
+  // The shell and the settings file without the definition: a value set there wins, so factory.json is not the place to change it.
+  const local = effectiveEnv(readEnvFile(context.envFile), context.env);
+  const proposal = buildProposal(evidence.jobs, evidence.lessons, definition, { AGENT_TIMEOUT_MS: local.AGENT_TIMEOUT_MS });
   const data: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes: evidence.notes, proposal };
   const validateFix = `${CLI} definition validate --file '${definitionFile ?? DEFAULT_DEFINITION_FILE}'`;
   const problems: Problem[] = [
@@ -137,9 +139,10 @@ export function formatImprove(data: ImproveData): string {
   else lines.push(`Causes that repeated on ${MIN_REPEATS} or more tickets:`);
   for (const group of proposal.repeated) {
     const change = proposal.changes.find((item) => item.cause === group.code);
+    const outside = proposal.localAdvice.find((item) => item.cause === group.code);
     lines.push(`  ${group.code} on ${group.tickets} tickets. What it means: ${group.meaning}`);
     lines.push(...group.runs.map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
-    lines.push(change === undefined ? '    proposed change: none; this cause needs a person to decide (see "What it means")' : `    proposed change: ${change.label} (${change.field}) from ${change.from} to ${change.to}, that is ${change.plain}. ${change.why}`);
+    lines.push(change === undefined ? `    proposed change: none; ${outside === undefined ? 'this cause needs a person to decide (see "What it means")' : `the setting is outside factory.json. ${outside.advice}`}` : `    proposed change: ${change.label} (${change.field}) from ${change.from} to ${change.to}, that is ${change.plain}. ${change.why}`);
   }
   if (proposal.rare.length > 0) lines.push(`Seen on fewer than ${MIN_REPEATS} tickets (not acted on): ${proposal.rare.map((item) => `${item.code} (${item.tickets})`).join(', ')}`);
   if (proposal.lessons.length > 0) {

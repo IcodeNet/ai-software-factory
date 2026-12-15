@@ -3,7 +3,7 @@ import { makeMockProposalVcs } from './__mocks__/makeMockProposalVcs.mock';
 import { openProposalPr, proposalBranch } from './open-pr';
 import type { Proposal } from './propose';
 
-const proposal: Proposal = { repeated: [], rare: [], lessons: [], problems: [], changes: [{ field: 'agents.timeoutMs', label: 'agent time limit', plain: '15 minutes to 30 minutes', from: 900000, to: 1800000, cause: 'AGENT_TIMED_OUT', why: 'more time' }] };
+const proposal: Proposal = { repeated: [], rare: [], lessons: [], problems: [], localAdvice: [], changes: [{ field: 'agents.timeoutMs', label: 'agent time limit', plain: '15 minutes to 30 minutes', from: 900000, to: 1800000, cause: 'AGENT_TIMED_OUT', why: 'more time' }] };
 const BASE = '{"schemaVersion":1,"name":"acme-widgets","agents":{"runner":"scripted"}}';
 
 describe('openProposalPr', () => {

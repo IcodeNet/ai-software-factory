@@ -85,6 +85,26 @@ describe('improveProposeCommand', () => {
     expect({ exitCode: result.exitCode, fix: result.problems[0]?.fix }).toEqual({ exitCode: 1, fix: `npm run factory -- definition validate --file '${path.join(context.cwd, 'factory.json')}'` });
   });
 
+  it('should name the shell value and propose no factory.json change when the shell sets AGENT_TIMEOUT_MS', async () => {
+    const context = contextWithRuns(3);
+
+    const result = await improveProposeCommand({ ...context, env: { ...context.env, AGENT_TIMEOUT_MS: '600000' } }, { openPr: false }, deps());
+
+    expect({ changes: result.data.proposal.changes, line: formatText(result).split('\n').find((line) => line.includes('proposed change')) }).toEqual({
+      changes: [],
+      line: '    proposed change: none; the setting is outside factory.json. AGENT_TIMEOUT_MS, the agent time limit in milliseconds, is 600000 (10 minutes) in the shell or the settings file, which wins over factory.json. Raise it there, or remove it there and set agents.timeoutMs in factory.json.',
+    });
+  });
+
+  it('should name the settings file value when .env sets AGENT_TIMEOUT_MS', async () => {
+    const context = contextWithRuns(3);
+    fs.writeFileSync(context.envFile, 'AGENT_TIMEOUT_MS=1200000\n');
+
+    const result = await improveProposeCommand(context, { openPr: false }, deps());
+
+    expect(result.data.proposal.localAdvice.map((item) => item.advice.split(' in the shell')[0])).toEqual(['AGENT_TIMEOUT_MS, the agent time limit in milliseconds, is 1200000 (20 minutes)']);
+  });
+
   it('should be a usage error when --days is out of range', async () => {
     const context = makeMockCliContext();
 

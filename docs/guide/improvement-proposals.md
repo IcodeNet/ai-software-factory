@@ -25,10 +25,10 @@ Every failed or held run is stored with a fault code: a short name for why it st
 
 ## What happens, step by step
 
-1. The command opens the gateway's database file (`SQLITE_DB_PATH`) read-only and reads the failed and held runs from the window, and the lessons whose runs were held more often than they helped.
+1. The command opens the gateway's database file (`SQLITE_DB_PATH`) read-only and reads the failed and held runs from the window, and the lessons whose runs were held more often than they helped. When the gateway is stopped it reads a temporary copy, so the only files SQLite may add next to the database (`-wal` and `-shm`) are ones the running gateway has anyway.
 2. It puts each run under its fault code and counts different tickets, so a ticket that failed twice counts once.
 3. A cause on 3 or more tickets is "repeated". For each one the report shows what the code means and every run behind it: the job id, the ticket, when, and the branch where the work was kept.
-4. Where the definition has one safe change for the cause, the report proposes it. Today there is one: when agents keep running out of time, the agent time limit (`agents.timeoutMs` in `factory.json`) is doubled, up to 4 hours. Every other cause, such as failing checks or the spending limit, gets advice only, because a person must decide.
+4. Where the definition has one safe change for the cause, the report proposes it. Today there is one: when agents keep running out of time, the agent time limit (`agents.timeoutMs` in `factory.json`) is doubled, up to 4 hours. If your shell or `.env` sets `AGENT_TIMEOUT_MS`, that value wins over `factory.json`, so the report shows it and tells you to change it there instead. Every other cause, such as failing checks or the spending limit, gets advice only, because a person must decide.
 5. Without `--open-pr`, you apply a change you agree with by editing `factory.json` through a pull request, and check it with `npm run factory -- definition validate`.
 6. With `--open-pr`, the factory makes a branch named `factory-improve/` plus a short code, starting from the base branch. It changes only the definition file, checks it against the definition schema, refuses if any other file changed, and opens one pull request that lists the changes and the runs as evidence. A person reviews and merges it, or closes it. The factory never merges it.
 
@@ -36,7 +36,7 @@ Every failed or held run is stored with a fault code: a short name for why it st
 
 - In the terminal: the report, and the pull request link when one was opened.
 - On your code host: the pull request, titled `Factory improvement: …`, for example `Factory improvement: agent time limit 15 minutes to 30 minutes`. Its body follows the same rule as the evidence lines below.
-- In the report, evidence lines hold only values the factory made itself (fault codes, job ids, ticket ids in branch-safe form, branch names), never the run's own reason text, which can quote a ticket.
+- In the report, evidence lines hold only values the factory made itself (fault codes, job ids, ticket ids in branch-safe form, branch names), never the run's own reason text, which can quote a ticket. A branch-safe ticket id is lower case with odd characters replaced: `ACME-42` shows as `acme-42`, and `jira:SHOP-1` as `jira-shop-1-14f1682a`, where the last part is a short code that keeps two similar ids apart.
 - A job id matches a row on the console's Dashboard.
 
 ## How to turn it off
@@ -50,6 +50,7 @@ Every failed or held run is stored with a fault code: a short name for why it st
 |---|---|---|
 | `FACTORY_DEFINITION` | (blank) | The definition file to compare against; without it, `./factory.json` is used when it exists. |
 | `VCS_PROVIDER` | `none` | Must name a code host for `--open-pr`. |
+| `AGENT_TIMEOUT_MS` | `900000` (15 minutes) | The agent time limit. When the shell or `.env` sets it, the report advises changing it there. |
 | `SQLITE_DB_PATH` | `./data/factory-memory.db` | Where the runs and lessons are read from. |
 
 Technical record: ADR 0135, linked as [`../decisions/0135-improvement-proposals-against-the-definition.md`](../decisions/0135-improvement-proposals-against-the-definition.md).

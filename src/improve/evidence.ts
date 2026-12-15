@@ -1,5 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 /** A job that ended failed or held, as the job ledger stored it (summary and payload are not read). */
 export interface FailedJob {
@@ -39,10 +41,17 @@ interface JobRow {
   last_error: string | null;
 }
 
-/** Opened read-only, so a report never creates the file, a table or a column the gateway owns. */
+/**
+ * Opened read-only, so a report never adds a table or a column. SQLite creates `-wal` and `-shm` files next to a WAL
+ * database it opens, even read-only. They exist already while the gateway runs; when there is no `-wal` file (the
+ * gateway is stopped) a temporary copy is read instead, so nothing new appears next to the gateway's file.
+ */
 export function readEvidence(dbPath: string, fromIso: string, toIso: string): Evidence {
   if (!fs.existsSync(dbPath)) return { jobs: [], lessons: [], notes: [`no database file at ${dbPath}; the gateway has not stored any runs there yet`] };
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  const copyDir = fs.existsSync(`${dbPath}-wal`) ? undefined : fs.mkdtempSync(path.join(os.tmpdir(), 'factory-evidence-'));
+  const openPath = copyDir === undefined ? dbPath : path.join(copyDir, 'copy.db');
+  if (copyDir !== undefined) fs.copyFileSync(dbPath, openPath);
+  const db = new Database(openPath, { readonly: true, fileMustExist: true });
   try {
     const columns = (table: string) => new Set(db.prepare<[string], { name: string }>('SELECT name FROM pragma_table_info(?)').all(table).map((column) => column.name));
     const notes: string[] = [];
@@ -63,5 +72,6 @@ export function readEvidence(dbPath: string, fromIso: string, toIso: string): Ev
     return { jobs, lessons, notes };
   } finally {
     db.close();
+    if (copyDir !== undefined) fs.rmSync(copyDir, { recursive: true, force: true });
   }
 }

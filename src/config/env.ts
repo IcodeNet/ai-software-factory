@@ -13,6 +13,9 @@ import { REVIEW_PANEL_PERSONA_IDS, REVIEWER_ADAPTER_IDS } from '../ports/reviewe
  */
 export const FACTORY_CHECKOUT_PATH = path.resolve(__dirname, '..', '..');
 
+/** How long one agent run may take, in milliseconds, when AGENT_TIMEOUT_MS is not set. */
+export const DEFAULT_AGENT_TIMEOUT_MS = 900_000;
+
 /** Blank or the literal "none" both mean unset; Key Vault cannot hold an empty secret, so "none" is the placeholder. */
 const optionalSecret = z
   .string()
@@ -311,7 +314,7 @@ const configSchema = z.object({
   AGENT_RUNNER_BIN: optionalText,
   AGENT_RUNNER_SCRIPT_DIR: optionalText,
   AGENT_HUB_URL: optionalUrl,
-  AGENT_TIMEOUT_MS: positiveInt(900_000),
+  AGENT_TIMEOUT_MS: positiveInt(DEFAULT_AGENT_TIMEOUT_MS),
 
   SQLITE_DB_PATH: z.string().min(1).default('./data/factory-memory.db'),
   SQLITE_JOURNAL_MODE: z.enum(['WAL', 'DELETE']).default('WAL'),
