@@ -42,7 +42,7 @@ describe('definitionValidate', () => {
 
     expect({ exitCode: result.exitCode, problems: result.problems }).toEqual({
       exitCode: 1,
-      problems: [{ message: `${path.join(context.cwd, 'acme.json')}: agents.runner: Invalid option: expected one of "codex"|"claude-code"|"scion"|"hermes"|"scripted"`, fix: `edit ${path.join(context.cwd, 'acme.json')}, then npm run factory -- definition validate --file '${path.join(context.cwd, 'acme.json')}'` }],
+      problems: [{ message: `${path.join(context.cwd, 'acme.json')}: agents.runner: Invalid option: expected one of "codex"|"claude-code"|"scion"|"hermes"|"scripted"`, fix: `\${EDITOR:-vi} '${path.join(context.cwd, 'acme.json')}' && npm run factory -- definition validate --file '${path.join(context.cwd, 'acme.json')}'   # opens the file in your editor; when the editor closes, checks it again (for an editor that returns at once, run the part after && once you have saved)` }],
     });
   });
 });

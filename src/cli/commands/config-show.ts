@@ -1,5 +1,5 @@
-import { effectiveEnv, readEnvFile } from '../env-file';
-import { layerDefinition } from '../../definition/apply';
+import { effectiveEnv, readEnvFile, type EnvFile } from '../env-file';
+import { layerDefinition, type DefinitionLayer } from '../../definition/apply';
 import { definitionFindings } from '../definition-findings';
 import { listSettings, maskUrlCredentials } from '../settings';
 import type { CliContext, CommandResult, Problem } from '../types';
@@ -36,16 +36,20 @@ function sourceOf(name: string, shell: NodeJS.ProcessEnv, file: Record<string, s
   return localSet && local !== 'default' ? `${local}+definition` : 'definition';
 }
 
-export function configShow(context: CliContext): CommandResult<ConfigShowData> {
+/** The same merge the gateway runs, plus where each value came from; `config show` and the console both read it. */
+export function settingSources(context: CliContext): { file: EnvFile; layer: DefinitionLayer; sourceFor: (name: string) => ValueSource } {
   const file = readEnvFile(context.envFile);
-  const fileValues = file.values;
-  // The same merge the gateway runs, so this prints what the gateway uses (ADR 0122).
   const layer = layerDefinition(effectiveEnv(file, context.env), context.cwd);
-  const merged = layer.env;
   const fromDefinition = new Set(layer.state === 'loaded' ? layer.applied : []);
+  return { file, layer, sourceFor: (name) => sourceOf(name, context.env, file.values, fromDefinition) };
+}
+
+export function configShow(context: CliContext): CommandResult<ConfigShowData> {
+  const { file, layer, sourceFor } = settingSources(context);
+  const merged = layer.env;
   const settings = listSettings().map((setting): ShownSetting => {
     const raw = merged[setting.name];
-    const source = sourceOf(setting.name, context.env, fileValues, fromDefinition);
+    const source = sourceFor(setting.name);
     const hasValue = raw !== undefined && raw.trim() !== '';
     const plainValue = hasValue ? maskUrlCredentials(raw) : '(default)';
     return {

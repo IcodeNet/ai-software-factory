@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { FACTORY_CHECKOUT_PATH } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
 import { factoryDefinitionSchema } from '../../definition/schema';
-import type { CliContext, CommandResult } from '../types';
+import { CLI, type CliContext, type CommandResult } from '../types';
 
 export const DEFAULT_DEFINITION_FILE = 'factory.json';
 const EXAMPLE_FILE = path.join(FACTORY_CHECKOUT_PATH, 'examples', 'factory', 'factory.example.json');
@@ -26,7 +26,8 @@ export function definitionValidate(context: CliContext, options: { file?: string
   const result = loadDefinition(file);
   if (result.ok) return { command: 'definition validate', exitCode: 0, data: { file, valid: true, name: result.definition.name }, problems: [] };
   const missing = !fs.existsSync(file);
-  const fix = missing ? `cp ${quote(EXAMPLE_FILE)} ${quote(file)}` : `edit ${file}, then npm run factory -- definition validate --file ${quote(file)}`;
+  // One pasteable line: EDITOR is left unquoted so an editor set with its flags (`EDITOR="editor --wait"`) still splits into its words.
+  const fix = missing ? `cp ${quote(EXAMPLE_FILE)} ${quote(file)}` : `\${EDITOR:-vi} ${quote(file)} && ${CLI} definition validate --file ${quote(file)}   # opens the file in your editor; when the editor closes, checks it again (for an editor that returns at once, run the part after && once you have saved)`;
   return { command: 'definition validate', exitCode: 1, data: { file, valid: false }, problems: result.problems.map((message) => ({ message: `${file}: ${message}`, fix })) };
 }
 

@@ -58,6 +58,11 @@ legend { padding: 0 0.4rem; text-transform: uppercase; letter-spacing: 0.08em; f
 .count { color: var(--fx-muted); font-variant-numeric: tabular-nums; }
 .search { width: 100%; }
 .match-section { color: var(--fx-muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em; }
+.setting-source { color: var(--fx-muted); font-size: 0.78rem; font-weight: normal; }
+.definition-warning { margin: 0.35rem 0 0; font-size: 0.9em; }
+.definition-panel dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.25rem 0.75rem; margin: 0.5rem 0; }
+.definition-panel dd { margin: 0; overflow-wrap: anywhere; }
+.definition-keys { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; padding-left: 1.1rem; margin: 0.25rem 0 0; }
 .theme-switch { min-width: 0; }
 @media (max-width: 52rem) { .shell { grid-template-columns: 1fr; } .sidebar { position: static; height: auto; } .config, .monitor-body { grid-template-columns: 1fr; } }
 

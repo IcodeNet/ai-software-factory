@@ -12,10 +12,11 @@ export interface DefinitionMerge {
   overridden: string[];
 }
 
+/** `keys` is every setting the definition names, whether it or the shell and `.env` win it. */
 export type DefinitionLayer =
   | { state: 'off'; env: Env }
   | { state: 'invalid'; file: string; missing: boolean; problems: string[]; env: Env }
-  | ({ state: 'loaded'; file: string; name: string } & DefinitionMerge);
+  | ({ state: 'loaded'; file: string; name: string; description?: string; keys: string[] } & DefinitionMerge);
 
 /** Blank means unset, as for optionalText in env.ts, so a blank `.env` line copied from `.env.example` lets the definition fill it. */
 const isSet = (value: string | undefined): value is string => value !== undefined && value.trim() !== '';
@@ -57,5 +58,7 @@ export function layerDefinition(env: Env, cwd: string): DefinitionLayer {
   const file = path.resolve(cwd, setting.trim());
   const loaded = loadDefinition(file);
   if (!loaded.ok) return { state: 'invalid', file, missing: loaded.problems[0] === FILE_NOT_FOUND, problems: loaded.problems.map((problem) => `FACTORY_DEFINITION (${file}): ${problem}`), env };
-  return { state: 'loaded', file, name: loaded.definition.name, ...mergeDefinitionSettings(env, definitionToSettings(loaded.definition)) };
+  const { name, description } = loaded.definition;
+  const settings = definitionToSettings(loaded.definition);
+  return { state: 'loaded', file, name, ...(description === undefined ? {} : { description }), keys: Object.keys(settings), ...mergeDefinitionSettings(env, settings) };
 }

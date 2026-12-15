@@ -5,7 +5,8 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeMockCliContext, MOCK_SECRET_VALUE } from '../cli/__mocks__/makeMockCliContext.mock';
-import { bodyErrorMessage, createUiApp, isLoopbackUrl, makeToken, UI_TOKEN_HEADER } from './server';
+import { makeMockDefinitionFile } from '../cli/__mocks__/makeMockDefinitionFile.mock';
+import { bodyErrorMessage, createUiApp, isLoopbackUrl, makeToken, settingsView, UI_TOKEN_HEADER } from './server';
 
 const PORT = 4999;
 const TOKEN = 'a'.repeat(64);
@@ -112,6 +113,36 @@ describe('settings', () => {
     const response = await request(makeApp()).delete('/api/settings/not-a-key').set('Host', HOST).set('Origin', `http://${HOST}`).set(UI_TOKEN_HEADER, TOKEN);
 
     expect(response.status).toBe(400);
+  });
+});
+
+describe('settingsView', () => {
+  it('should mark each value with where it comes from when the shell, .env and the definition all set some', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', LOG_LEVEL: 'warn' } });
+    makeMockDefinitionFile(context.cwd);
+    fs.writeFileSync(context.envFile, 'PORT=4242\n');
+    const rows = settingsView(context).groups.flatMap((group) => group.settings);
+    const sourceOf = (key: string) => rows.find((row) => row.key === key)?.source;
+
+    expect([sourceOf('LOG_LEVEL'), sourceOf('PORT'), sourceOf('CHANGE_RISK_MODE'), sourceOf('REVIEW_PANEL')]).toEqual(['shell', 'file', 'definition', 'default']);
+  });
+
+  it('should describe the definition and say which of its keys the shell wins when it is valid', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', CHANGE_RISK_MODE: 'hold' } });
+    const file = makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","description":"Acme Widgets factory","limits":{"changeRisk":"note"}}');
+
+    expect(settingsView(context).definition).toEqual({ path: file, valid: true, name: 'acme-widgets', description: 'Acme Widgets factory', problems: [], keys: ['CHANGE_RISK_MODE'], overridden: [{ key: 'CHANGE_RISK_MODE', by: 'shell' }] });
+  });
+
+  it('should list each problem with the validate Fix when the definition is invalid', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json' } });
+    const file = makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","extra":1}');
+
+    expect(settingsView(context).definition?.problems).toEqual([{ message: `FACTORY_DEFINITION (${file}): (root): Unrecognized key: "extra"`, fix: `npm run factory -- definition validate --file '${file}'   # lists each field to change` }]);
+  });
+
+  it('should have no definition when FACTORY_DEFINITION is blank', () => {
+    expect(settingsView(makeMockCliContext({ env: { FACTORY_DEFINITION: '' } })).definition).toBeNull();
   });
 });
 

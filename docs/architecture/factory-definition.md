@@ -4,7 +4,7 @@ One versioned JSON file that says what the factory runs: the repository and its 
 
 ## Using it
 
-Set `FACTORY_DEFINITION=factory.json` in the shell or `.env`. A relative path is taken from the current folder of the command that reads it: the folder you run `npm start`, `npm run dev` or `npm run factory -- …` in. The console (`npm run ui`) resolves it from the folder `npm run ui` starts in and hands the gateway the absolute path. Blank, the default, means the gateway reads no definition. When it is set, the gateway reads the file at startup and fills the settings from it before checking them. An invalid file stops the gateway with every problem listed as `FACTORY_DEFINITION (/absolute/path/factory.json): <field path>: <reason>`. The other settings are checked only after the file is fixed, so their errors show on the next start. `config check` checks both at once.
+Set `FACTORY_DEFINITION=factory.json` in the shell or `.env`. A relative path is resolved from a folder that depends on the command. `npm start` and `npm run dev` use the factory's package folder (the one holding `package.json`), because `npm` moves there before it runs the script. `npm run factory -- …` (including `npm run factory -- ui`) uses the folder you typed the command in, which `npm` passes on as `INIT_CWD`. `npm run ui` runs `npm run factory -- ui` inside a second `npm run`, which sets `INIT_CWD` to the package folder again, so it also uses the package folder. When in doubt, give an absolute path. The console hands the gateway it starts the absolute path. Blank, the default, means the gateway reads no definition. When it is set, the gateway reads the file at startup and fills the settings from it before checking them. An invalid file stops the gateway with every problem listed as `FACTORY_DEFINITION (/absolute/path/factory.json): <field path>: <reason>`. The other settings are checked only after the file is fixed, so their errors show on the next start. `config check` checks both at once.
 
 | Order (first wins) | Source |
 | --- | --- |
@@ -15,7 +15,7 @@ Set `FACTORY_DEFINITION=factory.json` in the shell or `.env`. A relative path is
 
 - A blank value in the shell or `.env` counts as not set, so the definition fills it. `none` is a value and wins.
 - `HOOKS_ENABLED` is the exception: the hooks from the definition and from the shell or `.env` are merged, so a local line cannot drop the `protected-paths` hook that `limits.protectedPaths` turns on.
-- `npm run factory -- config show` prints `definition` in the FROM column for each value taken from the file. `config check` and `doctor` print a `NOTE` for each setting the shell or `.env` sets over the file, with a Fix line; it is not a failure.
+- `npm run factory -- config show` prints `definition` in the FROM column for each value taken from the file. The console's Setup → All settings shows the same source under each setting, and a read-only Factory definition box (name, path, valid or not, the settings it fills and which ones the shell or `.env` overrides). `config check` and `doctor` print a `NOTE` for each setting the shell or `.env` sets over the file, with a Fix line; it is not a failure.
 - The startup log line `factory definition loaded` gives the definition name and how many settings it applied and how many the shell or `.env` overrode. Values are never logged.
 
 ## Rules

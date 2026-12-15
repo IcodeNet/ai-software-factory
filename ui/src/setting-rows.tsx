@@ -12,6 +12,32 @@ export interface SettingRow {
   allowed?: string[];
   range?: string;
   type: string;
+  /** Where the value comes from, by the same merge as `config show`; absent in older test rows. */
+  source?: SettingSource;
+}
+
+export type SettingSource = 'shell' | 'file' | 'definition' | 'shell+definition' | 'file+definition' | 'default';
+
+const SOURCE_LABELS: Record<SettingSource, { label: string; title: string }> = {
+  shell: { label: 'from the shell', title: 'Set in the shell that started the console; it wins over everything else.' },
+  file: { label: 'from the settings file', title: 'Set in the settings file (.env unless FACTORY_ENV_FILE names another).' },
+  definition: { label: 'from the factory definition', title: 'Filled from the factory definition file that FACTORY_DEFINITION names.' },
+  'shell+definition': { label: 'shell + factory definition', title: 'The hooks from the shell and from the factory definition are added together.' },
+  'file+definition': { label: 'settings file + factory definition', title: 'The hooks from the settings file and from the factory definition are added together.' },
+  default: { label: 'default', title: 'Not set anywhere, so the built-in default applies.' },
+};
+
+export function sourceLabel(source: SettingSource): { label: string; title: string } {
+  return SOURCE_LABELS[source];
+}
+
+/** Saving always writes the settings file, which a shell value outranks and which outranks the definition, so the person is told first. */
+export function saveWarning(row: Pick<SettingRow, 'key' | 'value' | 'source'>, draft: string): string | undefined {
+  if (row.source === undefined || draft === (row.value ?? '')) return undefined;
+  if (row.source.startsWith('shell')) return 'The shell that started the console sets this value, and the shell always wins. Saving writes the settings file (.env), but that has no effect while the shell still sets it.';
+  if (!row.source.endsWith('definition') || draft === '') return undefined;
+  if (row.key === 'HOOKS_ENABLED') return "Saving writes this whole list to the settings file (.env), so the hooks the factory definition file turns on are pinned there and stay on even if the definition file later drops them. The definition file's hooks are still added to whatever you save.";
+  return 'This value comes from the factory definition file. Saving writes it to the settings file (.env), and that line then wins over the definition file until you remove it.';
 }
 
 /** The description, plus the allowed numbers when the description does not already say them. */
@@ -58,16 +84,28 @@ interface SettingLineProps {
   onReveal: (key: string) => Promise<void>;
 }
 
+function SourceTag({ source }: { source: SettingSource | undefined }): ReactElement | null {
+  if (source === undefined) return null;
+  const { label, title } = sourceLabel(source);
+  return (
+    <div className="setting-source" title={title}>
+      {label}
+    </div>
+  );
+}
+
 function SettingLine({ row, section, hint, onSave, onReveal }: SettingLineProps): ReactElement {
   const [draft, setDraft] = useState(row.value ?? '');
   useEffect(() => setDraft(row.value ?? ''), [row.value]);
   const id = `setting-${row.key}`;
+  const warning = saveWarning(row, draft);
   if (row.secret) {
     return (
       <tr>
         <th scope="row">
           <code>{row.key}</code>
           {section === undefined ? null : <div className="match-section">{section}</div>}
+          <SourceTag source={row.source} />
         </th>
         <td>
           <span className={row.isSet ? 'ok' : 'warn'}>{row.isSet ? '✓ set' : '○ not set'}</span>{' '}
@@ -87,6 +125,7 @@ function SettingLine({ row, section, hint, onSave, onReveal }: SettingLineProps)
           <code>{row.key}</code>
           {section === undefined ? null : <div className="match-section">{section}</div>}
         </label>
+        <SourceTag source={row.source} />
       </th>
       <td>
         <form
@@ -130,6 +169,11 @@ function SettingLine({ row, section, hint, onSave, onReveal }: SettingLineProps)
           )}
           <button type="submit">Save</button>
         </form>
+        {warning === undefined ? null : (
+          <p className="warn definition-warning" role="note">
+            {warning}
+          </p>
+        )}
       </td>
       <td>{describe(row)}</td>
     </tr>

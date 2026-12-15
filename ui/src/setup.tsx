@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
 import { searchSettings, sectionCounts } from './config-view';
+import { DefinitionPanel, type DefinitionInfo } from './definition-panel';
 import { ProblemList, type Problem } from './problems';
 import { PrTemplatePicker } from './pr-template-picker';
 import { describe, SettingsTable, type SettingRow } from './setting-rows';
@@ -11,6 +12,7 @@ export { describe };
 
 interface SettingsData {
   groups: { name: string; settings: SettingRow[] }[];
+  definition?: DefinitionInfo | null;
 }
 
 interface CheckData {
@@ -87,7 +89,7 @@ export function SetupPage(): ReactElement {
           ← Back to the guided setup
         </button>
       </p>
-      <p>Edit a value and press Enter or Save. Clear a value to unset it. Secrets are never shown or saved here; use the shell line instead.</p>
+      <p>Edit a value and press Enter or Save. Clear a value to unset it. Under each name you see where its value comes from: the shell, the settings file, the factory definition, or the built-in default. Secrets are never shown or saved here; use the shell line instead.</p>
       <div className="toolbar">
         <button type="button" onClick={() => void runCheck()}>
           Check
@@ -97,6 +99,7 @@ export function SetupPage(): ReactElement {
         </span>
       </div>
       {check !== undefined && (check.problems.length === 0 ? <p className="ok">✓ Check passed: no problems.</p> : <ProblemList problems={check.problems} />)}
+      {settings.definition === undefined || settings.definition === null ? null : <DefinitionPanel definition={settings.definition} />}
       <PrTemplatePicker current={settings.groups.flatMap((group) => group.settings).find((row) => row.key === 'PR_TEMPLATE')?.value ?? null} templatesDir={settings.groups.flatMap((group) => group.settings).find((row) => row.key === 'PR_TEMPLATES_DIR')?.value ?? null} onSave={save} />
       <div className="config">
         <nav className="sections" aria-label="sections">
