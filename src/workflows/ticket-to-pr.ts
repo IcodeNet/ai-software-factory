@@ -278,6 +278,8 @@ interface RunState {
   /** The tail of the check output that passed for the approved diff, redacted; it goes in the PR body as evidence. */
   passingCheck?: string;
   attemptsUsed: number;
+  /** An agent program could not be launched; the run stopped on setup, not on anything a lesson said. */
+  agentNotStarted?: boolean;
 }
 
 function diffHash(diff: string): string {
@@ -356,11 +358,16 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
   const branches = branchNames(item.id);
   const workspacePath = deps.workspacePathFor(item.id);
   const agentName = `agent-${ticketSlug(item.id)}`;
-  const engineDeps: EngineDeps = { ...deps, diff: (path) => deps.workspace.diffAgainstBase(path), recallLessons: (failureText) => deps.memory.retrieveRelevantMemories(failureText, 2) };
+  const state: RunState = { lessons: [], workspaceCreated: false, attemptsUsed: 0 };
+  const launchAgent: AgentRunnerPort = async (request) => {
+    const result = await deps.launchAgent(request);
+    if (result.status === 'failed' && result.notStarted === true) state.agentNotStarted = true;
+    return result;
+  };
+  const engineDeps: EngineDeps = { ...deps, launchAgent, diff: (path) => deps.workspace.diffAgainstBase(path), recallLessons: (failureText) => deps.memory.retrieveRelevantMemories(failureText, 2) };
   const maxAttempts = attemptsForTicket(deps.maxAttempts, item.acceptanceCriteria, item.description);
   const retry: RetryContext = { ticketId: item.id, acceptanceCriteria: item.acceptanceCriteria || item.description, workspacePath, agentName, maxAttempts, persona: stepPersona('verify'), stopOnNoProgress: deps.stopOnNoProgress };
   const attemptState: AttemptState = { lastTestFailure: '' };
-  const state: RunState = { lessons: [], workspaceCreated: false, attemptsUsed: 0 };
   const planOn = options.plan !== undefined && options.resumeFromBranch === undefined;
 
   const triage = async (input: StepContext): Promise<EngineStepResult> => {
@@ -407,7 +414,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
         log.info({ from: options.resumeFromBranch }, 'resumed from an existing branch; no first agent run');
         return { status: 'done', output: { agentName, resumedFrom: options.resumeFromBranch } };
       }
-      const answered = await deps.launchAgent({ agentName, taskInstruction: pullRequestFeedbackPrompt(options.feedback), workspacePath, tier: 'high', role: 'repair', persona: stepPersona('verify'), onOutput: input.heartbeat, signal: input.signal });
+      const answered = await launchAgent({ agentName, taskInstruction: pullRequestFeedbackPrompt(options.feedback), workspacePath, tier: 'high', role: 'repair', persona: stepPersona('verify'), onOutput: input.heartbeat, signal: input.signal });
       const unanswered = agentRunFailure(answered, stepPersona('verify'));
       if (unanswered?.status === 'stopped') return { status: 'failed', reason: unanswered.reason, retryable: false };
       if (unanswered) return { status: 'failed', reason: unanswered.reason };
@@ -418,7 +425,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     const sessionId = deps.reuseAgentSession === true ? randomUUID() : undefined;
     const listed = readResources(workspacePath, deps.agentResources ?? []);
     const searched = deps.retrieveDocs !== undefined && wantsRetrieved(persona === undefined ? undefined : deps.personas?.get(persona)?.inputs) ? passagesAsResources(await deps.retrieveDocs(`${item.title} ${item.description}`, input.signal), listed) : [];
-    const run = await deps.launchAgent({ agentName, taskInstruction: initialPrompt(item, state.lessons, planSection(planFromPrevious(input.previous, log)) + resourcesSection([...listed, ...searched])), workspacePath, tier, role: 'implement', persona, onOutput: input.heartbeat, signal: input.signal, ...(sessionId === undefined ? {} : { session: { id: sessionId, resume: false } }) });
+    const run = await launchAgent({ agentName, taskInstruction: initialPrompt(item, state.lessons, planSection(planFromPrevious(input.previous, log)) + resourcesSection([...listed, ...searched])), workspacePath, tier, role: 'implement', persona, onOutput: input.heartbeat, signal: input.signal, ...(sessionId === undefined ? {} : { session: { id: sessionId, resume: false } }) });
     const failure = agentRunFailure(run, persona);
     if (failure?.status === 'stopped') return { status: 'failed', reason: failure.reason, retryable: false };
     if (failure) return { status: 'failed', reason: failure.reason };
@@ -481,8 +488,12 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     const message = request.cause === 'blocked' ? `wip(${item.id}): blocked at ${request.stepId}` : request.cause === 'cancelled' ? `wip(${item.id}): stopped by a person at ${request.stepId}` : `wip(${item.id}): quarantined after ${request.attempts} attempt(s)`;
     await deps.workspace.commitAll(workspacePath, message);
     await deps.workspace.push(workspacePath, branches.work, branches.quarantine);
-    /** Only a hold after the checks kept failing counts against the lessons; a stop, a block, a stalled agent or a failed setup (prepare, baseline, plan) is not their fault, and `state.lessons` is still empty then. */
-    const lessonsMissed = request.cause === 'failed';
+    /**
+     * Only a failure after the agent worked counts against the lessons. Setup stops are not their fault: prepare,
+     * baseline and plan stops leave `state.lessons` empty, and an agent program that could not start sets
+     * `agentNotStarted`. Nor are an idle timeout, a person's stop or a hook block, whose cause is not `failed`.
+     */
+    const lessonsMissed = request.cause === 'failed' && state.agentNotStarted !== true;
     if (lessonsMissed && state.lessons.length > 0) deps.memory.markMissed?.(state.lessons.map((lesson) => lesson.id));
     log.warn({ attempts: request.attempts, branch: branches.quarantine, reason: request.reason }, request.cause === 'blocked' ? 'ticket blocked by a hook; work kept for human review' : 'ticket quarantined for human review');
     return branches.quarantine;

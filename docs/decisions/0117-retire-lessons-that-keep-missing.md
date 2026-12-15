@@ -9,7 +9,7 @@ ADR 0112 counts when a lesson helped (`helped_count`). A lesson that is wrong, o
 
 ## Decision
 
-- New column `missed_count`. When a ticket that was given lessons is held because its checks kept failing (stop cause `failed`), each of those lessons gets one miss. A hook block, a person's stop or an idle timeout does not count.
+- New column `missed_count`. When a ticket that was given lessons is held because its checks kept failing (stop cause `failed`), each of those lessons gets one miss. A hook block, a person's stop or an idle timeout does not count. Since December 2026, setup stops do not count either: a failed prepare step, a failing baseline check, a stop at the plan step, or an agent program that could not start. In those cases the agent never worked on the ticket, so the lessons are not to blame.
 - A lesson with at least 3 misses and no more helps than misses gets status `retired`. Recall only returns `active` lessons, so it is no longer given out. The row stays for a person to read; setting `status` back to `active` restores it.
 - A warning names the retired lesson id.
 

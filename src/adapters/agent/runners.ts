@@ -27,7 +27,7 @@ export const CAPTURED_OUTPUT_CHARS = 20_000;
 
 /** Maps how the process ended onto the port's result; the reason keeps the old CommandFailedError wording. */
 export function toAgentRunResult(label: string, result: AgentCommandResult, timeoutMs: number): AgentRunResult {
-  if (result.spawnFailed) return { status: 'failed', reason: `${label} could not start: ${result.stderr.trim().slice(-STDERR_TAIL_CHARS)}`, retryable: false };
+  if (result.spawnFailed) return { status: 'failed', reason: `${label} could not start: ${result.stderr.trim().slice(-STDERR_TAIL_CHARS)}`, retryable: false, notStarted: true };
   if (result.timedOut) return { status: 'timed_out', reason: `${label} ran past ${timeoutMs}ms` };
   if (result.aborted) return { status: 'failed', reason: `${label} was stopped by the workflow`, retryable: false };
   if (result.exitCode !== 0) return { status: 'failed', reason: `${label} exited with ${result.exitCode}: ${result.stderr.slice(-STDERR_TAIL_CHARS)}`, retryable: true };

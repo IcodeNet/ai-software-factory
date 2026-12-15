@@ -221,7 +221,7 @@ describe('toAgentRunResult', () => {
   });
 
   it('should return a final failure when the binary could not start', () => {
-    expect(toAgentRunResult('codex exec', { exitCode: 1, stdout: '', stderr: 'spawn codex ENOENT', spawnFailed: true }, 1000)).toEqual({ status: 'failed', reason: 'codex exec could not start: spawn codex ENOENT', retryable: false });
+    expect(toAgentRunResult('codex exec', { exitCode: 1, stdout: '', stderr: 'spawn codex ENOENT', spawnFailed: true }, 1000)).toEqual({ status: 'failed', reason: 'codex exec could not start: spawn codex ENOENT', retryable: false, notStarted: true });
   });
 
   it('should return a final failure when the workflow aborted the run', () => {
