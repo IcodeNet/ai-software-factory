@@ -1,7 +1,7 @@
 import type { Router } from 'express';
 import { buildNotifyAdapter } from '../adapters/notify';
 import { buildSources, type SourceId } from '../adapters/source';
-import { buildTicketAdapter } from '../adapters/ticket';
+import { buildTicketAdapter, originTicketRef } from '../adapters/ticket';
 import type { Config } from '../config/env';
 import { SqliteDedupeStore } from '../dedupe/sqlite-dedupe';
 import fs from 'node:fs';
@@ -28,6 +28,7 @@ import { createDefectResponderRuntime, DEFECT_RESPONDER_ID, defectResponderFacto
 import { createTicketToPrRuntime, TICKET_TO_PR_ID, ticketToPrWorkflow, workItemFromEvent, type PipelineDeps } from '../workflows/ticket-to-pr';
 import { eventRecord } from '../ledger/wire';
 import type { EnqueueResult, JobQueue } from './job-queue';
+import { createWriteBack } from './write-back';
 import { createScanRouter } from './scan-router';
 
 export interface EdgeWiring {
@@ -76,6 +77,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
   if (config.RETRIEVAL_DOCS_DIR) retriever.indexDirectory(config.RETRIEVAL_DOCS_DIR);
   const dedupe = new SqliteDedupeStore(config.SQLITE_DB_PATH, { windowMinutes: config.DEDUPE_WINDOW_MINUTES, journalMode: config.SQLITE_JOURNAL_MODE });
 
+  const ticket = buildTicketAdapter(config);
   const defectDeps: DefectResponderDeps = {
     logger,
     model: models,
@@ -87,7 +89,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
       staticMap: config.OWNER_STATIC_MAP ? loadStaticOwnerMap(config.OWNER_STATIC_MAP) : undefined,
     }),
     notify: buildNotifyAdapter(config),
-    ticket: buildTicketAdapter(config),
+    ticket,
     gates,
     gateExpiryHours: config.GATE_EXPIRY_HOURS,
     fix: fixWithTicketToPr(pipelineDeps, config.REPO_PATH),
@@ -132,8 +134,12 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     },
   });
 
-  const runEvent = (event: LabelledWorkEvent): Promise<DispatchOutcome> =>
-    dispatch(event, { rules, catalog, dedupe, logger, handoffs, events, hooks: pipelineDeps.hooks, personas: pipelineDeps.personas, registry });
+  const writeBack = config.TICKET_WRITE_BACK === 'on' ? createWriteBack({ ticket, refFor: (event) => originTicketRef(config.TICKET_ADAPTER, event), logger }) : undefined;
+  const runEvent = async (event: LabelledWorkEvent): Promise<DispatchOutcome> => {
+    const outcome = await dispatch(event, { rules, catalog, dedupe, logger, handoffs, events, hooks: pipelineDeps.hooks, personas: pipelineDeps.personas, registry });
+    await writeBack?.(event, outcome);
+    return outcome;
+  };
   const submitEvent = (event: LabelledWorkEvent): EnqueueResult => queue.enqueue(event.id, () => runEvent(event), eventRecord(event));
 
   return {

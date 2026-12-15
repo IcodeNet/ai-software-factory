@@ -113,6 +113,8 @@ const edgesSchema = {
   TICKET_ADAPTER: z.enum(TICKET_ADAPTER_IDS).default('file'),
   TICKET_DIR: z.string().min(1).default('./data/tickets'),
   TICKET_TOKEN: optionalSecret,
+  /** `on` posts each ticket's result as one comment on the ticket it came from, through TICKET_ADAPTER. */
+  TICKET_WRITE_BACK: z.enum(['off', 'on']).default('off'),
   NOTIFY_ADAPTER: z.enum(NOTIFY_ADAPTER_IDS).default('file'),
   NOTIFY_DIR: z.string().min(1).default('./data/notices'),
   /** Defect notices only when the diagnosis is confident enough to act on (DEFECT_FIX_CONFIDENCE). */

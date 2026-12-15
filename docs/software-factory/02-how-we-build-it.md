@@ -56,7 +56,7 @@ The factory is being brought level with the best software factory platforms whil
 3. **Measurement:** run-level scorers, autonomy and cycle-time figures, and benchmarks that compare models and agents on the same tickets (seeded from the golden replay).
 4. **Self-improvement:** repeated failures turn into proposed pull requests against the factory's own definition.
 5. **Back office:** one "waiting on you" inbox, autonomy and cost-per-PR cards, run trees and scorers in the console.
-6. **Intake and write-back:** chat tools as sources, results posted back to the ticket, watching the factory's own pull requests after they open, and a way for a local coding agent to hand work to the factory and take it back.
+6. **Intake and write-back:** chat tools as sources, results posted back to the ticket (done for GitHub Issues behind `TICKET_WRITE_BACK`, [ADR 0131](../decisions/0131-ticket-write-back.md); Jira and Azure Boards next), watching the factory's own pull requests after they open, and a way for a local coding agent to hand work to the factory and take it back.
 7. **Scale:** parallel runs, container sandboxes, cached setup per repository and preview links.
 
 ## Working with an HQ (planned)
