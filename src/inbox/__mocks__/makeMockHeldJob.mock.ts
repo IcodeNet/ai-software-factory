@@ -12,7 +12,7 @@ export function makeMockHeldJob(overrides: Partial<JobSummary> = {}): JobSummary
     recoveries: 0,
     createdAt: '2026-12-01T09:00:00.000Z',
     updatedAt: '2026-12-01T09:30:00.000Z',
-    result: 'held (VERIFY_FAILED): tests failed 3 times; kept on quarantine/acme-7',
+    result: 'held (VERIFY_FAILING): tests failed 3 times; kept on quarantine/acme-7',
     ...overrides,
   };
 }

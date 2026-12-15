@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import type { JobListing } from '../ledger/job-ledger';
+import type { JobSummary } from '../ledger/job-ledger';
 import type { RedactedWorkEvent } from '../ports/work-event';
 import { inboxRouter, inboxRouters, type InboxSources } from './http';
 import { makeMockHeldJob } from './__mocks__/makeMockHeldJob.mock';
@@ -11,8 +11,8 @@ const EVENT: RedactedWorkEvent = { id: 'DEF-1', kind: 'defect', source: 'generic
 const READ_TOKEN = 'invented-read-1';
 const AUTH = `Bearer ${READ_TOKEN}`;
 
-function listing(jobs: JobListing['jobs'], quarantined = jobs.length): JobListing {
-  return { counts: { queued: 0, running: 0, done: 0, failed: 0, quarantined }, jobs };
+function held(jobs: JobSummary[], total = jobs.length): { total: number; jobs: JobSummary[] } {
+  return { total, jobs };
 }
 
 function makeApp(sources: Partial<InboxSources> = {}) {
@@ -35,7 +35,7 @@ describe('inboxRouter', () => {
       resumePoint: async () => ({ workflowId: 'defect-responder', stepId: 'gate', event: EVENT, previous: {} }),
     };
 
-    const response = await request(makeApp({ gates, jobs: { list: () => listing([makeMockHeldJob()]) } })).get('/inbox').set('Authorization', AUTH);
+    const response = await request(makeApp({ gates, jobs: { latestHeld: () => held([makeMockHeldJob()]) } })).get('/inbox').set('Authorization', AUTH);
 
     expect([response.status, response.body.items.map((item: { ticket: string }) => item.ticket), response.body.items[0].title, response.body.counts, response.body.notes]).toEqual([
       200,
@@ -46,24 +46,39 @@ describe('inboxRouter', () => {
     ]);
   });
 
-  it('should ask the ledger for quarantined jobs only', async () => {
-    const list = vi.fn(() => listing([]));
+  it('should ask the ledger for at most 200 held jobs', async () => {
+    const latestHeld = vi.fn(() => held([]));
 
-    await request(makeApp({ jobs: { list } })).get('/inbox').set('Authorization', AUTH);
+    await request(makeApp({ jobs: { latestHeld } })).get('/inbox').set('Authorization', AUTH);
 
-    expect(list).toHaveBeenCalledWith({ state: 'quarantined', limit: 200 });
+    expect(latestHeld).toHaveBeenCalledWith(200);
   });
 
   it('should say held runs are not listed when the job ledger is off', async () => {
     const response = await request(makeApp()).get('/inbox').set('Authorization', AUTH);
 
-    expect(response.body.notes).toEqual(['The job ledger is off (JOB_LEDGER_ENABLED), so stopped and held runs are not listed; only gates are.']);
+    expect(response.body.notes).toEqual(['The job ledger is off, so stopped and held runs are not listed; only gates are. Turn on JOB_LEDGER_ENABLED to list them.']);
   });
 
   it('should say the list is cut when more runs are held than it reads', async () => {
-    const response = await request(makeApp({ jobs: { list: () => listing([], 250) } })).get('/inbox').set('Authorization', AUTH);
+    const response = await request(makeApp({ jobs: { latestHeld: () => held([], 250) } })).get('/inbox').set('Authorization', AUTH);
 
     expect(response.body.notes).toEqual(['Only the newest 200 of 250 held runs are listed.']);
+  });
+});
+
+describe('inboxRouter with a corrupt resume point', () => {
+  it('should still list the gate with its plain title when the resume point cannot be read', async () => {
+    const gates: InboxSources['gates'] = {
+      listPending: async () => [makeMockPendingGate()],
+      resumePoint: async () => {
+        throw new SyntaxError('Unexpected token');
+      },
+    };
+
+    const response = await request(makeApp({ gates })).get('/inbox').set('Authorization', AUTH);
+
+    expect([response.status, response.body.items[0].title]).toEqual([200, 'Defect fix waits for a decision: the work for DEF-1']);
   });
 });
 

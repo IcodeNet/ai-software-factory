@@ -67,13 +67,16 @@ The answer is `{ items, counts, notes }`. `counts` has one number per kind; `not
 
 | Field | What it is |
 |---|---|
-| `kind` | `gate` (a decision is needed), `quarantined` (a run stopped and its work was kept) or `held-for-risk` (the change risk was high and `CHANGE_RISK_MODE=hold` kept it back) |
+| `kind` | `gate` (a decision is needed), `quarantined` (a run stopped and its work was kept) or `held-for-risk` (the change risk was high and `CHANGE_RISK_MODE=hold` kept it back; fault code `CHANGE_RISK_HELD`) |
+| `id` | the gate id or the job id |
 | `ticket`, `title` | the ticket, defect or signal id, and a plain line saying what the work is |
 | `asks` | what you are asked to do, in one sentence |
 | `since` | when it started waiting |
-| `actions` | how to act: a gate's routes (`GET /gates/:id`, `POST /gates/:id/approve` or `/confirm`, `POST /gates/:id/reject`) with the token they need (`GATE_APPROVE_TOKEN`), or for a held run the triage guide and the `factory resume` command |
+| `actions` | how to act: a gate's routes (`GET /gates/:id`, `POST /gates/:id/approve` or `/confirm`, `POST /gates/:id/reject`) with the token they need (`GATE_APPROVE_TOKEN`; a `POST` also needs the `x-gate-approver` header, and reject needs a JSON body with a `reason`), or for a held run the triage guide and one `factory resume` command per kept branch (`<ticket file>` is a JSON file you write with the ticket's id, title, description and acceptanceCriteria) |
 | `gateId`, `expiresAt` | gates only |
-| `branch`, `reason` | held runs only: the branch the work is kept on and why it stopped |
+| `branches`, `reason` | held runs only: every branch the work is kept on and why it stopped (a job that ran more than once can have several) |
+
+**When an item leaves.** A gate leaves once it is confirmed, rejected or expired. A held run leaves once the same ticket is sent to the gateway again, because the newer ledger row replaces it; a run that only paused at a gate is never listed on its own. Otherwise only `JOB_LEDGER_RETENTION_DAYS` removes a held run. Carrying on with `npm run factory -- resume` writes no ledger row, so it does not clear the item.
 
 The inbox only reads. Approving or rejecting still happens on the gate routes. An HQ will read this route to build its own approval queue and relay each decision to the gate routes; that link is part 2 and is not built yet.
 

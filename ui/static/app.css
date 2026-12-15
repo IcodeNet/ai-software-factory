@@ -58,6 +58,7 @@ legend { padding: 0 0.4rem; text-transform: uppercase; letter-spacing: 0.08em; f
 .count { color: var(--fx-muted); font-variant-numeric: tabular-nums; }
 .search { width: 100%; }
 .match-section { color: var(--fx-muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em; }
+.waiting-detail { color: var(--fx-muted); font-size: 0.85rem; overflow-wrap: anywhere; }
 .setting-source { color: var(--fx-muted); font-size: 0.78rem; font-weight: normal; }
 .definition-warning { margin: 0.35rem 0 0; font-size: 0.9em; }
 .definition-panel dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.25rem 0.75rem; margin: 0.5rem 0; }

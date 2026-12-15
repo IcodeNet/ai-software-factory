@@ -240,3 +240,29 @@ describe('SqliteJobLedger result', () => {
     expect(ledger.get(id)?.result).toBe('ok');
   });
 });
+
+describe('SqliteJobLedger latestHeld', () => {
+  it('should list a quarantined row while it is the newest row for its key', () => {
+    const ledger = makeLedger();
+    ledger.finish(ledger.record('PROJ-1', RECORD), 'quarantined', undefined, 'held: tests failed');
+
+    expect(ledger.latestHeld(10)).toMatchObject({ total: 1, jobs: [{ key: 'PROJ-1', result: 'held: tests failed' }] });
+  });
+
+  it('should drop a quarantined row once a newer row with the same key exists', () => {
+    const ledger = makeLedger();
+    ledger.finish(ledger.record('PROJ-1', RECORD), 'quarantined', undefined, 'held: tests failed');
+    clock = new Date('2026-10-22T10:00:00.000Z');
+    ledger.record('PROJ-1', RECORD);
+
+    expect(ledger.latestHeld(10)).toEqual({ total: 0, jobs: [] });
+  });
+
+  it('should count every held key but return only the limit', () => {
+    const ledger = makeLedger();
+    ledger.finish(ledger.record('PROJ-1', RECORD), 'quarantined');
+    ledger.finish(ledger.record('PROJ-2', RECORD), 'quarantined');
+
+    expect([ledger.latestHeld(1).total, ledger.latestHeld(1).jobs.length]).toEqual([2, 1]);
+  });
+});

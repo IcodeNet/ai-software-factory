@@ -36,7 +36,7 @@ Each module has one job. Outside calls (HTTP, child processes) are passed in as 
 
 ## `src/inbox`
 
-- **`inbox.ts`**: `buildInbox`, a pure list of everything waiting on a person, oldest first: pending gates, quarantined runs and runs held for change risk, each with its ticket, a plain title, what is asked and how to act. **`http.ts`** serves it read-only as `GET /inbox` behind `EVENTS_READ_TOKEN` ([ADR 0132](../decisions/0132-waiting-on-you-inbox.md)).
+- **`inbox.ts`**: `buildInbox`, a pure list of everything waiting on a person, oldest first: pending gates, and quarantined runs and runs held for change risk that are still the newest ledger row for their ticket (`latestHeld` in `src/ledger/job-ledger.ts`), each with its ticket, a plain title, what is asked and how to act. **`http.ts`** serves it read-only as `GET /inbox` behind `EVENTS_READ_TOKEN` ([ADR 0132](../decisions/0132-waiting-on-you-inbox.md)).
 
 ## `src/change-risk`
 

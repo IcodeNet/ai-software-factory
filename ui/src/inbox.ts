@@ -10,14 +10,16 @@ export interface InboxAction {
 }
 
 export interface InboxItem {
+  id: string;
   kind: InboxKind;
   ticket: string;
   title: string;
   asks: string;
   since: string;
   actions: InboxAction[];
-  branch?: string;
+  branches?: string[];
   reason?: string;
+  gateId?: string;
   expiresAt?: string;
 }
 
@@ -50,10 +52,11 @@ function toAction(value: unknown): InboxAction | undefined {
 
 function toItem(value: unknown): InboxItem | undefined {
   if (!isRecord(value)) return undefined;
-  const { kind, ticket, title, asks, since, actions } = value;
-  if (!isKind(kind) || typeof ticket !== 'string' || typeof title !== 'string' || typeof asks !== 'string' || typeof since !== 'string') return undefined;
+  const { id, kind, ticket, title, asks, since, actions, branches } = value;
+  if (typeof id !== 'string' || !isKind(kind) || typeof ticket !== 'string' || typeof title !== 'string' || typeof asks !== 'string' || typeof since !== 'string') return undefined;
   const parsed = Array.isArray(actions) ? actions.map(toAction).filter((action): action is InboxAction => action !== undefined) : [];
-  return { kind, ticket, title, asks, since, actions: parsed, ...optionalText(value, 'branch'), ...optionalText(value, 'reason'), ...optionalText(value, 'expiresAt') };
+  const kept = Array.isArray(branches) ? branches.filter((branch): branch is string => typeof branch === 'string') : [];
+  return { id, kind, ticket, title, asks, since, actions: parsed, ...(kept.length === 0 ? {} : { branches: kept }), ...optionalText(value, 'reason'), ...optionalText(value, 'gateId'), ...optionalText(value, 'expiresAt') };
 }
 
 /** Reads the gateway answer defensively: a wrong shape gives an empty list, never a thrown error. */
@@ -64,8 +67,12 @@ export function inboxFromResponse(body: unknown): InboxResponse {
   return { items, notes };
 }
 
-/** One line per way to act: a route names its method and token, a command or guide is shown as it is. */
-export function actionText(action: InboxAction): string {
-  if (action.route !== undefined) return `${action.method ?? 'GET'} ${action.route}${action.token === undefined ? '' : ` (needs ${action.token})`}`;
-  return action.command ?? action.guide ?? '';
+/** The gateway call to make; a command or a guide has none. */
+export function routeText(action: InboxAction): string | undefined {
+  return action.route === undefined ? undefined : `${action.method ?? 'GET'} ${action.route}`;
+}
+
+/** Names the token by what it is for, with the setting that holds it. */
+export function tokenText(token: string): string {
+  return token === 'GATE_APPROVE_TOKEN' ? 'needs the gate approval token (setting GATE_APPROVE_TOKEN)' : `needs the token in setting ${token}`;
 }
