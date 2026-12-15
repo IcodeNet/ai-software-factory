@@ -36,6 +36,21 @@ describe('withPersonaGuard', () => {
     expect(runner).toHaveBeenCalledWith({ ...REQUEST, persona: 'coder', allowedTools: ['read-file', 'write-file', 'search-code', 'run-verify'], taskInstruction: expect.stringMatching(/fix it$/) });
   });
 
+  it('should refuse a plan run before it starts when the persona lists write-file', async () => {
+    const runner = vi.fn(async () => AGENT_RUN_OK);
+
+    const result = await withPersonaGuard(runner, { registry: REGISTRY, snapshot: snapshots() })({ ...REQUEST, role: 'plan', persona: 'coder' });
+
+    expect(result).toEqual({ status: 'policy_refused', reason: 'persona coder lists write-file, so it cannot do a read-only plan run' });
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('should refuse a plan run when it changed a file its policy would otherwise allow', async () => {
+    const run = withPersonaGuard(vi.fn(async () => AGENT_RUN_OK), { registry: REGISTRY, snapshot: snapshots(CLEAN, new Map([['src/greet.ts', 'a']])) });
+
+    await expect(run({ ...REQUEST, role: 'plan', persona: 'planner' })).resolves.toEqual({ status: 'policy_refused', reason: 'persona planner changed files during a read-only plan run: src/greet.ts' });
+  });
+
   it('should resolve when every changed file is inside the persona policy', async () => {
     const run = withPersonaGuard(vi.fn(async () => AGENT_RUN_OK), { registry: REGISTRY, snapshot: snapshots(CLEAN, new Map([['src/greet.ts', 'a']])) });
 

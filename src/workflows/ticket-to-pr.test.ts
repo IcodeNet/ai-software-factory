@@ -213,6 +213,27 @@ describe('tierFromPrevious and lessonsFromPrevious', () => {
     expect([tierFromPrevious({}), lessonsFromPrevious({})]).toEqual(['low', []]);
   });
 
+  it('should warn once per step, naming only the step, when a seeded output cannot be read', () => {
+    const log = { warn: vi.fn() };
+
+    tierFromPrevious({ triage: { resumed: true } }, log);
+    lessonsFromPrevious({ recall: { lessons: 1 } }, log);
+
+    expect(log.warn.mock.calls).toEqual([
+      [{ stepId: 'triage' }, 'an earlier step output could not be read; using the default'],
+      [{ stepId: 'recall' }, 'an earlier step output could not be read; using the default'],
+    ]);
+  });
+
+  it('should not warn when the earlier outputs are missing', () => {
+    const log = { warn: vi.fn() };
+
+    tierFromPrevious({}, log);
+    lessonsFromPrevious({}, log);
+
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
   it('should return tier low and no lessons when the earlier outputs have the wrong shape', () => {
     expect([tierFromPrevious({ triage: { resumed: true } }), lessonsFromPrevious({ recall: { lessons: 1 } })]).toEqual(['low', []]);
   });
@@ -231,7 +252,8 @@ describe('a resume that re-enters ticket-to-pr at implement', () => {
 
     expect(result.status).toBe('completed');
     expect(deps.triage).not.toHaveBeenCalled();
-    expect(deps.memory.retrieveRelevantMemories).not.toHaveBeenCalledWith('Add greet helper Stored criteria: greet("Ada") returns "Hello, Ada"', 2);
+    // The one lookup is the reviewer's list of past failures; the skipped recall step made none.
+    expect(vi.mocked(deps.memory.retrieveRelevantMemories).mock.calls).toEqual([['Stored criteria: greet("Ada") returns "Hello, Ada" diff --git a/src/a.ts b/src/a.ts\n+x', 2]]);
     expect(vi.mocked(deps.launchAgent).mock.calls[0]?.[0]).toMatchObject({ tier: 'high', role: 'implement', taskInstruction: expect.stringContaining('Stored criteria: greet("Ada") returns "Hello, Ada"') });
     expect(vi.mocked(deps.launchAgent).mock.calls[0]?.[0].taskInstruction).toContain('- Import the helper before using it (seen before: Unknown name)');
   });

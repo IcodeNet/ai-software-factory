@@ -117,15 +117,18 @@ export function withPersonaPrompt(prompt: string, task: string): string {
  * its own switch when it has one. Coding CLIs write files themselves, so the files a run changed are checked after it
  * ends, and a run that touched a path outside the persona's policy returns `policy_refused`, even when the run
  * itself failed, so a failed run's out-of-policy edit is never kept for quarantine. An unknown persona id is a
- * configuration bug and still throws before the run. A request with no persona runs unchanged.
+ * configuration bug and still throws before the run. A request with no persona runs unchanged. A `plan` run is
+ * read-only: it is refused before it starts when the persona may write files, and refused when it changed any file.
  */
 export function withPersonaGuard(runner: AgentRunnerPort, options: PersonaGuardOptions): AgentRunnerPort {
   return async (request) => {
     if (request.persona === undefined) return runner(request);
     const guard = createPersonaGuard(options.registry, request.persona);
+    if (request.role === 'plan' && guard.persona.allowedTools.includes('write-file')) return { status: 'policy_refused', reason: `persona ${request.persona} lists write-file, so it cannot do a read-only plan run` };
     const before = await options.snapshot(request.workspacePath);
     const result = await runner({ ...request, allowedTools: guard.persona.allowedTools, taskInstruction: withPersonaPrompt(guard.persona.prompt, request.taskInstruction) });
     const after = await options.snapshot(request.workspacePath);
+    if (request.role === 'plan' && changedBetween(before, after).length > 0) return { status: 'policy_refused', reason: `persona ${request.persona} changed files during a read-only plan run: ${changedBetween(before, after).join(', ')}` };
     const decision = guard.checkChangedFiles(changedBetween(before, after));
     if (decision.allowed) return result;
     const files = changedBetween(before, after).filter((file) => !guard.checkFile(file).allowed);

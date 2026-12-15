@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { redactText } from '../events/redact';
 import { attemptsForTicket } from '../gateway/attempt-request';
 import { passagesAsResources, readResources, resourcesSection, wantsRetrieved, type RetrievedPassage } from './agent-resources';
@@ -26,11 +27,16 @@ import { runWorkflow, type RunResult } from './engine';
 import type { RunRegistry } from './run-registry';
 import type { EngineStepResult, QuarantineRequest, StepContext, WorkflowRuntime } from './types';
 import { untrustedBlock } from '../lib/untrusted-text';
+import { PLAN_STEP, planFromPrevious, planSection, runPlanStep, type PlanOptions } from './plan-stage';
 
 export interface Workspace {
   create(workspacePath: string, branchName: string): Promise<void>;
   /** A worktree on `branchName` that starts from an existing remote branch, such as a quarantine branch a person has fixed. Throws when that branch is not on the remote. */
   createFromBranch(workspacePath: string, branchName: string, fromRemoteBranch: string): Promise<void>;
+  /** A detached checkout of the base branch for the plan stage; returns its commit. Optional, so a workspace without it cannot plan. */
+  createReadOnly?(workspacePath: string): Promise<string>;
+  /** Files changed or added in that checkout since `head`, and a moved HEAD. Required with `createReadOnly`. */
+  readOnlyChanges?(workspacePath: string, head: string): Promise<string[]>;
   diffAgainstBase(workspacePath: string): Promise<string>;
   commitAll(workspacePath: string, message: string): Promise<boolean>;
   push(workspacePath: string, localBranch: string, remoteBranch: string): Promise<void>;
@@ -111,6 +117,12 @@ function reviewPayload(review: ReviewScore | undefined): { eventPayload?: Record
   return review === undefined ? {} : { eventPayload: { review } };
 }
 
+/** The ticket-to-pr definition with the plan stage between recall and implement; only a run given `PlanOptions` uses it. */
+export const ticketToPrWithPlanWorkflow: Workflow = {
+  ...ticketToPrWorkflow,
+  steps: ticketToPrWorkflow.steps.flatMap((step) => (step.id === 'implement' ? [PLAN_STEP, step] : [step])),
+};
+
 /** The persona a step names, so the agent request carries the same id the engine checked at start. */
 export function stepPersona(stepId: string): string | undefined {
   return ticketToPrWorkflow.steps.find((step) => step.id === stepId)?.persona;
@@ -144,8 +156,9 @@ export function workItemFromEvent(event: WorkEvent): WorkItem {
 }
 
 /**
- * A resumed run gets its event without `raw`, so its ticket comes from the redacted copy stored with the pause.
- * Without a valid copy it falls back to the event's title and body, and the acceptance criteria are lost.
+ * A resumed run gets its event without `raw`. Once build step 3 of ADR 0130 stores a masked copy of the ticket with
+ * the plan gate's pause, a resumed run gets its ticket from that copy. Without a valid copy it falls back to the
+ * event's title and body, and the acceptance criteria are lost.
  */
 export function workItemFromStored(stored: unknown, event: WorkEvent): WorkItem {
   const parsed = workItemSchema.safeParse(stored);
@@ -159,15 +172,22 @@ const recallOutputSchema = z.object({
   lessons: z.array(z.object({ id: z.string(), category: z.string(), triggerSignature: z.string(), contextSummary: z.string(), failureReason: z.string(), remedy: z.string(), timestamp: z.string().optional() })),
 });
 
+/** A stored output that is there but unreadable is worth a warning: the run goes on with tier low or no lessons. Values are never logged. */
+function warnUnreadable(log: Pick<Logger, 'warn'> | undefined, stepId: string, value: unknown): void {
+  if (value !== undefined) log?.warn({ stepId }, 'an earlier step output could not be read; using the default');
+}
+
 /** The model tier `implement` asks for, from the triage step's output; a resume seeds that output from storage. */
-export function tierFromPrevious(previous: Readonly<Record<string, unknown>>): 'high' | 'low' {
+export function tierFromPrevious(previous: Readonly<Record<string, unknown>>, log?: Pick<Logger, 'warn'>): 'high' | 'low' {
   const parsed = triageOutputSchema.safeParse(previous['triage']);
+  if (!parsed.success) warnUnreadable(log, 'triage', previous['triage']);
   return parsed.success && parsed.data.routing === 'high' ? 'high' : 'low';
 }
 
 /** The lessons the recall step found; a resume seeds that output from storage. */
-export function lessonsFromPrevious(previous: Readonly<Record<string, unknown>>): Episode[] {
+export function lessonsFromPrevious(previous: Readonly<Record<string, unknown>>, log?: Pick<Logger, 'warn'>): Episode[] {
   const parsed = recallOutputSchema.safeParse(previous['recall']);
+  if (!parsed.success) warnUnreadable(log, 'recall', previous['recall']);
   return parsed.success ? parsed.data.lessons : [];
 }
 
@@ -302,6 +322,12 @@ export function stepIdleTimeouts(verifyIdleMs: number | undefined, agentIdleMs: 
   return { ...(agent === undefined ? {} : { implement: agent }), verify: Math.min(...verifyLimits) };
 }
 
+/** The planner is an agent run, so it gets the same idle limit as implement. */
+function withPlanIdle(limits: Record<string, number> | undefined, planOn: boolean): Record<string, number> | undefined {
+  const agent = limits?.['implement'];
+  return planOn && agent !== undefined ? { ...limits, plan: agent } : limits;
+}
+
 export interface TicketToPrRun {
   runtime: WorkflowRuntime<string | undefined>;
   /** Kept even when triage skips, because the ignored outcome reports `needsHuman`. */
@@ -316,6 +342,13 @@ export interface TicketToPrRunOptions {
   feedback?: string;
   /** The pull request already open for this branch. The push updates it and no second one is opened. */
   existingPullRequest?: string;
+  /** Runs the plan stage before implement. Ignored with `resumeFromBranch`, where the code already exists. */
+  plan?: PlanOptions;
+}
+
+/** Beside the ticket worktrees, in a `.plan` folder: a ticket folder name always starts with a letter or digit, so none can clash with it. */
+export function planCheckoutPath(workspacePath: string): string {
+  return path.join(path.dirname(workspacePath), '.plan', path.basename(workspacePath));
 }
 
 export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, options: TicketToPrRunOptions = {}): TicketToPrRun {
@@ -328,6 +361,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
   const retry: RetryContext = { ticketId: item.id, acceptanceCriteria: item.acceptanceCriteria || item.description, workspacePath, agentName, maxAttempts, persona: stepPersona('verify'), stopOnNoProgress: deps.stopOnNoProgress };
   const attemptState: AttemptState = { lastTestFailure: '' };
   const state: RunState = { lessons: [], workspaceCreated: false, attemptsUsed: 0 };
+  const planOn = options.plan !== undefined && options.resumeFromBranch === undefined;
 
   const triage = async (input: StepContext): Promise<EngineStepResult> => {
     const before = await input.hook('beforeTriage');
@@ -349,8 +383,11 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     return { status: 'done', output: { lessons: deps.memory.retrieveRelevantMemories(`${item.title} ${item.acceptanceCriteria || item.description}`, 2) } };
   };
 
+  const plan = (input: StepContext): Promise<EngineStepResult> =>
+    runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log }, input);
+
   const implement = async (input: StepContext): Promise<EngineStepResult> => {
-    state.lessons = lessonsFromPrevious(input.previous);
+    state.lessons = lessonsFromPrevious(input.previous, log);
     if (options.resumeFromBranch === undefined) await deps.workspace.create(workspacePath, branches.work);
     else await deps.workspace.createFromBranch(workspacePath, branches.work, options.resumeFromBranch);
     state.workspaceCreated = true;
@@ -375,12 +412,12 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
       if (unanswered) return { status: 'failed', reason: unanswered.reason };
       return { status: 'done', output: { agentName, resumedFrom: options.resumeFromBranch, answeredFeedback: true } };
     }
-    const tier = tierFromPrevious(input.previous);
+    const tier = tierFromPrevious(input.previous, log);
     const persona = stepPersona('implement');
     const sessionId = deps.reuseAgentSession === true ? randomUUID() : undefined;
     const listed = readResources(workspacePath, deps.agentResources ?? []);
     const searched = deps.retrieveDocs !== undefined && wantsRetrieved(persona === undefined ? undefined : deps.personas?.get(persona)?.inputs) ? passagesAsResources(await deps.retrieveDocs(`${item.title} ${item.description}`, input.signal), listed) : [];
-    const run = await deps.launchAgent({ agentName, taskInstruction: initialPrompt(item, state.lessons, resourcesSection([...listed, ...searched])), workspacePath, tier, role: 'implement', persona, onOutput: input.heartbeat, signal: input.signal, ...(sessionId === undefined ? {} : { session: { id: sessionId, resume: false } }) });
+    const run = await deps.launchAgent({ agentName, taskInstruction: initialPrompt(item, state.lessons, planSection(planFromPrevious(input.previous, log)) + resourcesSection([...listed, ...searched])), workspacePath, tier, role: 'implement', persona, onOutput: input.heartbeat, signal: input.signal, ...(sessionId === undefined ? {} : { session: { id: sessionId, resume: false } }) });
     const failure = agentRunFailure(run, persona);
     if (failure?.status === 'stopped') return { status: 'failed', reason: failure.reason, retryable: false };
     if (failure) return { status: 'failed', reason: failure.reason };
@@ -458,23 +495,24 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
   };
 
   const runtime: WorkflowRuntime<string | undefined> = {
-    definition: ticketToPrWorkflow,
+    definition: planOn ? ticketToPrWithPlanWorkflow : ticketToPrWorkflow,
     steps: {
       triage: { id: 'triage', run: triage },
       recall: { id: 'recall', run: recall },
+      ...(planOn ? { plan: { id: 'plan', run: plan } } : {}),
       implement: { id: 'implement', run: implement },
       verify: { id: 'verify', run: verify },
       dispatch: { id: 'dispatch', run: dispatch },
     },
-    attempts: { verify: maxAttempts },
-    idleTimeoutMs: stepIdleTimeouts(deps.verifyIdleTimeoutMs, deps.agentIdleTimeoutMs),
+    attempts: { verify: maxAttempts, ...(planOn ? { plan: options.plan?.maxAttempts ?? 1 } : {}) },
+    idleTimeoutMs: withPlanIdle(stepIdleTimeouts(deps.verifyIdleTimeoutMs, deps.agentIdleTimeoutMs), planOn),
     quarantine,
     cleanup,
   };
   return { runtime, triageResult: () => state.triage };
 }
 
-/** Maps the engine's run result back onto the ticket outcome the gateway has always returned. */
+/** Maps the engine's run result back onto the ticket outcome the gateway has always returned. A stop before any worktree existed kept no branch, so it is reported as a stop with no branch, never as a quarantine branch. */
 export function toTicketOutcome(item: WorkItem, result: RunResult<string | undefined>, needsHuman: boolean): TicketOutcome {
   switch (result.status) {
     case 'completed':
@@ -487,7 +525,8 @@ export function toTicketOutcome(item: WorkItem, result: RunResult<string | undef
     case 'blocked':
       return { status: 'blocked', ticketId: item.id, stepId: result.stepId, reason: result.reason, fault: result.fault, ...(result.preserved ? { branch: result.preserved } : {}) };
     case 'quarantined':
-      return { status: 'quarantined', ticketId: item.id, attempts: result.attempts, branch: result.preserved ?? branchNames(item.id).quarantine, reason: result.reason, fault: result.fault };
+      if (result.preserved === undefined) return { status: 'blocked', ticketId: item.id, stepId: result.stepId, reason: `stopped at the ${result.stepId} step: ${result.reason}; no branch was created`, fault: result.fault };
+      return { status: 'quarantined', ticketId: item.id, attempts: result.attempts, branch: result.preserved, reason: result.reason, fault: result.fault };
   }
 }
 
