@@ -52,13 +52,15 @@ export function settingSources(context: CliContext): { file: EnvFile; layer: Def
 /** Only where the empty shell variable hides something: a settings file line, or a value the definition fills. */
 function emptyShellNotes(context: CliContext, file: EnvFile, sourceFor: (name: string) => ValueSource): Problem[] {
   const fileName = path.basename(file.path);
-  return listSettings().flatMap(({ name }): Problem[] => {
+  return listSettings().flatMap(({ name, secret }): Problem[] => {
     const shellValue = context.env[name];
     if (shellValue === undefined || shellValue.trim() !== '') return [];
     const fromDefinition = sourceFor(name) === 'definition';
     if (!fromDefinition && (file.values[name] ?? '').trim() === '') return [];
-    const result = fromDefinition ? 'the factory definition file fills it' : 'the built-in default applies';
-    return [{ key: name, message: `${name} is set to an empty value in the shell, so any ${name} line in the settings file (${fileName}) is ignored and ${result}; config set has no effect on it while the shell sets it`, fix: `unset ${name}   # lets the settings file (${fileName}) decide` }];
+    const result = fromDefinition ? 'the factory definition file fills it' : secret ? 'it counts as not set' : 'the built-in default applies';
+    const setClause = secret ? '' : '; npm run factory -- config set has no effect on it while the shell sets it';
+    const gateway = '; a gateway already started from that shell keeps the empty value until it is restarted';
+    return [{ key: name, message: `${name} is set to an empty value in the shell, so any ${name} line in the settings file (${fileName}) is ignored and ${result}${setClause}${gateway}`, fix: `unset ${name}   # lets the settings file (${fileName}) or the factory definition decide` }];
   });
 }
 

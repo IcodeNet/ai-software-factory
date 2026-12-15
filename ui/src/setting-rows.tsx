@@ -47,7 +47,7 @@ export function saveWarning(row: Pick<SettingRow, 'key' | 'value' | 'source' | '
   if (row.source === undefined || draft === (row.value ?? '')) return undefined;
   const shellHasValue = row.source.startsWith('shell');
   if (shellHasValue) return `The shell that started the console sets this value, and the shell always wins. Saving writes the settings file (${settingsFile}), but that has no effect while the shell still sets it.`;
-  if (row.shellSet === true) return `The shell that started the console sets ${row.key} to an empty value, and even an empty shell value hides the settings file. Saving writes the settings file (${settingsFile}), but that has no effect until ${row.key} is removed from the shell (unset ${row.key}) and the console is started again.`;
+  if (row.shellSet === true) return `The shell that started the console sets ${row.key} to an empty value, and even an empty shell value hides the settings file. Saving writes the settings file (${settingsFile}), but that has no effect until ${row.key} is removed from the shell (unset ${row.key}) and the console is started again. A gateway already started from that shell also keeps the empty value until it is restarted.`;
   if (!row.source.endsWith('definition') || draft === '') return undefined;
   if (row.key === 'HOOKS_ENABLED') return `Saving writes this whole list to the settings file (${settingsFile}), so the hooks the factory definition file turns on are pinned there and stay on even if the definition file later drops them. The definition file's hooks are still added to whatever you save.`;
   return `This value comes from the factory definition file. Saving writes it to the settings file (${settingsFile}), and that line then wins over the definition file until you remove it.`;

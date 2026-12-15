@@ -127,7 +127,7 @@ describe('settingsView', () => {
     expect([sourceOf('LOG_LEVEL'), sourceOf('PORT'), sourceOf('CHANGE_RISK_MODE'), sourceOf('REVIEW_PANEL')]).toEqual(['shell', 'file', 'definition', 'default']);
   });
 
-  it('should mark a variable the shell exports empty as shell-set while its source stays the definition', () => {
+  it('should mark a variable as shell-set while its source stays the definition when the shell exports it empty', () => {
     const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', CHANGE_RISK_MODE: '' } });
     makeMockDefinitionFile(context.cwd);
     fs.writeFileSync(context.envFile, 'CHANGE_RISK_MODE=hold\n');

@@ -41,11 +41,11 @@ describe('saveWarning', () => {
   });
 
   it('should say saving has no effect when the shell exports the variable empty and the definition fills it', () => {
-    expect(saveWarning({ key: 'CHANGE_RISK_MODE', value: 'note', source: 'definition', shellSet: true }, 'hold')).toBe('The shell that started the console sets CHANGE_RISK_MODE to an empty value, and even an empty shell value hides the settings file. Saving writes the settings file (.env), but that has no effect until CHANGE_RISK_MODE is removed from the shell (unset CHANGE_RISK_MODE) and the console is started again.');
+    expect(saveWarning({ key: 'CHANGE_RISK_MODE', value: 'note', source: 'definition', shellSet: true }, 'hold')).toBe('The shell that started the console sets CHANGE_RISK_MODE to an empty value, and even an empty shell value hides the settings file. Saving writes the settings file (.env), but that has no effect until CHANGE_RISK_MODE is removed from the shell (unset CHANGE_RISK_MODE) and the console is started again. A gateway already started from that shell also keeps the empty value until it is restarted.');
   });
 
   it('should say saving has no effect when the shell exports the variable empty and nothing else sets it', () => {
-    expect(saveWarning({ key: 'CHANGE_RISK_MODE', value: null, source: 'default', shellSet: true }, 'hold')).toBe('The shell that started the console sets CHANGE_RISK_MODE to an empty value, and even an empty shell value hides the settings file. Saving writes the settings file (.env), but that has no effect until CHANGE_RISK_MODE is removed from the shell (unset CHANGE_RISK_MODE) and the console is started again.');
+    expect(saveWarning({ key: 'CHANGE_RISK_MODE', value: null, source: 'default', shellSet: true }, 'hold')).toBe('The shell that started the console sets CHANGE_RISK_MODE to an empty value, and even an empty shell value hides the settings file. Saving writes the settings file (.env), but that has no effect until CHANGE_RISK_MODE is removed from the shell (unset CHANGE_RISK_MODE) and the console is started again. A gateway already started from that shell also keeps the empty value until it is restarted.');
   });
 });
 
