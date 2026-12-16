@@ -308,6 +308,18 @@ describe('loadConfig intake durability settings', () => {
     expect(() => loadConfig({ ...BASE, JOB_LEDGER_PURGE_HOURS: '169' })).toThrow(/JOB_LEDGER_PURGE_HOURS/);
   });
 
+  it('should leave the improvement report timer off when IMPROVE_PROPOSE_HOURS is unset', () => {
+    expect(loadConfig(BASE)).toMatchObject({ IMPROVE_PROPOSE_HOURS: 0, IMPROVE_PROPOSE_OPEN_PR: false });
+  });
+
+  it('should reject a gap longer than a week when IMPROVE_PROPOSE_HOURS is 169', () => {
+    expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_HOURS: '169' })).toThrow(/IMPROVE_PROPOSE_HOURS/);
+  });
+
+  it('should refuse IMPROVE_PROPOSE_OPEN_PR when the timer is on and VCS_PROVIDER is none', () => {
+    expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_HOURS: '24', IMPROVE_PROPOSE_OPEN_PR: 'true', VCS_PROVIDER: 'none' })).toThrow(/VCS_PROVIDER must name a code host when IMPROVE_PROPOSE_OPEN_PR=true/);
+  });
+
   it('should treat a blank ledger flag as on (the default) when JOB_LEDGER_ENABLED is empty', () => {
     expect(loadConfig({ ...BASE, JOB_LEDGER_ENABLED: '' }).JOB_LEDGER_ENABLED).toBe(true);
   });

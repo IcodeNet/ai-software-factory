@@ -38,6 +38,11 @@ import { createFailureClassifier, createReviewGate } from './review';
 import { triageWorkItem } from './triage';
 import type { WorkItem } from '../ports/work-item';
 import { createVerifier } from './verify';
+import path from 'node:path';
+import { improveProposeCommand } from '../cli/commands/improve';
+import { resolveEnvFilePath } from '../cli/env-file';
+import { buildNotifyAdapter } from '../adapters/notify';
+import { startImproveTimer } from '../improve/timer';
 
 /** Builds every dependency from config. Shared by the server and the offline sample run. */
 export function wire(config: Config, logger: Logger) {
@@ -95,6 +100,8 @@ function closeServer(server: Server): Promise<void> {
 
 function main(): void {
   const loaded = loadEnvFiles();
+  // The shell and .env before the definition is layered in: the improvement report needs to know which values factory.json did not set.
+  const settingsWithoutDefinition = { ...process.env };
   const definition = layerDefinition(process.env, process.cwd());
   let config: Config;
   try {
@@ -170,6 +177,15 @@ function main(): void {
   queue.recover(jobRebuilder({ runWorkItem, runEvent: edges.runEvent }));
 
   scans.start();
+  const improve = startImproveTimer(
+    { hours: config.IMPROVE_PROPOSE_HOURS, openPr: config.IMPROVE_PROPOSE_OPEN_PR },
+    {
+      // The gateway's own database, as it opened it; its connections keep the WAL side files in place, so no copy is made (ADR 0135 amendment).
+      run: (openPr) => improveProposeCommand({ cwd: process.cwd(), env: settingsWithoutDefinition, envFile: resolveEnvFilePath(undefined, settingsWithoutDefinition, process.cwd()) }, { openPr, database: path.resolve(config.SQLITE_DB_PATH) }),
+      notify: buildNotifyAdapter(config),
+      logger,
+    },
+  );
   const server = app.listen(config.PORT, () => {
     logger.info(
       { port: config.PORT, vcs: config.VCS_PROVIDER, decision: decisionId, modelLow: config.models.low.provider, modelHigh: config.models.high.provider, agentRunner: config.AGENT_RUNNER },
@@ -192,6 +208,7 @@ function main(): void {
     if (!finished) logger.warn('in-flight ticket did not finish before the shutdown timeout');
     server.closeAllConnections();
     await serverClosed;
+    await Promise.race([improve.stop(), new Promise((resolve) => setTimeout(resolve, config.SHUTDOWN_TIMEOUT_MS).unref())]);
     scans.close();
     edges.close();
     durability.close();

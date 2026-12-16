@@ -260,6 +260,8 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `SCAN_TICKET_PROJECT` | when not a dry run | unset | Tracker project for scan tickets. |
 | `SCAN_TICKET_TYPE` | no | `Task` | Work-item type for scan tickets. |
 | `SELF_IMPROVE_MODE` | no | `draft` | What happens to scan suggestions. `draft`: they become tickets in your tracker, and you send each one on. `auto`: each goes into the factory's own queue and becomes a pull request (never merged by the factory). Switch it on the Pipeline screen. `SCAN_DRY_RUN=true` still sends nothing in either mode. |
+| `IMPROVE_PROPOSE_HOURS` | no | `0` (off) | Run the improvement report (`improve propose`) inside the gateway every this many hours (up to `168`). A proposed change sends one notice through `NOTIFY_ADAPTER` on the channel `factory-improve` (ADR 0135). |
+| `IMPROVE_PROPOSE_OPEN_PR` | no | `false` | With the timer on, open the proposal as a pull request, as `--open-pr` does (never merged). Needs `VCS_PROVIDER` set to a code host. |
 | `DELIVERY_ID_TTL_MINUTES` | no | `0` (off) | Answer a repeated sender delivery id with 200 `duplicate`, or 409 `conflict` when the body differs. Expired ids are deleted at startup and every `JOB_LEDGER_PURGE_HOURS`; an id inside this window is never deleted. |
 | `WEBHOOK_RATE_LIMIT_PER_MINUTE` | no | `0` (off) | Requests per minute per source. Over the limit gets 429. |
 | `WEBHOOK_MAX_AGE_SECONDS` | no | `0` (off) | Refuse old signed deliveries with 401 (incident.io only). |
