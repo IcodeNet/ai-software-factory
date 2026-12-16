@@ -48,7 +48,7 @@ A software factory pays off when a team has a steady backlog of routine, well-de
 | Needs-a-person rate | How often work stops for a decision: gate decisions, resumes and runs stopped for a person, counted over the window | Dashboard, Last 30 days |
 | Review catch rate | Whether review still finds planted faults | runbook |
 | Golden replay | Whether a change to the factory altered known outcomes | `replay:golden` |
-| Autonomy | Finished tickets that reached a pull request or branch with no person stepping in (a gate, a resend or a resume); steering notes are not stored, so they are not counted | Dashboard, Last 30 days |
+| Autonomy | Finished tickets that reached a pull request or branch with no person stepping in (a gate, a resend, a resume or a steering note) | Dashboard, Last 30 days |
 | Cycle time per stage | Where tickets wait: median and 90th percentile (nine in ten runs took at most this) minutes per step. Queue time, gate waits and the pull request's review on the code host are not timed | Dashboard, Last 30 days |
 | Merged without changes | Merged pull requests that needed no human code change | planned (needs merge data from the code host) |
 | Acceptance and defect rate | Whether delivered changes stick | planned |

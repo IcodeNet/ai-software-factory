@@ -6,7 +6,7 @@ const costlySchema = z.object({ runId: z.string(), ticket: z.string(), title: z.
 const summarySchema = z.object({
   window: z.object({ days: z.number() }),
   autonomy: z.object({ finished: z.number(), handsOff: z.number(), rate: z.number().nullable() }).nullable(),
-  interventions: z.object({ gateDecisions: z.number().nullable(), quarantines: z.number().nullable(), resumes: z.number().nullable(), resends: z.number().nullable() }),
+  interventions: z.object({ gateDecisions: z.number().nullable(), quarantines: z.number().nullable(), resumes: z.number().nullable(), resends: z.number().nullable(), steers: z.number().nullable() }),
   cycleTime: z.object({ medianMinutes: z.number().nullable(), steps: z.array(stepSchema) }),
   partialBecause: z.array(z.string()),
   cost: z.object({ currency: z.string(), medianPerDeliveredChange: z.number().nullable(), mostExpensive: z.array(costlySchema) }).nullable(),
@@ -37,11 +37,12 @@ export function moneyText(amount: number, currency: string): string {
   return `${amount > 0 && amount < 0.01 ? amount.toPrecision(2) : amount.toFixed(2)} ${currency}`;
 }
 
-/** "2 decisions at a gate, 1 resume, 1 ticket sent again and 3 runs stopped for a person"; a kind that is not known is left out. */
+/** "2 decisions at a gate, 1 steering note, 1 resume, 1 ticket sent again and 3 runs stopped for a person"; a kind that is not known is left out. */
 export function interventionsText(counts: MetricsView['interventions']): string {
   const kind = (count: number | null, one: string, many: string): string | undefined => (count === null ? undefined : `${count} ${count === 1 ? one : many}`);
   const parts = [
     kind(counts.gateDecisions, 'decision at a gate', 'decisions at a gate'),
+    kind(counts.steers, 'steering note', 'steering notes'),
     kind(counts.resumes, 'resume', 'resumes'),
     kind(counts.resends, 'ticket sent again', 'tickets sent again'),
     kind(counts.quarantines, 'run stopped for a person', 'runs stopped for a person'),
@@ -51,7 +52,7 @@ export function interventionsText(counts: MetricsView['interventions']): string 
 
 /** All known kinds added up; null when no kind is known. */
 export function interventionTotal(counts: MetricsView['interventions']): number | null {
-  const known = [counts.gateDecisions, counts.resumes, counts.resends, counts.quarantines].filter((count): count is number => count !== null);
+  const known = [counts.gateDecisions, counts.steers, counts.resumes, counts.resends, counts.quarantines].filter((count): count is number => count !== null);
   return known.length === 0 ? null : known.reduce((sum, count) => sum + count, 0);
 }
 

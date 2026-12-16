@@ -50,7 +50,8 @@ The three controls are HTTP routes (web addresses the gateway answers). They exi
 
 3. The gateway masks secrets in the note and answers `202`. A run holds at most 5 waiting notes; the sixth gets `429`. An unknown or finished run gets `404`.
 4. The next repair prompt, or the next review fix prompt, ends with "A person watching this ticket sent these notes. Follow them unless they conflict with the constraints above:" and one line per note, `- <your handle>: <note>`. Each note is used once.
-5. A note never reaches the first edit of a run already under way. It never changes the checks, the review or the push rules. Notes live in memory, so a gateway restart drops them.
+5. A note never reaches the first edit of a run already under way. It never changes the checks, the review or the push rules. Notes waiting for the next prompt live in memory, so a gateway restart drops them.
+6. When the job ledger is on (`JOB_LEDGER_ENABLED`), the gateway also keeps a short record of each accepted note: the ticket id, the run id, your handle, the time and how many characters the note had. The note's words are not kept. The record lets the Dashboard count steering notes under "Times work needed a person", and a steered ticket is not counted as hands-off. Records older than `JOB_LEDGER_RETENTION_DAYS` days are deleted when the gateway starts.
 
 **Pause and resume the queue**
 
@@ -99,7 +100,8 @@ The three controls are HTTP routes (web addresses the gateway answers). They exi
 |---|---|---|
 | `GATE_APPROVE_TOKEN` | not set | Turns on the stop, steer and pause routes, and the review gates. At least 16 characters. A secret: set it in your shell. |
 | `AGENT_IDLE_TIMEOUT_MS` | `0` (off) | Holds a ticket whose agent prints nothing for this long. |
-| `JOB_LEDGER_ENABLED` | `true` | Keeps the job list that the Dashboard and its "Last output" line read from. |
+| `JOB_LEDGER_ENABLED` | `true` | Keeps the job list that the Dashboard and its "Last output" line read from, and the record of each steering note. |
+| `JOB_LEDGER_RETENTION_DAYS` | `30` | How many days finished jobs and steering note records are kept. |
 | `SHUTDOWN_TIMEOUT_MS` | `25000` | How long a gateway stop signal waits for the running ticket. |
 
 Technical record: [ADR 0088](../decisions/0088-stop-a-live-run.md), [ADR 0115](../decisions/0115-steer-a-running-ticket.md), [ADR 0119](../decisions/0119-pause-the-queue.md), [ADR 0120](../decisions/0120-last-output-on-running-jobs.md).

@@ -18,6 +18,8 @@ export interface PausableQueue {
 export interface StopRouterOptions {
   registry: RunRegistry;
   queue?: PausableQueue;
+  /** Keeps each accepted steering note (who and how long, not the text) for the metrics summary; absent when the job ledger is off. */
+  steers?: { recordSteer: (runId: string, who: string, noteChars: number) => void } | undefined;
   /** Unset mounts nothing, so no run can be stopped over HTTP. */
   token: string | undefined;
   logger: Logger;
@@ -79,6 +81,7 @@ export function createStopRouter(options: StopRouterOptions): express.Router {
       res.status(429).json({ error: 'this run already has the most notes waiting; wait for its next repair' });
       return;
     }
+    recordSteer(options, caller.runId, caller.who, body.data.note.length);
     res.status(202).json({ status: answer, runId: caller.runId });
   });
 
@@ -101,6 +104,15 @@ export function createStopRouter(options: StopRouterOptions): express.Router {
   }
 
   return router;
+}
+
+/** A failed write must not undo a note the run already holds, so it is logged and the steer still succeeds. */
+function recordSteer(options: StopRouterOptions, runId: string, who: string, noteChars: number): void {
+  try {
+    options.steers?.recordSteer(runId, who, noteChars);
+  } catch (error: unknown) {
+    options.logger.warn({ runId, reason: error instanceof Error ? error.message : 'unknown' }, 'could not store a steering note for the metrics');
+  }
 }
 
 /** The gate token and a plain approver handle; answers the request itself when one is wrong. */

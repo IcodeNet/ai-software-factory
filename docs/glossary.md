@@ -297,7 +297,7 @@ Plain definitions of the words these docs and the code use. Each entry says what
 
 **Diagnosis tries (`DEFECT_HYPOTHESES`).** How many diagnoses the defect responder asks for at once; the best cited one wins. See [ADR 0114](decisions/0114-several-diagnoses-per-defect.md).
 
-**Steering note.** A short note a person sends to a running ticket over `POST /control/runs/:id/steer`; it is added to that run's next repair prompt once. See [ADR 0115](decisions/0115-steer-a-running-ticket.md).
+**Steering note (`steering_notes` table).** A short note a person sends to a running ticket over `POST /control/runs/:id/steer`; it is added to that run's next repair prompt once. When the job ledger is on, the `steering_notes` table keeps one row per accepted note (ticket id, run id, sender's handle, time and length, never the words) for `JOB_LEDGER_RETENTION_DAYS`, so the metrics summary can count steers. See [ADR 0115](decisions/0115-steer-a-running-ticket.md) and [ADR 0134](decisions/0134-autonomy-interventions-and-step-times.md).
 
 **Escalate on repeat.** The safety net on a quiet (`log-only`) routing rule: the Nth sighting of the same alert inside the dedupe window runs a named workflow once. See [ADR 0116](decisions/0116-quiet-rules-escalate-on-repeat.md).
 

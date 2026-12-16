@@ -25,10 +25,14 @@ describe('moneyText', () => {
 
 describe('interventionsText', () => {
   it('should name every known kind and leave out an unknown one', () => {
-    expect(interventionsText({ gateDecisions: null, resumes: 1, resends: null, quarantines: 2 })).toBe('1 resume and 2 runs stopped for a person');
+    expect(interventionsText({ gateDecisions: null, steers: null, resumes: 1, resends: null, quarantines: 2 })).toBe('1 resume and 2 runs stopped for a person');
+  });
+
+  it('should name steering notes when some were sent', () => {
+    expect(interventionsText({ gateDecisions: null, steers: 1, resumes: null, resends: null, quarantines: null })).toBe('1 steering note');
   });
 
   it('should add up the known kinds when some are known', () => {
-    expect([interventionTotal({ gateDecisions: 3, resumes: null, resends: 1, quarantines: 2 }), interventionTotal({ gateDecisions: null, resumes: null, resends: null, quarantines: null })]).toEqual([6, null]);
+    expect([interventionTotal({ gateDecisions: 3, steers: 2, resumes: null, resends: 1, quarantines: 2 }), interventionTotal({ gateDecisions: null, steers: null, resumes: null, resends: null, quarantines: null })]).toEqual([8, null]);
   });
 });

@@ -68,6 +68,8 @@ export function wireIntakeDurability(settings: IntakeDurabilitySettings, logger:
   if (ledger) {
     const purged = ledger.purgeFinished(settings.JOB_LEDGER_RETENTION_DAYS);
     if (purged > 0) logger.info({ purged, retentionDays: settings.JOB_LEDGER_RETENTION_DAYS }, 'purged finished jobs from the ledger');
+    const steers = ledger.purgeSteers(settings.JOB_LEDGER_RETENTION_DAYS);
+    if (steers > 0) logger.info({ purged: steers, retentionDays: settings.JOB_LEDGER_RETENTION_DAYS }, 'purged old steering notes from the ledger');
   }
   const deliveryIds = settings.DELIVERY_ID_TTL_MINUTES > 0 ? new SqliteDeliveryIdStore(settings.SQLITE_DB_PATH, { ttlMinutes: settings.DELIVERY_ID_TTL_MINUTES, journalMode }) : undefined;
   deliveryIds?.purgeExpired();

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { redactText } from '../events/redact';
 import { redactGatePayload, redactGateText } from '../gate/redact';
 import type { JournalMode } from '../memory/sqlite-store';
+import { eventIdOf } from '../ports/run-event';
 
 export const JOB_STATES = ['queued', 'running', 'done', 'failed', 'quarantined'] as const;
 
@@ -41,6 +42,15 @@ export type JobSummary = Omit<JobRow, 'payload'>;
 
 /** A job in a metrics window; `ticket` is false for defects, alerts, changes and signals. */
 export type WindowJob = JobSummary & { ticket: boolean };
+
+/** A steering note a person sent to a live run. Only its length is kept, never its text (ADR 0134). */
+export interface SteerRow {
+  key: string;
+  runId: string;
+  who: string;
+  noteChars: number;
+  at: string;
+}
 
 export interface JobListing {
   /** One count per state, zero included, so the page never has to guess a missing key. */
@@ -84,6 +94,15 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS job_ledger_state ON job_ledger (state, created_at);
   CREATE INDEX IF NOT EXISTS job_ledger_key ON job_ledger (job_key, created_at);
+  CREATE TABLE IF NOT EXISTS steering_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_key TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    who TEXT NOT NULL,
+    note_chars INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS steering_notes_created ON steering_notes (created_at);
 `;
 
 /** Held rows with no newer row for the same key; the inner lookup uses `job_ledger_key`. Exported so a test can read its query plan. */
@@ -275,6 +294,25 @@ export class SqliteJobLedger implements JobLedgerPort {
       )
       .all(fromIso, toIso)
       .map((row) => ({ ...toJobSummary(row), ticket: row.is_ticket === 1 }));
+  }
+
+  /** Records an accepted steering note: the job key comes from the run id, and the note's text is not stored. */
+  recordSteer(runId: string, who: string, noteChars: number): void {
+    this.db.prepare('INSERT INTO steering_notes (job_key, run_id, who, note_chars, created_at) VALUES (?, ?, ?, ?, ?)').run(eventIdOf(runId), runId, who, noteChars, this.now().toISOString());
+  }
+
+  /** Steering notes sent from `fromIso` to `toIso`, oldest first. */
+  steersBetween(fromIso: string, toIso: string): SteerRow[] {
+    return this.db
+      .prepare<[string, string], { job_key: string; run_id: string; who: string; note_chars: number; created_at: string }>('SELECT job_key, run_id, who, note_chars, created_at FROM steering_notes WHERE created_at >= ? AND created_at <= ? ORDER BY created_at, id')
+      .all(fromIso, toIso)
+      .map((row) => ({ key: row.job_key, runId: row.run_id, who: row.who, noteChars: row.note_chars, at: row.created_at }));
+  }
+
+  /** Deletes steering notes sent before `now - days`; the same retention as finished jobs. */
+  purgeSteers(days: number): number {
+    if (!(Number.isInteger(days) && days > 0)) throw new RangeError('retention days must be a positive whole number');
+    return this.db.prepare('DELETE FROM steering_notes WHERE created_at < ?').run(new Date(this.now().getTime() - days * DAY_MS).toISOString()).changes;
   }
 
   /** Deletes finished rows last touched before `now - days`. Unfinished rows are never purged. */

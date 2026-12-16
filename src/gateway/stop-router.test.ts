@@ -10,11 +10,11 @@ const TOKEN = 'stop-test-token-0123456789';
 const RUN_ID = 'ticket-to-pr:PROJ-1:abcd1234';
 const PATH = `/control/runs/${encodeURIComponent(RUN_ID)}/stop`;
 
-function makeApp(overrides: { token?: string | undefined } = { token: TOKEN }) {
+function makeApp(overrides: { token?: string | undefined; steers?: { recordSteer: (runId: string, who: string, noteChars: number) => void } } = { token: TOKEN }) {
   const registry = new RunRegistry();
   const handle = registry.register(RUN_ID);
   const app = express();
-  app.use(createStopRouter({ registry, token: overrides.token, logger: makeMockLogger() }));
+  app.use(createStopRouter({ registry, token: overrides.token, logger: makeMockLogger(), steers: overrides.steers }));
   return { app, handle };
 }
 
@@ -153,6 +153,32 @@ describe('createStopRouter steer', () => {
     const response = await request(app).post(STEER).set(asAnn).send({ note: '6' });
 
     expect(response.status).toBe(429);
+  });
+
+  it('should store who sent the note and its length, not its text, when the note is queued', async () => {
+    const stored: Array<[string, string, number]> = [];
+    const { app } = makeApp({ token: TOKEN, steers: { recordSteer: (...args) => void stored.push(args) } });
+
+    await request(app).post(STEER).set(asAnn).send({ note: '  Keep the public API  ' });
+
+    expect(stored).toEqual([[RUN_ID, 'ann', 19]]);
+  });
+
+  it('should still queue the note when storing it fails', async () => {
+    const { app, handle } = makeApp({ token: TOKEN, steers: { recordSteer: () => { throw new Error('disk full'); } } });
+
+    const response = await request(app).post(STEER).set(asAnn).send({ note: 'Keep the public API' });
+
+    expect([response.status, handle.takeSteering().length]).toEqual([202, 1]);
+  });
+
+  it('should store nothing when the run is not live', async () => {
+    const stored: string[] = [];
+    const { app } = makeApp({ token: TOKEN, steers: { recordSteer: (runId) => void stored.push(runId) } });
+
+    await request(app).post('/control/runs/ticket-to-pr%3APROJ-9%3Aabcd1234/steer').set(asAnn).send({ note: 'x' });
+
+    expect(stored).toEqual([]);
   });
 
   it('should answer 404 when the run is not live', async () => {

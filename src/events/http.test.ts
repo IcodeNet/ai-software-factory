@@ -405,6 +405,16 @@ describe('GET /metrics/summary', () => {
     expect([res.body.autonomy, res.body.interventions.gateDecisions]).toEqual([{ finished: 1, handsOff: 1, rate: 1 }, null]);
   });
 
+  it('should count a stored steering note and leave its ticket out of hands-off when the ledger is wired for steers', async () => {
+    const id = ledger.record('ACME-1', { source: 'jira-or-ado', summary: 'Add greet helper', payload: { kind: 'work-item', item: { id: 'ACME-1' } } });
+    ledger.finish(id, 'done', undefined, 'pull request https://example.test/acme/widgets/pull/7');
+    ledger.recordSteer('ticket-to-pr:ACME-1:a1', 'river.lead', 30);
+
+    const res = await request(appWith({ jobs: ledger, steers: ledger, runEvents: log })).get('/metrics/summary').set('Authorization', `Bearer ${READ_TOKEN}`);
+
+    expect([res.body.interventions.steers, res.body.autonomy]).toEqual([1, { finished: 1, handsOff: 0, rate: 0 }]);
+  });
+
   it('should give null job figures when no sources are wired', async () => {
     const res = await request(appWith(undefined)).get('/metrics/summary?days=7').set('Authorization', `Bearer ${READ_TOKEN}`);
 

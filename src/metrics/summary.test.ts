@@ -221,15 +221,27 @@ describe('summariseMetrics', () => {
     expect(summary.autonomy).toEqual({ finished: 5, handsOff: 1, rate: 0.2 });
   });
 
-  it('should count each kind of intervention and say steering notes are not stored when a summary is made', () => {
+  it('should count each kind of intervention when a summary is made', () => {
     const resumed = makeMockWindowJob({ id: 'job-9', key: 'ACME-3', source: 'factory-resume' });
 
     const resent = makeMockWindowJob({ id: 'job-11', key: 'ACME-1', createdAt: '2026-11-21T09:00:00.000Z' });
 
-    const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, HELD, resumed, resent], gatesAnswered: 2 });
+    const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, HELD, resumed, resent], gatesAnswered: 2, steers: [{ key: 'ACME-3' }, { key: 'ACME-3' }] });
 
-    expect(summary.interventions).toEqual({ gateDecisions: 2, steers: null, quarantines: 1, resumes: 1, resends: 1 });
-    expect(summary.reasons['interventions.steers']).toBe(STEERS_REASON);
+    expect(summary.interventions).toEqual({ gateDecisions: 2, steers: 2, quarantines: 1, resumes: 1, resends: 1 });
+    expect(summary.reasons['interventions.steers']).toBeUndefined();
+  });
+
+  it('should not count a delivered ticket as hands-off when a person steered it', () => {
+    const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, PUSHED], steers: [{ key: 'ACME-2' }] });
+
+    expect(summary.autonomy).toEqual({ finished: 2, handsOff: 1, rate: 0.5 });
+  });
+
+  it('should give null steers with a reason when steering notes were not read', () => {
+    const summary = summariseMetrics({ ...EMPTY, jobs: undefined });
+
+    expect([summary.interventions.steers, summary.reasons['interventions.steers']]).toEqual([null, STEERS_REASON]);
   });
 
   it('should give null autonomy and interventions with a reason when the job ledger is off', () => {
