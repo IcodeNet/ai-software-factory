@@ -203,7 +203,7 @@ const intakeDurabilitySchema = {
   JOB_LEDGER_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? true),
   /** Finished ledger rows older than this are purged at startup and on the purge timer; unfinished rows are never purged. */
   JOB_LEDGER_RETENTION_DAYS: positiveInt(30),
-  /** Hours between ledger purges while the gateway runs; 0 purges at startup only. Capped at a week. */
+  /** Hours between purges of the ledger, run events and expired delivery ids while the gateway runs; 0 purges at startup only. Capped at a week. */
   JOB_LEDGER_PURGE_HOURS: z.coerce.number().int().min(0).max(168).default(6),
   /** How long a sender's delivery id is remembered. 0 turns delivery-id dedupe off. */
   DELIVERY_ID_TTL_MINUTES: z.coerce.number().int().min(0).default(0),
@@ -365,6 +365,7 @@ const configSchema = z.object({
 
   /** Unset keeps the read-only event routes unmounted. */
   EVENTS_READ_TOKEN: optionalSecret.pipe(z.string().min(16, 'must be at least 16 characters long').optional()),
+  /** Run events older than this are purged at startup and every JOB_LEDGER_PURGE_HOURS. */
   EVENTS_RETENTION_DAYS: positiveInt(30),
   /** Unset means work items are not checked against ticket templates. */
   TICKET_TEMPLATE_DIR: optionalText,

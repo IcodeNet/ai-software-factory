@@ -18,7 +18,7 @@ The queue drops a repeat only while the first copy is still queued. A sender ret
    - `sentry`: `Request-ID`, from the "Headers" section. The page calls it a unique identifier but does not say retries reuse it, so for Sentry this is best effort.
    - `azure-devops-boards` and `generic-json`: no documented delivery header, so no dedupe here.
 2. The legacy route `/webhooks/jira-or-ado` reads the Jira header only.
-3. `DELIVERY_ID_TTL_MINUTES` (default 0, off) sets how long an id is remembered. A repeat inside the window gets `200 {"status":"duplicate"}` and queues nothing.
+3. `DELIVERY_ID_TTL_MINUTES` (default 0, off) sets how long an id is remembered. A repeat inside the window gets `200 {"status":"duplicate"}` and queues nothing. Expired ids are deleted at startup and every `JOB_LEDGER_PURGE_HOURS` (ADR 0050 amendment note); an id inside its window is never deleted.
 4. The store keeps only `sha256(source, NUL, id)` (`src/ledger/delivery-ids.ts`). An id is remembered only after its job was accepted, so a refused delivery can still be retried.
 5. A repeated header, or one with characters outside `[A-Za-z0-9._:-]`, is ignored. The request is handled as if it had no id.
 

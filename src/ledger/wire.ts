@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { startPurgeTimer } from '../lib/purge-timer';
 import type { Logger } from '../logging/logger';
 import type { JournalMode } from '../memory/sqlite-store';
 import type { LabelledWorkEvent } from '../ports/source';
@@ -62,8 +63,6 @@ export interface IntakeDurability {
   close: () => void;
 }
 
-const HOUR_MS = 3_600_000;
-
 /** Jobs first, so a steering note whose job row goes in this pass goes with it (ADR 0134 amendment). */
 function purgeLedger(ledger: SqliteJobLedger, retentionDays: number, logger: Logger): void {
   const purged = ledger.purgeFinished(retentionDays);
@@ -72,34 +71,35 @@ function purgeLedger(ledger: SqliteJobLedger, retentionDays: number, logger: Log
   if (steers > 0) logger.info({ purged: steers, retentionDays }, 'purged old steering notes from the ledger');
 }
 
+function purgeDeliveryIds(deliveryIds: DeliveryIdStore, logger: Logger): void {
+  const purged = deliveryIds.purgeExpired();
+  if (purged > 0) logger.info({ purged }, 'purged expired delivery ids');
+}
+
 /**
- * Each part is off unless its setting is set. Old finished rows and expired delivery ids are purged once here; the
- * ledger purge also repeats every JOB_LEDGER_PURGE_HOURS on a timer that never holds the process open.
+ * Each part is off unless its setting is set. Old finished rows and expired delivery ids are purged once here, then
+ * every JOB_LEDGER_PURGE_HOURS on timers that never hold the process open. Only expired delivery ids go, so a repeat
+ * inside DELIVERY_ID_TTL_MINUTES is still answered as a duplicate.
  */
 export function wireIntakeDurability(settings: IntakeDurabilitySettings, logger: Logger): IntakeDurability {
   const journalMode = settings.SQLITE_JOURNAL_MODE;
+  const hours = settings.JOB_LEDGER_PURGE_HOURS;
   const ledger = settings.JOB_LEDGER_ENABLED ? new SqliteJobLedger(settings.SQLITE_DB_PATH, { journalMode }) : undefined;
-  let purgeTimer: NodeJS.Timeout | undefined;
+  const stops: Array<() => void> = [];
   if (ledger) {
     purgeLedger(ledger, settings.JOB_LEDGER_RETENTION_DAYS, logger);
-    if (settings.JOB_LEDGER_PURGE_HOURS > 0) {
-      purgeTimer = setInterval(() => {
-        try {
-          purgeLedger(ledger, settings.JOB_LEDGER_RETENTION_DAYS, logger);
-        } catch (error) {
-          logger.warn({ reason: error instanceof Error ? error.message : 'unknown' }, 'timed ledger purge failed');
-        }
-      }, settings.JOB_LEDGER_PURGE_HOURS * HOUR_MS);
-      purgeTimer.unref();
-    }
+    stops.push(startPurgeTimer(hours, () => purgeLedger(ledger, settings.JOB_LEDGER_RETENTION_DAYS, logger), logger, 'timed ledger purge failed'));
   }
   const deliveryIds = settings.DELIVERY_ID_TTL_MINUTES > 0 ? new SqliteDeliveryIdStore(settings.SQLITE_DB_PATH, { ttlMinutes: settings.DELIVERY_ID_TTL_MINUTES, journalMode }) : undefined;
-  deliveryIds?.purgeExpired();
+  if (deliveryIds) {
+    purgeDeliveryIds(deliveryIds, logger);
+    stops.push(startPurgeTimer(hours, () => purgeDeliveryIds(deliveryIds, logger), logger, 'timed delivery id purge failed'));
+  }
   return {
     ...(ledger === undefined ? {} : { ledger }),
     intake: { ...(deliveryIds === undefined ? {} : { deliveryIds }), rateLimitPerMinute: settings.WEBHOOK_RATE_LIMIT_PER_MINUTE, maxAgeSeconds: settings.WEBHOOK_MAX_AGE_SECONDS },
     close: () => {
-      if (purgeTimer !== undefined) clearInterval(purgeTimer);
+      for (const stop of stops) stop();
       ledger?.close();
       deliveryIds?.close();
     },

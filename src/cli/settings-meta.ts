@@ -84,7 +84,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
   VCS_REPOSITORY: { group: 'vcs', type: 'string', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Repository name.' },
 
   EVENTS_READ_TOKEN: { group: 'events', type: 'string', secret: true, description: 'Turns on the read-only event routes; differs from WEBHOOK_SECRET.' },
-  EVENTS_RETENTION_DAYS: { group: 'events', type: 'integer', description: 'Run events older than this are purged at startup.' },
+  EVENTS_RETENTION_DAYS: { group: 'events', type: 'integer', description: 'Run events older than this are purged at startup and every JOB_LEDGER_PURGE_HOURS.' },
   TICKET_TEMPLATE_DIR: { group: 'templates', type: 'path', description: 'Folder of ticket templates intake checks against.' },
 
   GATE_APPROVE_TOKEN: { group: 'gates', type: 'string', secret: true, description: 'Turns on the gate review routes; differs from the other tokens.' },
@@ -129,7 +129,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
 
   JOB_LEDGER_ENABLED: { group: 'intake', type: 'boolean', description: 'Save each job before the 202 and re-queue unfinished ones at startup.' },
   JOB_LEDGER_RETENTION_DAYS: { group: 'intake', type: 'integer', description: 'Finished ledger rows older than this are purged.' },
-  JOB_LEDGER_PURGE_HOURS: { group: 'intake', type: 'integer', description: 'Hours between ledger purges while running; 0 is startup only.' },
+  JOB_LEDGER_PURGE_HOURS: { group: 'intake', type: 'integer', description: 'Hours between ledger, run event and delivery id purges while running; 0 is startup only.' },
   DELIVERY_ID_TTL_MINUTES: { group: 'intake', type: 'integer', description: 'How long a sender delivery id is remembered; 0 is off.' },
   WEBHOOK_RATE_LIMIT_PER_MINUTE: { group: 'intake', type: 'integer', description: 'Requests per minute per source; 0 is off.' },
   WEBHOOK_MAX_AGE_SECONDS: { group: 'intake', type: 'integer', description: 'Refuse older signed deliveries; 0 is off.' },

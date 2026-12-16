@@ -6,6 +6,7 @@ import { buildWriteBacks, afterRun } from '../gateway/write-back';
 import type { TicketPort } from '../ports/ticket';
 import type { WorkItem } from '../ports/work-item';
 import { eventRecord, jobRebuilder, wireIntakeDurability, workItemRecord } from './wire';
+import { SqliteDeliveryIdStore } from './delivery-ids';
 import { SqliteJobLedger, type JobRow } from './job-ledger';
 import { summariseMetrics } from '../metrics/summary';
 
@@ -107,6 +108,67 @@ describe('wireIntakeDurability timed ledger purge', () => {
     const summary = summariseMetrics({ from: new Date(from), to: new Date(to), days: 60, jobs: wired.ledger?.createdBetween(from, to), events: [], eventsTruncated: false, costs: [], steers: wired.ledger?.steersBetween(from, to) });
 
     expect(summary.autonomy).toEqual({ finished: 1, handsOff: 0, rate: 0 });
+    wired.close();
+  });
+});
+
+describe('wireIntakeDurability timed delivery id purge', () => {
+  const IDS_ON = { ...OFF, DELIVERY_ID_TTL_MINUTES: 600, JOB_LEDGER_PURGE_HOURS: 6 };
+  const HOUR_MS = 3_600_000;
+  const BODY = Buffer.from('{"ticket":"ACME-7"}');
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('should purge only the expired id and keep answering a repeat inside its TTL as a duplicate', () => {
+    vi.useFakeTimers({ now: new Date('2026-10-01T09:00:00.000Z') });
+    const wired = wireIntakeDurability(IDS_ON, makeMockLogger());
+    const purge = vi.spyOn(SqliteDeliveryIdStore.prototype, 'purgeExpired');
+    wired.intake.deliveryIds?.remember('jira', 'old-delivery', BODY);
+    vi.advanceTimersByTime(5 * HOUR_MS);
+    wired.intake.deliveryIds?.remember('jira', 'fresh-delivery', BODY);
+
+    vi.advanceTimersByTime(7 * HOUR_MS);
+
+    expect(purge.mock.results.map((result) => result.value)).toEqual([0, 1]);
+    expect(wired.intake.deliveryIds?.check('jira', 'fresh-delivery', BODY)).toBe('duplicate');
+    wired.close();
+  });
+
+  it('should stop the delivery id purge timer when the gateway shuts down', () => {
+    vi.useFakeTimers();
+    const wired = wireIntakeDurability(IDS_ON, makeMockLogger());
+    const purge = vi.spyOn(SqliteDeliveryIdStore.prototype, 'purgeExpired');
+
+    wired.close();
+    vi.advanceTimersByTime(12 * HOUR_MS);
+
+    expect([vi.getTimerCount(), purge.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it('should log a failed delivery id purge and run the next tick when a purge throws', () => {
+    vi.useFakeTimers();
+    const logger = makeMockLogger();
+    const warn = vi.spyOn(logger, 'warn');
+    const wired = wireIntakeDurability(IDS_ON, logger);
+    const purge = vi.spyOn(SqliteDeliveryIdStore.prototype, 'purgeExpired').mockImplementation(() => {
+      throw new Error('database is locked');
+    });
+
+    vi.advanceTimersByTime(12 * HOUR_MS);
+
+    expect(warn).toHaveBeenCalledWith({ reason: 'database is locked' }, 'timed delivery id purge failed');
+    expect(purge.mock.calls.length).toBe(2);
+    wired.close();
+  });
+
+  it('should start no timer when JOB_LEDGER_PURGE_HOURS is 0', () => {
+    vi.useFakeTimers();
+    const wired = wireIntakeDurability({ ...IDS_ON, JOB_LEDGER_PURGE_HOURS: 0 }, makeMockLogger());
+
+    expect(vi.getTimerCount()).toBe(0);
     wired.close();
   });
 });

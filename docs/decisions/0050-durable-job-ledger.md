@@ -34,6 +34,13 @@ Point 6 purged only at startup, so a gateway that ran for weeks without a restar
 1. **When.** The same purge runs at startup and then every `JOB_LEDGER_PURGE_HOURS` hours (default `6`, up to `168`, one week). `0` keeps the old startup-only behaviour.
 2. **How.** One `setInterval` in `wireIntakeDurability` (`src/ledger/wire.ts`). It is `unref`'d, so it never keeps the process alive on its own, and `close()` clears it before the database closes, so a graceful shutdown (SIGTERM or SIGINT) stops it. A tick that throws (for example a locked database) is logged at `warn` as "timed ledger purge failed" with the error message and never thrown; the next tick tries again.
 3. **Why on by default.** The repo's rule is that a new ops setting defaults to off unless the old behaviour is unchanged. The timer removes only rows the stated retention already promises to remove, and the next restart would remove them anyway, so what is kept matches what `JOB_LEDGER_RETENTION_DAYS` says. The purge is two indexed `DELETE` statements, cheap every few hours.
-4. **Still startup only.** Expired delivery ids (ADR 0051) and run events (ADR 0021) are not on this timer.
+4. **Still startup only.** Expired delivery ids (ADR 0051) and run events (ADR 0021) are not on this timer. (Changed by the note below.)
 
 Code: `purgeLedger` and the timer in `src/ledger/wire.ts`; `JOB_LEDGER_PURGE_HOURS` in `src/config/env.ts` and `src/cli/settings-meta.ts`. Tests: `src/ledger/wire.test.ts` (fake timers), `src/config/env.test.ts`.
+
+### Note (2026-12-16): run events and delivery ids join the timer
+
+Point 4 of the amendment no longer holds. `JOB_LEDGER_PURGE_HOURS` now also sets how often run events (ADR 0021 amendment) and expired delivery ids (ADR 0051) are purged; no new setting was added, and `0` still means startup only for all three. The timer code moved into one helper, `startPurgeTimer` (`src/lib/purge-timer.ts`), used by `wireIntakeDurability` and `wireIntakeExtras`; each store has its own timer, so a failure in one is logged ("timed ledger purge failed", "timed delivery id purge failed", "timed run event purge failed") and never stops the others.
+
+A delivery-id purge deletes only rows whose `expires_at_ms` has passed (`purgeExpired` in `src/ledger/delivery-ids.ts`). An id still inside `DELIVERY_ID_TTL_MINUTES` is kept, so a replayed webhook inside its window is still answered `200 duplicate` (or `409 conflict`) and does not run again. A test in `src/ledger/wire.test.ts` remembers one id, remembers a second five hours later, and checks that the tick after the first expires deletes only the first.
+
