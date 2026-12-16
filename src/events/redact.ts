@@ -6,13 +6,16 @@ export const REDACTED = '[redacted]';
 const SECRET_KEY = /(secret|token|password|passwd|passphrase|apikey|authorization|auth|cookie|credential|privatekey|signature|session|email)/;
 
 /**
- * Known vendor token shapes, masked whether or not they hold a digit. They match the shapes the secret-scan hook
- * (`.agents/hooks/secret-scan.sh`) and the review gate (`src/adapters/decision/keyword.ts`) reject, plus Azure DevOps
- * personal access tokens (PATs): the older 52-character lower-case form and the newer 84-character form with `AZDO` in it.
+ * Known vendor token shapes, masked whether or not they hold a digit. Some match what the secret-scan hook
+ * (`.agents/hooks/secret-scan.sh`) and the review gate (`src/adapters/decision/keyword.ts`) block in commits
+ * (`sk-ant-`, `ghp_`, `github_pat_`, `xox?-`, `AKIA`); the rest are masked here only: bare `sk-` and `sk-proj-` keys
+ * (with a long tail holding an upper-case letter or a digit, so `sk-learn-model-selection` stays), the other GitHub
+ * token prefixes, `ASIA` temporary keys and Azure DevOps personal access tokens (PATs), in the older 52-character
+ * lower-case form and the newer 84-character form with `AZDO` in it.
  */
 const KNOWN_TOKEN_RULES: readonly RegExp[] = [
   /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
-  /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/g,
+  /\bsk-(?:proj-)?(?=[A-Za-z0-9_-]*[A-Z0-9])[A-Za-z0-9_-]{32,}/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
@@ -30,8 +33,8 @@ const SECRET_NAME = 'secret|token|password|passwd|passphrase|api[_-]?key|access[
  * `_CREDENTIAL(S)`, such as `TRACKER_PAT=`; it is case-sensitive so ordinary words like `monkey:` or `sort_key=` stay.
  */
 const ASSIGNMENT_RULES: readonly RegExp[] = [
-  new RegExp(`\\b(?:[A-Za-z0-9]+[_-])*(?:${SECRET_NAME})["']?\\s*[:=]\\s*\\S+`, 'gi'),
-  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:KEY|PAT|CREDENTIALS?)["']?\s*[:=]\s*\S+/g,
+  new RegExp(`\\b(?:[A-Za-z0-9]+[_-]){0,6}(?:${SECRET_NAME})["']?\\s*[:=]\\s*\\S+`, 'gi'),
+  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+){0,6}_(?:KEY|PAT|CREDENTIALS?)["']?\s*[:=]\s*\S+/g,
 ];
 
 /** Patterns inside free text. Order matters: the specific shapes run before the generic long-token rule. */
@@ -43,28 +46,73 @@ const TEXT_RULES: readonly RegExp[] = [
   /\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g,
   /\b[A-Za-z][A-Za-z0-9_-]{1,10}_[A-Za-z0-9]{16,}\b/g,
-  /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+  /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
 ];
 
-/** Long random strings (32+ characters with a letter and a digit), such as keys with no known prefix. Runs last. */
-const LONG_TOKEN = /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{32,}={0,2}/g;
+/**
+ * Long random strings (32+ characters with a letter and a digit), such as keys with no known prefix. Runs last.
+ * The letter-and-digit test is done on the whole match in `maskLongToken`, not with look-aheads, so a long input is read once.
+ */
+const LONG_TOKEN = /\b[A-Za-z0-9+/_-]{32,}={0,2}/g;
 
-/** One part of a web address path that still looks random: 20+ characters with a letter and a digit (a webhook secret, for example). */
-const RANDOM_PATH_PART = /^(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9+_-]{20,}={0,2}$/;
+/** A web address up to its query (`?`) or fragment (`#`): group 1 is scheme and host, group 2 the path. */
+const WEB_ADDRESS_PATH = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s/?#]*)([^\s?#]*)/g;
+
+/** Ordinary path words that stay readable: lower-case words with dashes (`ai-software-factory`, `2026-12-15-notes`) and CamelCase names (`IcodeNet`). */
+const PATH_SLUG = /^(?:[a-z]+|[a-z0-9]{1,12}(?:-[a-z0-9]{1,12})+)$/;
+const PATH_CAMEL = /^(?:[A-Z]?[a-z]+)(?:[A-Z][a-z]+)*$/;
+
+/** Shortest run of random-looking path parts that is masked: a webhook secret is 24 characters or more. */
+const MIN_RANDOM_PATH_RUN = 20;
+
+/** A path part that looks random: key characters only, at least two of upper case, lower case and digits, and not a slug or a CamelCase name. */
+function looksRandom(part: string): boolean {
+  if (!/^[A-Za-z0-9+_=-]+$/.test(part) || PATH_SLUG.test(part) || PATH_CAMEL.test(part)) return false;
+  const kinds = [/[A-Z]/, /[a-z]/, /\d/].filter((kind) => kind.test(part)).length;
+  return kinds >= 2;
+}
 
 /**
- * Inside a web address, a long run of `/`-separated words is a path such as `com/IcodeNet/repo/pull/25`, not one key.
- * There only the parts that still look random are masked, so links stay readable. Elsewhere the whole run is masked.
+ * Masks a web address path part by part, so `github.com/org/repo/pull/25` stays readable. A run of neighbouring
+ * random-looking parts of 20 characters or more is masked as one: a webhook secret (`T0001/B0002/<secret>`) or a
+ * base64 key that holds `/`.
  */
-function maskLongToken(match: string, offset: number, whole: string): string {
-  const wordStart = Math.max(whole.lastIndexOf(' ', offset), whole.lastIndexOf('\n', offset), whole.lastIndexOf('\t', offset)) + 1;
-  const inWebAddress = match.includes('/') && whole.slice(wordStart, offset).includes('://');
-  if (!inWebAddress) return REDACTED;
-  return match
-    .split('/')
-    .map((part) => (RANDOM_PATH_PART.test(part) ? REDACTED : part))
-    .join('/');
+function maskPath(path: string): string {
+  const parts = path.split('/');
+  const out: string[] = [];
+  let run: string[] = [];
+  const flush = (): void => {
+    if (run.length > 0) out.push(run.join('/').length >= MIN_RANDOM_PATH_RUN ? REDACTED : run.join('/'));
+    run = [];
+  };
+  for (const part of parts) {
+    if (looksRandom(part)) {
+      run.push(part);
+      continue;
+    }
+    flush();
+    out.push(part);
+  }
+  flush();
+  return out.join('/');
 }
+
+/** True when the match sits in a web address path: after `://` in the same word, and before any `?` or `#`. */
+function inWebAddressPath(offset: number, whole: string): boolean {
+  const wordStart = Math.max(whole.lastIndexOf(' ', offset), whole.lastIndexOf('\n', offset), whole.lastIndexOf('\t', offset)) + 1;
+  const before = whole.slice(wordStart, offset);
+  const scheme = before.indexOf('://');
+  return scheme >= 0 && !/[?#]/.test(before.slice(scheme));
+}
+
+/** A long random run is masked whole, as before, except in a web address path, where it is masked part by part. Query strings and fragments are masked whole. */
+function maskLongToken(match: string, offset: number, whole: string): string {
+  if (!/\d/.test(match) || !/[A-Za-z]/.test(match)) return match;
+  return match.includes('/') && inWebAddressPath(offset, whole) ? maskPath(match) : REDACTED;
+}
+
+/** Input beyond this many characters is dropped before the rules run, so a huge string cannot make them slow. Output is cut far shorter anyway. */
+const MAX_INPUT_CHARS = 65_536;
 
 const MAX_DEPTH = 6;
 const MAX_ARRAY_ITEMS = 50;
@@ -82,7 +130,10 @@ function isSecretKey(key: string): boolean {
 }
 
 export function redactText(text: string): string {
-  const masked = TEXT_RULES.reduce((current, rule) => current.replace(rule, REDACTED), text).replace(LONG_TOKEN, maskLongToken);
+  const bounded = text.length > MAX_INPUT_CHARS ? text.slice(0, MAX_INPUT_CHARS) : text;
+  const masked = TEXT_RULES.reduce((current, rule) => current.replace(rule, REDACTED), bounded)
+    .replace(WEB_ADDRESS_PATH, (_match, start: string, path: string) => `${start}${maskPath(path)}`)
+    .replace(LONG_TOKEN, maskLongToken);
   return masked.length > MAX_STRING_CHARS ? `${masked.slice(0, MAX_STRING_CHARS)}…` : masked;
 }
 

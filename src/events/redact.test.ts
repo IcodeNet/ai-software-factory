@@ -55,8 +55,9 @@ describe('redactText', () => {
   const upper = (count: number): string => 'FAKEUPPER'.repeat(4).slice(0, count);
   it.each([
     [['sk', 'ant', 'api03', letters(30)].join('-'), 'an Anthropic key with letters only'],
-    [['sk', 'proj', letters(30)].join('-'), 'an OpenAI project key with letters only'],
-    [['sk', letters(30)].join('-'), 'an OpenAI key with letters only'],
+    [['sk', 'ant', 'api03', upper(8) + letters(30)].join('-'), 'an Anthropic key with mixed-case letters only'],
+    [['sk', 'proj', upper(8) + letters(30)].join('-'), 'an OpenAI project key with letters only'],
+    [['sk', upper(8) + letters(30)].join('-'), 'an OpenAI key with letters only'],
     [['ghp', letters(36)].join('_'), 'a GitHub personal token with letters only'],
     [['gho', letters(36)].join('_'), 'a GitHub OAuth token with letters only'],
     [['github', 'pat', letters(40)].join('_'), 'a GitHub fine-grained token with letters only'],
@@ -80,18 +81,63 @@ describe('redactText', () => {
     'opened https://example.test/runs/42?page=2&sort=desc',
     'monkey: banana, sort_key=name, primary key: id',
     'the task-runner and sk-learn are just words',
+    'tuned with sk-learn-model-selection-for-large-datasets today',
+    'notes at https://docs.example.test/2026-12-15-release-notes-v2/IcodeNet/AiSoftwareFactory',
     'Asia region is ASIA and AKIA is short',
   ])('should keep ordinary text when it holds no credential (%s)', (text) => {
     expect(redactText(text)).toBe(text);
   });
 
-  it('should mask only the random part of a web address path when the path holds a webhook secret', () => {
-    const secretPart = 'Fake' + 'webhookpart'.repeat(2) + '12345';
-    expect(redactText(`posted to https://hooks.example.test/services/T0001/B0002/${secretPart} ok`)).toBe('posted to https://hooks.example.test/services/T0001/B0002/[redacted] ok');
+  /** Invented values only, built from pieces so the secret-scan hook does not read them as keys. */
+  const mixedLetters = (count: number): string => 'FAkeWEbhOOkpaRT'.repeat(10).slice(0, count);
+  const base64Pieces = ['abcD3fGh', 'ijK9lmN', 'opQ7rsT', 'uvWxYz12', 'AbCd5Ef'];
+
+  it('should mask a chat webhook secret of letters only when it sits in a web address path', () => {
+    const url = ['https://hooks.slack.test/services', 'T0001FAKE', 'B0002FAKE', mixedLetters(24)].join('/');
+    expect(redactText(`posted to ${url} ok`)).toBe('posted to https://hooks.slack.test/services/[redacted] ok');
+  });
+
+  it('should mask a long webhook token with no digit when it sits in a web address path', () => {
+    const token = `${mixedLetters(30)}-${mixedLetters(20)}_${mixedLetters(16)}`;
+    expect(token).toHaveLength(68);
+    expect(redactText(`sent https://discord.test/api/webhooks/123456789012345678/${token} done`)).toBe('sent https://discord.test/api/webhooks/123456789012345678/[redacted] done');
+  });
+
+  it('should mask a signature in a query string whole when it holds a raw slash and an encoded equals sign', () => {
+    const sig = ['AbC3dEf', 'GhIjK9lMn', 'OpQr+StUv7WxYz', 'AbCdEf12'].join('/');
+    const out = redactText(`blob https://store.example.test/c/file.txt?sv=2021-08-06&sig=${sig}%3D end`);
+    expect(out).toBe('blob https://store.example.test/c/file.txt?sv=2021-08-06&sig=[redacted]%3D end');
+    expect(out).not.toContain('AbC3');
+  });
+
+  it('should mask a base64 key split by slashes when it sits in a web address path', () => {
+    const out = redactText(`fetch https://files.example.test/keys/${base64Pieces.join('/')}/download now`);
+    expect(out).toBe('fetch https://files.example.test/keys/[redacted]/download now');
+  });
+
+  it('should mask a slashed value whole when it sits in a query string', () => {
+    const value = [...base64Pieces.slice(0, 4), '345'].join('/');
+    expect(redactText(`see https://app.example.test/x?value=${value} end`)).toBe('see https://app.example.test/x?value=[redacted] end');
+  });
+
+  it('should mask a lone random path part of 20 to 31 characters when it sits in a web address', () => {
+    expect(redactText(`call https://x.test/${mixedLetters(24)} now`)).toBe('call https://x.test/[redacted] now');
+  });
+
+  it('should keep a pull request link readable when it holds no credential', () => {
+    const link = 'https://github.com/IcodeNet/ai-software-factory/pull/25#discussion_r123';
+    expect(redactText(`see ${link} please`)).toBe(`see ${link} please`);
   });
 
   it('should mask a long random string with slashes when it is not inside a web address', () => {
-    expect(redactText('value abcD3fGh/ijK9lmN/opQ7rsT/uvWxYz12/345 end')).toBe('value [redacted] end');
+    expect(redactText(`value ${base64Pieces.join('/')} end`)).toBe('value [redacted] end');
+  });
+
+  it('should return quickly and cut the output when the input is huge', () => {
+    const started = Date.now();
+    const out = redactText('a-'.repeat(100_000));
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(out.length).toBeLessThanOrEqual(501);
   });
 
   it('should still mask a full 40-character commit hash when it cannot be told apart from an older hex token', () => {
