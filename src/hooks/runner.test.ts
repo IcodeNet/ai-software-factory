@@ -103,6 +103,18 @@ describe('HookRunner', () => {
     expect(Object.isFrozen(context?.event)).toBe(true);
   });
 
+  it('should give hooks the diff paths read from the raw diff when the diff holds a masked secret', async () => {
+    const hook = makeMockHook({ points: ['beforePullRequest'] });
+    /** Built from pieces so the secret-scan hook does not read this file as holding a key. */
+    const keyHeader = ['-----BEGIN', 'RSA', 'PRIVATE', 'KEY-----'].join(' ');
+    const diff = `diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+${keyHeader}\ndiff --git a/infra/main.bicep b/infra/main.bicep\n--- a/infra/main.bicep\n+++ b/infra/main.bicep\n@@ -1 +1 @@\n+x\n`;
+    const runner = new HookRunner([hook], makeMockLogger());
+
+    await runner.run({ ...CALL, point: 'beforePullRequest', diff });
+
+    expect(vi.mocked(hook.run).mock.calls[0]?.[0]).toMatchObject({ diff: 'diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+[redacted]\ndiff --git a/infra/main.bicep b/infra/main.bicep\n--- a/infra/main.bicep\n+++ b/infra/main.bicep\n@@ -1 +1 @@\n+x\n', diffPaths: { ok: true, paths: ['a.txt', 'infra/main.bicep'] } });
+  });
+
   it('should keep annotations separate when a run is forked', async () => {
     const runner = new HookRunner([makeMockHook({ run: async () => ({ action: 'annotate', note: 'n' }) })], makeMockLogger());
     const fork = runner.fork();

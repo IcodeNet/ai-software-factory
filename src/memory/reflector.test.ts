@@ -4,7 +4,7 @@ import { buildDistilPrompt, fallbackLesson, Reflector } from './reflector';
 import { SQLiteMemoryStore } from './sqlite-store';
 
 const ERROR_LOG = "FAIL src/greet.test.ts\nerror TS2307: Cannot find module './greet'";
-const DIFF = 'diff --git a/src/greet.ts b/src/greet.ts\n+export const greet = (name: string) => `Hello, ${name}`;';
+const DIFF = 'diff --git a/src/greet.ts b/src/greet.ts\n@@ -0,0 +1 @@\n+export const greet = (name: string) => `Hello, ${name}`;';
 
 describe('Reflector', () => {
   let store: SQLiteMemoryStore;

@@ -59,12 +59,13 @@ Each module has one job. Outside calls (HTTP, child processes) are passed in as 
 
 ## `src/vcs`
 
-- **`git-workspace.ts`**: clone, `worktree add -B`, staged diff against `origin/<base>`, commit, push with `--force-with-lease`, remove. Auth goes through `GIT_CONFIG_*` env vars, so tokens never appear in process arguments. The commit identity comes from `COMMIT_AUTHOR_NAME` and `COMMIT_AUTHOR_EMAIL` ([ADR 0102](../decisions/0102-commit-author-identity.md)).
+- **`git-workspace.ts`**: clone, `worktree add -B`, staged diff against `origin/<base>` (with fixed output options, so repository config cannot change the diff the checks read; ADR 0137), commit, push with `--force-with-lease`, remove. Auth goes through `GIT_CONFIG_*` env vars, so tokens never appear in process arguments. The commit identity comes from `COMMIT_AUTHOR_NAME` and `COMMIT_AUTHOR_EMAIL` ([ADR 0102](../decisions/0102-commit-author-identity.md)).
 - **`pull-request.ts`**: `gh pr create` or `az repos pr create`; `createOpenPullRequestFinder` finds an open pull request from a branch (`gh pr list --head` or `az repos pr list --source-branch`), used by `improve propose --open-pr` ([ADR 0135](../decisions/0135-improvement-proposals-against-the-definition.md)).
 
 ## `src/lib`, `src/config`, `src/logging`
 
 - **`run-command.ts`**: `execFile` with an argument list and a timeout. It never uses a shell.
+- **`diff-paths.ts`**: `parseDiffPaths` reads every path a `git diff` touches, both sides of a rename, copy or delete, with git's quoting undone; any section it cannot read makes the result a failure. Used by the `protected-paths` hook, the hook runner, the change-risk measure and the lesson file list in `src/memory/reflector.ts` ([ADR 0137](../decisions/0137-protected-paths-read-every-diff-path.md)).
 - **`http.ts`**: `fetch` with a timeout and a bearer token.
 - **`secret-compare.ts`**: `secretsMatch`, the one constant-time secret check every route and source uses ([ADR 0103](../decisions/0103-review-cleanups.md)).
 - **`minimal-env.ts`**: the PATH-and-HOME-only environment that agents and verify commands start with.

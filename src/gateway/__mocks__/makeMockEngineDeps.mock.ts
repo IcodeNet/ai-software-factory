@@ -25,7 +25,7 @@ export function makeMockEngineDeps(overrides: Partial<EngineDeps> = {}): EngineD
     verify: vi.fn(async () => PASSING_RUN),
     classifyFailure: vi.fn(async () => 'low_fix' as const),
     review: vi.fn(async () => ({ approved: true, feedback: 'Criteria match 95.0%, flaw risk 1.0%.', provider: 'microsoft-decision' })),
-    diff: vi.fn(async () => 'diff --git a/src/a.ts b/src/a.ts\n+export const greet = () => "hi";'),
+    diff: vi.fn(async () => 'diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+export const greet = () => "hi";'),
     distil: vi.fn(async () => undefined),
     logger: makeMockLogger(),
     ...overrides,

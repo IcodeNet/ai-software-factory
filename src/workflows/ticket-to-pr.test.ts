@@ -22,7 +22,7 @@ import { runWorkflow } from './engine';
 import type { WorkflowRuntime } from './types';
 import { createTicketToPrRuntime, evidenceSection, lessonsFromPrevious, pullRequestBody, runTicketToPr, stepIdleTimeouts, ticketToPrWorkflow, tierFromPrevious, workEventFromItem, workItemFromEvent, workItemFromStored } from './ticket-to-pr';
 
-const INFRA_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n+x';
+const INFRA_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n@@ -0,0 +1 @@\n+x';
 const BLOCK_ALL = async () => ({ action: 'block' as const, reason: 'frozen' });
 
 function hooksOf(...hooks: Parameters<typeof makeMockHook>[0][]): HookRunner {
@@ -254,7 +254,7 @@ describe('a resume that re-enters ticket-to-pr at implement', () => {
     expect(result.status).toBe('completed');
     expect(deps.triage).not.toHaveBeenCalled();
     // The one lookup is the reviewer's list of past failures; the skipped recall step made none.
-    expect(vi.mocked(deps.memory.retrieveRelevantMemories).mock.calls).toEqual([['Stored criteria: greet("Ada") returns "Hello, Ada" diff --git a/src/a.ts b/src/a.ts\n+x', 2]]);
+    expect(vi.mocked(deps.memory.retrieveRelevantMemories).mock.calls).toEqual([['Stored criteria: greet("Ada") returns "Hello, Ada" diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+x', 2]]);
     expect(vi.mocked(deps.launchAgent).mock.calls[0]?.[0]).toMatchObject({ tier: 'high', role: 'implement', taskInstruction: expect.stringContaining('Stored criteria: greet("Ada") returns "Hello, Ada"') });
     expect(vi.mocked(deps.launchAgent).mock.calls[0]?.[0].taskInstruction).toContain('- Import the helper before using it (seen before: Unknown name)');
   });
@@ -359,8 +359,8 @@ describe('stepIdleTimeouts', () => {
   });
 });
 
-const RISKY_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n+x\ndiff --git a/src/a.ts b/src/a.ts\n+x\ndiff --git a/src/a.test.ts b/src/a.test.ts\n+x';
-const SAFE_DIFF = 'diff --git a/src/a.ts b/src/a.ts\n+x\ndiff --git a/src/a.test.ts b/src/a.test.ts\n+x';
+const RISKY_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n@@ -0,0 +1 @@\n+x\ndiff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+x\ndiff --git a/src/a.test.ts b/src/a.test.ts\n@@ -0,0 +1 @@\n+x';
+const SAFE_DIFF = 'diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+x\ndiff --git a/src/a.test.ts b/src/a.test.ts\n@@ -0,0 +1 @@\n+x';
 
 describe('runTicketToPr change risk', () => {
   it('should leave the PR body without a risk block when the mode is not set', async () => {
@@ -897,7 +897,7 @@ describe('runTicketToPr reviewed change', () => {
   it('should quarantine and push nothing to the work branch when a file changes after the review approved the diff', async () => {
     const deps = makeMockPipelineDeps({ deliveryCheck: vi.fn(async () => ({ passed: true, output: 'ok' })) });
     vi.mocked(deps.deliveryCheck as NonNullable<typeof deps.deliveryCheck>).mockImplementation(async () => {
-      vi.mocked(deps.workspace.diffAgainstBase).mockResolvedValue('diff --git a/src/a.ts b/src/a.ts\n+x\n+added after review');
+      vi.mocked(deps.workspace.diffAgainstBase).mockResolvedValue('diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1,2 @@\n+x\n+added after review');
       return { passed: true, output: 'ok' };
     });
 

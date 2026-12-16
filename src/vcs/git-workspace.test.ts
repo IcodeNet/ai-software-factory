@@ -46,6 +46,22 @@ describe('GitWorkspace', () => {
     expect(fs.existsSync(workspacePath)).toBe(false);
   });
 
+  it('should keep the a/ and b/ prefixes and no colour when the repository config asks for other diff output', async () => {
+    const workspacePath = path.join(clone, '.worktrees', 'proj-config');
+    await workspace.create(workspacePath, 'ai-factory/proj-config');
+    fs.writeFileSync(path.join(workspacePath, 'my file.txt'), 'x\n');
+    await git(['config', 'diff.noprefix', 'true'], clone);
+    await git(['config', 'color.diff', 'always'], clone);
+
+    const diff = await workspace.diffAgainstBase(workspacePath).finally(async () => {
+      await git(['config', '--unset', 'diff.noprefix'], clone);
+      await git(['config', '--unset', 'color.diff'], clone);
+    });
+    await workspace.remove(workspacePath);
+
+    expect(diff.split('\n')[0]).toBe('diff --git a/my file.txt b/my file.txt');
+  });
+
   it('should replace a stale folder and report no changes when a read-only checkout is made where one already exists', async () => {
     const workspacePath = path.join(clone, '.worktrees', '.plan', 'proj-stale');
     fs.mkdirSync(workspacePath, { recursive: true });

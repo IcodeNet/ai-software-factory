@@ -64,6 +64,20 @@ describe('measureChangeRisk blast radius', () => {
     expect(risk.blast).toMatchObject({ protectedPathTouched: true, tier: 'high' });
   });
 
+  it('should mark a protected path when a file is renamed out of it', () => {
+    const risk = measureChangeRisk(input(`diff --git a/infra/main.bicep b/src/main.bicep\nsimilarity index 100%\nrename from infra/main.bicep\nrename to src/main.bicep\n${SMALL}`));
+
+    expect(risk.blast).toMatchObject({ files: 3, protectedPathTouched: true });
+  });
+
+  it('should mark a protected path when the protected file name has spaces', () => {
+    expect(measureChangeRisk(input(fileDiff('infra/my file.bicep') + SMALL)).blast.protectedPathTouched).toBe(true);
+  });
+
+  it('should mark a protected path when a file section cannot be read', () => {
+    expect(measureChangeRisk(input(`diff --git c/infra/a i/infra/a\nold mode 100644\nnew mode 100755\n${SMALL}`)).blast).toMatchObject({ files: 3, protectedPathTouched: true });
+  });
+
   it('should be high when the change touches a dependency file', () => {
     const risk = measureChangeRisk(input(fileDiff('package.json') + SMALL));
 

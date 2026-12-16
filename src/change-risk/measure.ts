@@ -1,4 +1,4 @@
-import { changedPaths } from '../hooks/protected-paths';
+import { parseDiffPaths } from '../lib/diff-paths';
 
 export const RISK_TIERS = ['low', 'medium', 'high'] as const;
 export type RiskTier = (typeof RISK_TIERS)[number];
@@ -50,22 +50,30 @@ const SOURCE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|cs|rb|php|kt|swift)$
 const BUILD_FILE = /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Dockerfile[^/]*|docker-compose[^/]*)$|^(\.github|pipelines)\//;
 
 interface FileChange {
+  /** The new path, or the only path of an add or delete. */
   path: string;
+  /** Every path the section names, so a rename out of a folder counts against both. */
+  paths: readonly string[];
   added: number;
   removed: number;
   deleted: boolean;
 }
 
-/** Splits a unified diff into one entry per file, reading the `b/` path, the +/- line counts and the deleted marker. */
+/** Stands in for a file whose name could not be read; it counts as protected, so an odd name cannot lower the risk. */
+const UNREADABLE_PATH = '(unreadable path)';
+
+/** Splits a unified diff into one entry per file, reading its paths, the +/- line counts and the deleted marker. */
 function parseDiff(diff: string): FileChange[] {
   const blocks = diff.split(/^(?=diff --git )/m).filter((block) => block.startsWith('diff --git '));
   return blocks.flatMap((block) => {
-    const [path] = changedPaths(block.split('\n', 1)[0] ?? '');
+    const read = parseDiffPaths(block);
+    const paths = read.ok ? read.paths : [];
+    const path = read.ok ? paths.at(-1) : UNREADABLE_PATH;
     if (path === undefined) return [];
     const lines = block.split('\n');
     const added = lines.filter((line) => line.startsWith('+') && !line.startsWith('+++')).length;
     const removed = lines.filter((line) => line.startsWith('-') && !line.startsWith('---')).length;
-    return [{ path, added, removed, deleted: /^deleted file mode /m.test(block) }];
+    return [{ path, paths, added, removed, deleted: /^deleted file mode /m.test(block) }];
   });
 }
 
@@ -117,7 +125,7 @@ export function measureChangeRisk(input: ChangeRiskInput): ChangeRisk {
     files: changes.length,
     lines: changes.reduce((sum, change) => sum + change.added + change.removed, 0),
     areas: new Set(changes.map((change) => areaOf(change.path))).size,
-    protectedPathTouched: changes.some((change) => input.protectedPrefixes.some((prefix) => change.path.startsWith(prefix))),
+    protectedPathTouched: changes.some((change) => (change.path === UNREADABLE_PATH && input.protectedPrefixes.length > 0) || change.paths.some((file) => input.protectedPrefixes.some((prefix) => file.startsWith(prefix)))),
     buildFileTouched: changes.some((change) => BUILD_FILE.test(change.path)),
     testDeleted: changes.some((change) => change.deleted && TEST_FILE.test(change.path)),
     sourceWithoutTests: noTests,
