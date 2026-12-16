@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
 import { makeMockWorkItem } from '../ports/__mocks__/makeMockWorkItem.mock';
 import { makeMockWorkEvent } from '../workflows/__mocks__/makeMockWorkEvent.mock';
@@ -6,9 +6,10 @@ import { buildWriteBacks, afterRun } from '../gateway/write-back';
 import type { TicketPort } from '../ports/ticket';
 import type { WorkItem } from '../ports/work-item';
 import { eventRecord, jobRebuilder, wireIntakeDurability, workItemRecord } from './wire';
-import type { JobRow } from './job-ledger';
+import { SqliteJobLedger, type JobRow } from './job-ledger';
+import { summariseMetrics } from '../metrics/summary';
 
-const OFF = { SQLITE_DB_PATH: ':memory:', SQLITE_JOURNAL_MODE: 'WAL' as const, JOB_LEDGER_ENABLED: false, JOB_LEDGER_RETENTION_DAYS: 30, DELIVERY_ID_TTL_MINUTES: 0, WEBHOOK_RATE_LIMIT_PER_MINUTE: 0, WEBHOOK_MAX_AGE_SECONDS: 0 };
+const OFF = { SQLITE_DB_PATH: ':memory:', SQLITE_JOURNAL_MODE: 'WAL' as const, JOB_LEDGER_ENABLED: false, JOB_LEDGER_RETENTION_DAYS: 30, JOB_LEDGER_PURGE_HOURS: 0, DELIVERY_ID_TTL_MINUTES: 0, WEBHOOK_RATE_LIMIT_PER_MINUTE: 0, WEBHOOK_MAX_AGE_SECONDS: 0 };
 
 function rowWith(payload: unknown): JobRow {
   return { id: 'job-1', key: 'PROJ-1', source: 'jira-or-ado', summary: 's', state: 'queued', attempts: 0, recoveries: 0, createdAt: '2026-10-22T09:00:00.000Z', updatedAt: '2026-10-22T09:00:00.000Z', payload };
@@ -27,6 +28,85 @@ describe('wireIntakeDurability', () => {
 
     expect(wired.ledger).toBeDefined();
     expect(wired.intake.deliveryIds).toBeDefined();
+    wired.close();
+  });
+});
+
+describe('wireIntakeDurability timed ledger purge', () => {
+  const LEDGER_ON = { ...OFF, JOB_LEDGER_ENABLED: true, JOB_LEDGER_PURGE_HOURS: 6 };
+  const SIX_HOURS_MS = 21_600_000;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('should purge an old finished job on the next tick when the gateway keeps running past the window', () => {
+    vi.useFakeTimers({ now: new Date('2026-10-01T09:00:00.000Z') });
+    const wired = wireIntakeDurability(LEDGER_ON, makeMockLogger());
+    const id = wired.ledger?.record('ACME-1', workItemRecord(makeMockWorkItem())) ?? '';
+    wired.ledger?.claim(id);
+    wired.ledger?.finish(id, 'done');
+    vi.setSystemTime(new Date('2026-11-01T09:00:00.000Z'));
+
+    const beforeTick = wired.ledger?.get(id)?.state;
+    vi.advanceTimersByTime(SIX_HOURS_MS);
+
+    expect([beforeTick, wired.ledger?.get(id)]).toEqual(['done', undefined]);
+    wired.close();
+  });
+
+  it('should stop the purge timer when the gateway shuts down', () => {
+    vi.useFakeTimers();
+    const wired = wireIntakeDurability(LEDGER_ON, makeMockLogger());
+    const purge = vi.spyOn(SqliteJobLedger.prototype, 'purgeFinished');
+
+    wired.close();
+    vi.advanceTimersByTime(SIX_HOURS_MS * 2);
+
+    expect([vi.getTimerCount(), purge.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it('should start no timer when JOB_LEDGER_PURGE_HOURS is 0', () => {
+    vi.useFakeTimers();
+    const wired = wireIntakeDurability({ ...LEDGER_ON, JOB_LEDGER_PURGE_HOURS: 0 }, makeMockLogger());
+
+    expect(vi.getTimerCount()).toBe(0);
+    wired.close();
+  });
+
+  it('should log a failed tick and keep the timer running when a purge throws', () => {
+    vi.useFakeTimers();
+    const logger = makeMockLogger();
+    const warn = vi.spyOn(logger, 'warn');
+    const wired = wireIntakeDurability(LEDGER_ON, logger);
+    const purge = vi.spyOn(SqliteJobLedger.prototype, 'purgeFinished').mockImplementation(() => {
+      throw new Error('database is locked');
+    });
+
+    vi.advanceTimersByTime(SIX_HOURS_MS * 2);
+
+    expect(warn).toHaveBeenCalledWith({ reason: 'database is locked' }, 'timed ledger purge failed');
+    expect(purge.mock.calls.length).toBe(2);
+    wired.close();
+  });
+
+  it('should keep a steering note while its job is kept, so the ticket does not read as hands-off', () => {
+    vi.useFakeTimers({ now: new Date('2026-10-01T09:00:00.000Z') });
+    const wired = wireIntakeDurability(LEDGER_ON, makeMockLogger());
+    const id = wired.ledger?.record('ACME-1', workItemRecord(makeMockWorkItem())) ?? '';
+    wired.ledger?.claim(id);
+    wired.ledger?.recordSteer('ticket-to-pr:ACME-1:a1', 'river.lead', 12);
+    vi.setSystemTime(new Date('2026-10-11T09:00:00.000Z'));
+    wired.ledger?.finish(id, 'done', undefined, 'pull request https://example.test/acme/widgets/pull/7');
+    vi.setSystemTime(new Date('2026-11-05T09:00:00.000Z'));
+
+    vi.advanceTimersByTime(SIX_HOURS_MS);
+    const from = '2026-09-06T15:00:00.000Z';
+    const to = '2026-11-05T15:00:00.000Z';
+    const summary = summariseMetrics({ from: new Date(from), to: new Date(to), days: 60, jobs: wired.ledger?.createdBetween(from, to), events: [], eventsTruncated: false, costs: [], steers: wired.ledger?.steersBetween(from, to) });
+
+    expect(summary.autonomy).toEqual({ finished: 1, handsOff: 0, rate: 0 });
     wired.close();
   });
 });

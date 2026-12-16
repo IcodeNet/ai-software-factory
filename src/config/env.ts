@@ -201,8 +201,10 @@ const resilienceCostSchema = {
 const intakeDurabilitySchema = {
   /** `true` writes each accepted job to SQLite before the 202 and re-queues unfinished ones at startup. */
   JOB_LEDGER_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? true),
-  /** Finished ledger rows older than this are purged at startup; unfinished rows are never purged. */
+  /** Finished ledger rows older than this are purged at startup and on the purge timer; unfinished rows are never purged. */
   JOB_LEDGER_RETENTION_DAYS: positiveInt(30),
+  /** Hours between ledger purges while the gateway runs; 0 purges at startup only. Capped at a week. */
+  JOB_LEDGER_PURGE_HOURS: z.coerce.number().int().min(0).max(168).default(6),
   /** How long a sender's delivery id is remembered. 0 turns delivery-id dedupe off. */
   DELIVERY_ID_TTL_MINUTES: z.coerce.number().int().min(0).default(0),
   /** Webhook requests per minute per source. 0 turns the limit off. */

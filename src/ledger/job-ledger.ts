@@ -309,10 +309,20 @@ export class SqliteJobLedger implements JobLedgerPort {
       .map((row) => ({ key: row.job_key, runId: row.run_id, who: row.who, noteChars: row.note_chars, at: row.created_at }));
   }
 
-  /** Deletes steering notes sent before `now - days`; the same retention as finished jobs. */
+  /**
+   * Deletes steering notes sent before `now - days`, but only once no job row for the key outlives them: a note is kept
+   * while its key has an unfinished row or one touched inside the window, so a kept job never reads as hands-off.
+   */
   purgeSteers(days: number): number {
     if (!(Number.isInteger(days) && days > 0)) throw new RangeError('retention days must be a positive whole number');
-    return this.db.prepare('DELETE FROM steering_notes WHERE created_at < ?').run(new Date(this.now().getTime() - days * DAY_MS).toISOString()).changes;
+    const cutoff = new Date(this.now().getTime() - days * DAY_MS).toISOString();
+    const placeholders = FINISHED.map(() => '?').join(', ');
+    return this.db
+      .prepare(
+        `DELETE FROM steering_notes WHERE created_at < ? AND NOT EXISTS (
+           SELECT 1 FROM job_ledger job WHERE job.job_key = steering_notes.job_key AND (job.state NOT IN (${placeholders}) OR job.updated_at >= ?))`,
+      )
+      .run(cutoff, ...FINISHED, cutoff).changes;
   }
 
   /** Deletes finished rows last touched before `now - days`. Unfinished rows are never purged. */
