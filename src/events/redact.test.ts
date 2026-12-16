@@ -94,13 +94,13 @@ describe('redactText', () => {
 
   it('should mask a chat webhook secret of letters only when it sits in a web address path', () => {
     const url = ['https://hooks.slack.test/services', 'T0001FAKE', 'B0002FAKE', mixedLetters(24)].join('/');
-    expect(redactText(`posted to ${url} ok`)).toBe('posted to https://hooks.slack.test/services/[redacted] ok');
+    expect(redactText(`posted to ${url} ok`)).toBe('posted to https://hooks.slack.test/[redacted] ok');
   });
 
   it('should mask a long webhook token with no digit when it sits in a web address path', () => {
     const token = `${mixedLetters(30)}-${mixedLetters(20)}_${mixedLetters(16)}`;
     expect(token).toHaveLength(68);
-    expect(redactText(`sent https://discord.test/api/webhooks/123456789012345678/${token} done`)).toBe('sent https://discord.test/api/webhooks/123456789012345678/[redacted] done');
+    expect(redactText(`sent https://discord.test/api/webhooks/123456789012345678/${token} done`)).toBe('sent https://discord.test/[redacted] done');
   });
 
   it('should mask a signature in a query string whole when it holds a raw slash and an encoded equals sign', () => {
@@ -112,7 +112,7 @@ describe('redactText', () => {
 
   it('should mask a base64 key split by slashes when it sits in a web address path', () => {
     const out = redactText(`fetch https://files.example.test/keys/${base64Pieces.join('/')}/download now`);
-    expect(out).toBe('fetch https://files.example.test/keys/[redacted]/download now');
+    expect(out).toBe('fetch https://files.example.test/[redacted] now');
   });
 
   it('should mask a slashed value whole when it sits in a query string', () => {
@@ -133,11 +133,21 @@ describe('redactText', () => {
     expect(redactText(`value ${base64Pieces.join('/')} end`)).toBe('value [redacted] end');
   });
 
-  it('should return quickly and cut the output when the input is huge', () => {
+  it.each(['a-', 'sk-', 'sk-proj-', 'a.', 'h://', 'a@'])('should return quickly and cut the output when the input is %s repeated', (unit) => {
     const started = Date.now();
-    const out = redactText('a-'.repeat(100_000));
+    const out = redactText(unit.repeat(100_000));
     expect(Date.now() - started).toBeLessThan(1000);
     expect(out.length).toBeLessThanOrEqual(501);
+  });
+
+  it('should mask a short piece of a base64 key with the rest when it sits between two random-looking pieces', () => {
+    const key = ['ypbme2uG+WOBT+WOBdJFssHr', 'r', 'DSaCKN51B4IznLf+M'].join('/');
+    expect(redactText(`get https://files.example.test/keys/${key} now`)).toBe('get https://files.example.test/[redacted] now');
+  });
+
+  it('should mask the tail of a path piece when another rule would have masked only its start', () => {
+    const piece = ['WOBdkEkEkE', '6iqtZV8888X7'].join('_');
+    expect(redactText(`hook https://hooks.example.test/hook/${'ab'}-${piece} end`)).toBe('hook https://hooks.example.test/[redacted] end');
   });
 
   it('should still mask a full 40-character commit hash when it cannot be told apart from an older hex token', () => {
@@ -189,5 +199,79 @@ describe('redactPayload', () => {
 
   it('should cut nesting when the payload is deeper than the limit', () => {
     expect(redactPayload({ a: { b: { c: { d: { e: { f: { g: 1 } } } } } } })).toEqual({ a: { b: { c: { d: { e: { f: '[redacted]' } } } } } });
+  });
+});
+
+/** The redactor as it was on main before this change, kept only to check that the new rules are never worse. */
+const MAIN_RULES: readonly RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/g,
+  /\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g,
+  /\b[A-Za-z][A-Za-z0-9_-]{1,10}_[A-Za-z0-9]{16,}\b/g,
+  /\b(?:secret|token|password|passwd|api[_-]?key|access[_-]?key)\s*[:=]\s*\S+/gi,
+  /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+  /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{32,}={0,2}/g,
+];
+const mainRedactText = (text: string): string => MAIN_RULES.reduce((current, rule) => current.replace(rule, '[redacted]'), text);
+
+/** A small seeded random generator (mulberry32), so the probe is the same on every run. */
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randomString(next: () => number, alphabet: string, length: number): string {
+  return Array.from({ length }, () => alphabet[Math.floor(next() * alphabet.length)]).join('');
+}
+
+/** Length of the longest run of the secret's characters that is still visible in the output. */
+function longestVisible(secret: string, output: string): number {
+  let best = 0;
+  for (let start = 0; start < secret.length; start += 1) {
+    for (let end = start + best + 1; end <= secret.length && output.includes(secret.slice(start, end)); end += 1) best = end - start;
+  }
+  return best;
+}
+
+/** Up to 3 characters can match the words around the key by chance (`now`, `ow`), so only 4 or more count as shown. */
+const leaked = (shown: number): number => (shown >= 4 ? shown : 0);
+
+describe('redactText probe on random keys in web address paths', () => {
+  const upperLower = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const shapes: Array<[string, (next: () => number) => { secret: string; text: string }]> = [
+    ['a 44-character base64 key holding a slash', (next) => {
+      const body = randomString(next, `${upperLower}+/`, 43);
+      const secret = `${body}=`;
+      return { secret, text: `get https://files.example.test/keys/${secret}/download now` };
+    }],
+    ['a 44-character base64 key at the end of the path', (next) => {
+      const secret = randomString(next, `${upperLower}+/`, 44);
+      return { secret, text: `get https://files.example.test/keys/${secret} now` };
+    }],
+    ['a 24-letter chat webhook secret with no digit', (next) => {
+      const secret = randomString(next, upperLower.slice(0, 52), 24);
+      return { secret, text: `posted https://hooks.example.test/services/T0AB12CD/B0EF34GH/${secret} ok` };
+    }],
+    ['a 68-character base64url webhook token', (next) => {
+      const secret = randomString(next, `${upperLower}-_`, 68);
+      return { secret, text: `sent https://hooks.example.test/api/webhooks/123456789012345678/${secret} done` };
+    }],
+  ];
+
+  it.each(shapes)('should show no 8 characters in a row of %s, and never more than main did', (_name, make) => {
+    const next = seededRandom(20261216);
+    for (let sample = 0; sample < 300; sample += 1) {
+      const { secret, text } = make(next);
+      const shown = longestVisible(secret, redactText(text));
+      expect(shown, `sample ${sample}: ${secret}`).toBeLessThan(8);
+      expect(leaked(shown), `sample ${sample}: ${secret}`).toBeLessThanOrEqual(leaked(longestVisible(secret, mainRedactText(text))));
+    }
   });
 });

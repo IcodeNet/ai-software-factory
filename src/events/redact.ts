@@ -15,7 +15,6 @@ const SECRET_KEY = /(secret|token|password|passwd|passphrase|apikey|authorizatio
  */
 const KNOWN_TOKEN_RULES: readonly RegExp[] = [
   /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
-  /\bsk-(?:proj-)?(?=[A-Za-z0-9_-]*[A-Z0-9])[A-Za-z0-9_-]{32,}/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
@@ -23,6 +22,13 @@ const KNOWN_TOKEN_RULES: readonly RegExp[] = [
   /\b[A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4}\b/g,
   /\b[a-z2-7]{52}\b/g,
 ];
+
+/** Bare `sk-` and `sk-proj-` keys. The upper-case-or-digit test runs in `maskSkKey`, not in a look-ahead, so a long input is read once. */
+const SK_KEY = /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g;
+
+function maskSkKey(match: string): string {
+  return /[A-Z0-9]/.test(match.replace(/^sk-(?:proj-)?/, '')) ? REDACTED : match;
+}
 
 /** Words that end a setting's name when its value is a secret, in any case, with or without a prefix such as `VCS_` or `client-`. */
 const SECRET_NAME = 'secret|token|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key';
@@ -58,9 +64,12 @@ const LONG_TOKEN = /\b[A-Za-z0-9+/_-]{32,}={0,2}/g;
 /** A web address up to its query (`?`) or fragment (`#`): group 1 is scheme and host, group 2 the path. */
 const WEB_ADDRESS_PATH = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s/?#]*)([^\s?#]*)/g;
 
-/** Ordinary path words that stay readable: lower-case words with dashes (`ai-software-factory`, `2026-12-15-notes`) and CamelCase names (`IcodeNet`). */
+/**
+ * Ordinary path words that stay readable: lower-case words with dashes (`ai-software-factory`, `2026-12-15-notes`) and CamelCase names (`IcodeNet`)
+ * whose every capital starts a word of 3 or more letters. Random mixed case (`MmCcsvzwgLqd…`) has short humps, so it does not pass as a name.
+ */
 const PATH_SLUG = /^(?:[a-z]+|[a-z0-9]{1,12}(?:-[a-z0-9]{1,12})+)$/;
-const PATH_CAMEL = /^(?:[A-Z]?[a-z]+)(?:[A-Z][a-z]+)*$/;
+const PATH_CAMEL = /^(?:[A-Z][a-z]{2,}|[a-z]{2,})(?:[A-Z][a-z]{2,})*$/;
 
 /** Shortest run of random-looking path parts that is masked: a webhook secret is 24 characters or more. */
 const MIN_RANDOM_PATH_RUN = 20;
@@ -72,28 +81,51 @@ function looksRandom(part: string): boolean {
   return kinds >= 2;
 }
 
+/** Key characters only (base64 and base64url), or an empty part from `//`. */
+const KEY_CHARS = /^[A-Za-z0-9+_=-]*$/;
+
 /**
- * Masks a web address path part by part, so `github.com/org/repo/pull/25` stays readable. A run of neighbouring
- * random-looking parts of 20 characters or more is masked as one: a webhook secret (`T0001/B0002/<secret>`) or a
- * base64 key that holds `/`.
+ * Masks a web address path part by part, so `github.com/org/repo/pull/25` stays readable. Random-looking parts form
+ * the core of a run, and parts made of key characters between two of them join it whatever they look like (a base64
+ * key split by `/` can have a piece like `r`, `oo` or `Abcde`). When the core is 20 characters or more, the run is
+ * masked together with every neighbouring part made of key characters, since a piece of the key can look like a word.
+ * So a webhook secret (`services/T0001/B0002/<secret>`) or a base64 key with `/` in it is hidden, and the path words
+ * around it (`keys`, `webhooks`) go with it; a path with no random-looking core is left alone.
  */
 function maskPath(path: string): string {
   const parts = path.split('/');
-  const out: string[] = [];
-  let run: string[] = [];
-  const flush = (): void => {
-    if (run.length > 0) out.push(run.join('/').length >= MIN_RANDOM_PATH_RUN ? REDACTED : run.join('/'));
-    run = [];
-  };
-  for (const part of parts) {
-    if (looksRandom(part)) {
-      run.push(part);
+  const strong = parts.map(looksRandom);
+  // An empty part inside the path comes from `//` in a key; the empty first and last parts are the path's own slashes.
+  const keyish = parts.map((part, at) => KEY_CHARS.test(part) && (part.length > 0 || (at > 0 && at < parts.length - 1)));
+  const masked: boolean[] = Array.from({ length: parts.length }, () => false);
+  let index = 0;
+  while (index < parts.length) {
+    if (!strong[index]) {
+      index += 1;
       continue;
     }
-    flush();
-    out.push(part);
+    let end = index;
+    let next = index + 1;
+    while (next < parts.length) {
+      let gap = next;
+      while (gap < parts.length && keyish[gap] && !strong[gap]) gap += 1;
+      if (gap >= parts.length || !strong[gap]) break;
+      end = gap;
+      next = gap + 1;
+    }
+    if (parts.slice(index, end + 1).join('/').length >= MIN_RANDOM_PATH_RUN) {
+      let start = index;
+      while (start > 0 && keyish[start - 1]) start -= 1;
+      while (end + 1 < parts.length && keyish[end + 1]) end += 1;
+      masked.fill(true, start, end + 1);
+    }
+    index = end + 1;
   }
-  flush();
+  const out: string[] = [];
+  parts.forEach((part, at) => {
+    if (!masked[at]) out.push(part);
+    else if (at === 0 || !masked[at - 1]) out.push(REDACTED);
+  });
   return out.join('/');
 }
 
@@ -131,9 +163,9 @@ function isSecretKey(key: string): boolean {
 
 export function redactText(text: string): string {
   const bounded = text.length > MAX_INPUT_CHARS ? text.slice(0, MAX_INPUT_CHARS) : text;
-  const masked = TEXT_RULES.reduce((current, rule) => current.replace(rule, REDACTED), bounded)
-    .replace(WEB_ADDRESS_PATH, (_match, start: string, path: string) => `${start}${maskPath(path)}`)
-    .replace(LONG_TOKEN, maskLongToken);
+  // Web address paths go first, so no other rule can mask part of a path piece and leave the rest of it visible.
+  const pathsMasked = bounded.replace(WEB_ADDRESS_PATH, (_match, start: string, path: string) => `${start}${maskPath(path)}`).replace(SK_KEY, maskSkKey);
+  const masked = TEXT_RULES.reduce((current, rule) => current.replace(rule, REDACTED), pathsMasked).replace(LONG_TOKEN, maskLongToken);
   return masked.length > MAX_STRING_CHARS ? `${masked.slice(0, MAX_STRING_CHARS)}…` : masked;
 }
 
