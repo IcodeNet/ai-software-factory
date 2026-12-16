@@ -56,7 +56,7 @@ Every decision writes one `AuditEntry`: `who`, `when`, `gateId`, `itemId`, `befo
 
 ## Redaction
 
-Every payload, edited payload, added item, reason and resume point is redacted before it is written. Keys that name a secret (token, password, api key, cookie, session, email and similar) lose their whole value. Free text is masked for bearer tokens, `key=value` secrets, prefixed access tokens, signed web tokens, URL credentials, private keys and email addresses. Item hashes are of the redacted payload, which is what a reviewer saw.
+Every payload, edited payload, added item, reason and resume point is redacted before it is written. Keys that name a secret (token, password, api key, cookie, session, email and similar) lose their whole value. Free text is masked with the shared rules from `src/events/redact.ts` ([ADR 0021](../decisions/0021-run-events-and-live-stream.md), item 7): bearer tokens, `key=value` secrets with any prefix (`VCS_TOKEN=`, `TRACKER_PAT:`), known token shapes with or without a digit, signed web tokens, URL credentials, private keys and email addresses. A key naming a personal access token (`TRACKER_PAT`) loses its whole value too. Ids, commit hashes and fingerprints are left as they are. Item hashes are of the redacted payload, which is what a reviewer saw.
 
 ## Gate adapters
 

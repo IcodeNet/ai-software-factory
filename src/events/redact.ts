@@ -13,7 +13,7 @@ const SECRET_KEY = /(secret|token|password|passwd|passphrase|apikey|authorizatio
  * token prefixes, `ASIA` temporary keys and Azure DevOps personal access tokens (PATs), in the older 52-character
  * lower-case form and the newer 84-character form with `AZDO` in it.
  */
-const KNOWN_TOKEN_RULES: readonly RegExp[] = [
+export const KNOWN_TOKEN_RULES: readonly RegExp[] = [
   /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
@@ -24,9 +24,9 @@ const KNOWN_TOKEN_RULES: readonly RegExp[] = [
 ];
 
 /** Bare `sk-` and `sk-proj-` keys. The upper-case-or-digit test runs in `maskSkKey`, not in a look-ahead, so a long input is read once. */
-const SK_KEY = /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g;
+export const SK_KEY = /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g;
 
-function maskSkKey(match: string): string {
+export function maskSkKey(match: string): string {
   return /[A-Z0-9]/.test(match.replace(/^sk-(?:proj-)?/, '')) ? REDACTED : match;
 }
 
@@ -38,21 +38,56 @@ const SECRET_NAME = 'secret|token|password|passwd|passphrase|api[_-]?key|access[
  * `MODEL_LOW_API_KEY=` and the bare words. The second takes upper-case setting names that end in `_KEY`, `_PAT` or
  * `_CREDENTIAL(S)`, such as `TRACKER_PAT=`; it is case-sensitive so ordinary words like `monkey:` or `sort_key=` stay.
  */
-const ASSIGNMENT_RULES: readonly RegExp[] = [
+export const ASSIGNMENT_RULES: readonly RegExp[] = [
   new RegExp(`\\b(?:[A-Za-z0-9]+[_-]){0,6}(?:${SECRET_NAME})["']?\\s*[:=]\\s*\\S+`, 'gi'),
   /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+){0,6}_(?:KEY|PAT|CREDENTIALS?)["']?\s*[:=]\s*\S+/g,
 ];
 
+/** A private key block, up to its end line or, when the end line is missing (a cut log), to the end of the text. */
+export const PRIVATE_KEY_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+
+/** The `user:password@` part of a web address. */
+export const URL_USERINFO = /(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/g;
+
+/** A signed web token (JWT): three base64url parts, the first starting `eyJ`. */
+export const SIGNED_WEB_TOKEN = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g;
+
+/**
+ * An email address. The match starts only where a run of address characters starts (the look-behind), so it takes the
+ * whole local part, however long, and a hostile run with no `@` is read once, not once per character.
+ */
+export const EMAIL_ADDRESS = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+
+/**
+ * Values after `NAME=` or `NAME:` that are plainly not a secret: a shell command substitution closed in the same word (`$(read-vcs-token)`)
+ * or a common bare word, as in prose such as `WEBHOOK_SECRET: is required` or `set VCS_TOKEN= your token`.
+ * Kept short on purpose: a value outside this list is masked.
+ */
+const PLAIN_ASSIGNMENT_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'be', 'empty', 'from', 'here', 'in', 'is', 'missing', 'must', 'needed', 'not', 'of', 'optional', 'or',
+  'required', 'see', 'set', 'should', 'the', 'this', 'to', 'unset', 'was', 'when', 'your',
+]);
+
+/** True when the value of a `NAME=value` match is a command substitution or a common bare word, so it is left as it is. */
+export function isPlainAssignmentValue(match: string): boolean {
+  const value = match.replace(/^[^:=]*[:=]\s*/, '').replace(/^["']/, '').replace(/["'.,;:!?]+$/, '');
+  return /^\$\([^()\s]*\)$/.test(value) || PLAIN_ASSIGNMENT_WORDS.has(value.toLowerCase());
+}
+
+function maskAssignment(match: string): string {
+  return isPlainAssignmentValue(match) ? match : REDACTED;
+}
+
 /** Patterns inside free text. Order matters: the specific shapes run before the generic long-token rule. */
 const TEXT_RULES: readonly RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /(?<=[A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/g,
+  PRIVATE_KEY_BLOCK,
+  URL_USERINFO,
   ...ASSIGNMENT_RULES,
   ...KNOWN_TOKEN_RULES,
   /\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
-  /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g,
+  SIGNED_WEB_TOKEN,
   /\b[A-Za-z][A-Za-z0-9_-]{1,10}_[A-Za-z0-9]{16,}\b/g,
-  /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+  EMAIL_ADDRESS,
 ];
 
 /**
@@ -144,14 +179,14 @@ function maskLongToken(match: string, offset: number, whole: string): string {
 }
 
 /** Input beyond this many characters is dropped before the rules run, so a huge string cannot make them slow. Output is cut far shorter anyway. */
-const MAX_INPUT_CHARS = 65_536;
+export const MAX_INPUT_CHARS = 65_536;
 
 const MAX_DEPTH = 6;
 const MAX_ARRAY_ITEMS = 50;
 const MAX_STRING_CHARS = 500;
 
 /** Key names that end in a personal access token marker (`TRACKER_PAT`, `vcs-pat`, `boardsPat`). Kept apart so `path` and `patch` are not caught. */
-const PAT_KEY = [/(?:^|[_-])pat$/i, /[a-z0-9]Pat$/];
+export const PAT_KEY: readonly RegExp[] = [/(?:^|[_-])pat$/i, /[a-z0-9]Pat$/];
 
 function normaliseKey(key: string): string {
   return key.replace(/[_-]/g, '').toLowerCase();
@@ -165,7 +200,7 @@ export function redactText(text: string): string {
   const bounded = text.length > MAX_INPUT_CHARS ? text.slice(0, MAX_INPUT_CHARS) : text;
   // Web address paths go first, so no other rule can mask part of a path piece and leave the rest of it visible.
   const pathsMasked = bounded.replace(WEB_ADDRESS_PATH, (_match, start: string, path: string) => `${start}${maskPath(path)}`).replace(SK_KEY, maskSkKey);
-  const masked = TEXT_RULES.reduce((current, rule) => current.replace(rule, REDACTED), pathsMasked).replace(LONG_TOKEN, maskLongToken);
+  const masked = TEXT_RULES.reduce((current, rule) => (ASSIGNMENT_RULES.includes(rule) ? current.replace(rule, maskAssignment) : current.replace(rule, REDACTED)), pathsMasked).replace(LONG_TOKEN, maskLongToken);
   return masked.length > MAX_STRING_CHARS ? `${masked.slice(0, MAX_STRING_CHARS)}…` : masked;
 }
 

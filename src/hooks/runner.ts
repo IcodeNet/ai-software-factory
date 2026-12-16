@@ -1,7 +1,7 @@
 import type { Logger } from '../logging/logger';
 import { HOOK_POINTS, type Hook, type HookContext, type HookPoint, type HookResult } from '../ports/hook';
 import type { WorkEvent } from '../ports/work-event';
-import { redactText, redactWorkEvent } from './redact';
+import { redactDiff, redactText, redactWorkEvent } from './redact';
 
 export type HookLogger = Pick<Logger, 'info' | 'warn' | 'error'>;
 
@@ -103,7 +103,7 @@ export class HookRunner {
     const atPoint = this.hooks.filter((hook) => hook.points.includes(call.point));
     if (atPoint.length === 0) return { action: 'continue' };
     const event = redactWorkEvent(call.event);
-    const diff = call.diff === undefined ? undefined : redactText(call.diff);
+    const diff = call.diff === undefined ? undefined : redactDiff(call.diff);
     for (const hook of atPoint) {
       const context: HookContext = Object.freeze({ point: call.point, workflowId: call.workflowId, stepId: call.stepId, event, diff, outcome: call.outcome, annotations: Object.freeze([...this.notes]) });
       const verdict = await this.runOne(hook, context);
