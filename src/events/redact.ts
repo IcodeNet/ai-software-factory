@@ -59,7 +59,7 @@ export const SIGNED_WEB_TOKEN = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Z
 export const EMAIL_ADDRESS = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
 /**
- * Values after `NAME=` or `NAME:` that are plainly not a secret: a shell command substitution (`$(vault read …)`)
+ * Values after `NAME=` or `NAME:` that are plainly not a secret: a shell command substitution closed in the same word (`$(read-vcs-token)`)
  * or a common bare word, as in prose such as `WEBHOOK_SECRET: is required` or `set VCS_TOKEN= your token`.
  * Kept short on purpose: a value outside this list is masked.
  */
@@ -70,8 +70,8 @@ const PLAIN_ASSIGNMENT_WORDS = new Set([
 
 /** True when the value of a `NAME=value` match is a command substitution or a common bare word, so it is left as it is. */
 export function isPlainAssignmentValue(match: string): boolean {
-  const value = match.replace(/^[^:=]*[:=]\s*/, '').replace(/^["']/, '').replace(/["'.,;:!?)]+$/, '');
-  return value.startsWith('$(') || PLAIN_ASSIGNMENT_WORDS.has(value.toLowerCase());
+  const value = match.replace(/^[^:=]*[:=]\s*/, '').replace(/^["']/, '').replace(/["'.,;:!?]+$/, '');
+  return /^\$\([^()\s]*\)$/.test(value) || PLAIN_ASSIGNMENT_WORDS.has(value.toLowerCase());
 }
 
 function maskAssignment(match: string): string {

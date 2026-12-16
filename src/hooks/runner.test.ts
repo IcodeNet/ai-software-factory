@@ -146,6 +146,16 @@ describe('HookRunner', () => {
       await expect(runner.run({ ...PR_CALL, diff: fileDiff(odd, 1) })).resolves.toMatchObject({ action: 'block', hookId: 'protected-paths' });
     });
 
+    /** Built from pieces so the secret-scan hook does not read this file as holding a key. */
+    const keyHeader = ['-----BEGIN', 'RSA', 'PRIVATE', 'KEY-----'].join(' ');
+
+    it.each([['\n', 'line feeds'], ['\r\n', 'carriage returns and line feeds']])('should block a protected file that follows a private key with no end line (%#: %s)', async (eol) => {
+      const diff = [`diff --git a/src/a.ts b/src/a.ts`, `+${keyHeader}`, `+${'Abc1'.repeat(16)}`, 'diff --git a/infra/z.ts b/infra/z.ts', '+x', ''].join(eol);
+      const runner = new HookRunner([createProtectedPathsHook(['infra/'])], makeMockLogger());
+
+      await expect(runner.run({ ...PR_CALL, diff })).resolves.toMatchObject({ action: 'block', hookId: 'protected-paths' });
+    });
+
     it('should mask a secret in the diff body and pass the whole diff to the hook', async () => {
       const seen: string[] = [];
       const hook = makeMockHook({ points: ['beforePullRequest'], run: async (context) => { seen.push(context.diff ?? ''); return { action: 'continue' }; } });

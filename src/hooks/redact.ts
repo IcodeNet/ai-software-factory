@@ -52,16 +52,31 @@ function maskWhole(text: string): string {
 /** A `diff --git a/… b/…` header line: the changed path a hook such as protected-paths reads. */
 const DIFF_HEADER = /^(diff --git [^\n]*)$/m;
 
+/** Masks one file's part of a diff, leaving its leading and trailing line breaks alone, so no rule (an unterminated private key's `$`) can eat the break before the next header. */
+function maskDiffPart(part: string): string {
+  let start = 0;
+  while (start < part.length && (part[start] === '\n' || part[start] === '\r')) start += 1;
+  let end = part.length;
+  while (end > start && (part[end - 1] === '\n' || part[end - 1] === '\r')) end -= 1;
+  return part.slice(0, start) + maskWhole(part.slice(start, end)) + part.slice(end);
+}
+
+const headersOf = (text: string): string[] => text.split(DIFF_HEADER).filter((_part, index) => index % 2 === 1);
+
 /**
  * Masks a diff for hooks. Never cut, and the `diff --git` header lines are kept as they are, so a hook that reads
  * the changed paths (protected-paths) sees every one of them, however long the diff and whatever a path looks like.
- * Each file's part is masked on its own, so a private key with no end line is masked only to the next file.
+ * Each file's part is masked on its own, without its line breaks, so a private key with no end line is masked only
+ * up to the next file. Fail closed: if the masked diff does not hold exactly the same header lines, in order, as the
+ * input, the hook gets only the header lines, each followed by a masked body.
  */
 export function redactDiff(diff: string): string {
-  return diff
-    .split(DIFF_HEADER)
-    .map((part, index) => (index % 2 === 1 ? part : maskWhole(part)))
-    .join('');
+  const parts = diff.split(DIFF_HEADER);
+  const masked = parts.map((part, index) => (index % 2 === 1 ? part : maskDiffPart(part))).join('');
+  const before = parts.filter((_part, index) => index % 2 === 1);
+  const after = headersOf(masked);
+  if (after.length === before.length && after.every((header, index) => header === before[index])) return masked;
+  return before.map((header) => `${header}\n${REDACTION_MARK}\n`).join('');
 }
 
 /** Drops `raw` and masks free text; the result is frozen so a hook cannot change the run's copy. */

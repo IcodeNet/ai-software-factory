@@ -186,7 +186,7 @@ describe('a setting name followed by ordinary prose', () => {
   it.each([
     ['WEBHOOK_SECRET: is required', 'WEBHOOK_SECRET: is required'],
     ['set VCS_TOKEN= your token', 'set VCS_TOKEN= your token'],
-    ['VCS_TOKEN=$(vault read -field=value kv/vcs)', 'VCS_TOKEN=$(vault read -field=value kv/vcs)'],
+    ['VCS_TOKEN=$(read-vcs-token)', 'VCS_TOKEN=$(read-vcs-token)'],
     ['TRACKER_PAT: required.', 'TRACKER_PAT: required.'],
   ])('should leave %s readable in every redactor', (text, expected) => {
     expect(redactHookText(text)).toBe(expected);
@@ -194,7 +194,7 @@ describe('a setting name followed by ordinary prose', () => {
     expect(redactEventText(text)).toBe(expected);
   });
 
-  it.each(['WEBHOOK_SECRET: isnotaword123', 'VCS_TOKEN=required-value-1', 'password: thesecret'])('should still mask the value when it is not a listed word (%s)', (text) => {
+  it.each(['WEBHOOK_SECRET: isnotaword123', 'VCS_TOKEN=required-value-1', 'password: thesecret', 'VCS_TOKEN=$(abc123secret'])('should still mask the value when it is not a listed word (%s)', (text) => {
     expect(redactHookText(text)).toMatch(/\[redacted\]$/);
     expect(redactEventText(text)).toBe('[redacted]');
   });
