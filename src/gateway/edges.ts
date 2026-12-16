@@ -9,7 +9,7 @@ import { createGateRouter, resumeFromGate, SqliteGateStore } from '../gate';
 import { runCommand } from '../lib/run-command';
 import type { Logger } from '../logging/logger';
 import { buildOwnerChain, loadStaticOwnerMap } from '../owner';
-import { purgeExpiredSignals, RiskSignalStore } from '../risk/signal-store';
+import { RiskSignalStore, startSignalPurge } from '../risk/signal-store';
 import { loadTaxonomy } from '../risk/taxonomy';
 import { parseTemplate } from '../templates/load';
 import type { ModelPort } from '../ports/model';
@@ -106,7 +106,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
   };
 
   const riskStore = new RiskSignalStore(config.SQLITE_DB_PATH, sqlite);
-  purgeExpiredSignals(riskStore, config.RISK_RETENTION_DAYS, logger);
+  const stopSignalPurge = startSignalPurge(riskStore, config.RISK_RETENTION_DAYS, config.JOB_LEDGER_PURGE_HOURS, logger);
   const riskDeps = buildRiskDeps(config, { logger, models, riskStore, gates, sources, ticket: defectDeps.ticket });
 
   const factories: Record<string, WorkflowFactory> = {
@@ -156,6 +156,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     stopRouter: createStopRouter({ registry, queue, token: config.GATE_APPROVE_TOKEN, logger, steers: context.steers }),
     gates,
     close: () => {
+      stopSignalPurge();
       riskStore.close();
       dedupe.close();
       retriever.close();

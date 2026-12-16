@@ -70,9 +70,7 @@ Both tables refuse `UPDATE` and `DELETE`.
 
 ## Purge stored signals
 
-Retention is on by default. Call `purgeExpiredSignals(store, config.RISK_RETENTION_DAYS, logger)` once at startup. Each purge writes one `purge` row with the count, even when it removed nothing.
-
-The gateway does not call it yet. Until it does, run the purge yourself before and after any trial with real data.
+Retention is on by default. The gateway purges signals older than `RISK_RETENTION_DAYS` at startup and then every `JOB_LEDGER_PURGE_HOURS` hours (default 6; `0` purges at startup only), through `startSignalPurge` in `src/risk/signal-store.ts`. Each purge writes one `purge` row with the count, even when it removed nothing, so expect one such row per tick. A failed tick is logged at `warn` as "timed risk signal purge failed" and the next tick tries again.
 
 ## Privacy notes
 

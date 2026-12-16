@@ -76,7 +76,7 @@ Implementation status: built. This is what `scripts/sample-risk.ts` prints, in s
 | --- | --- |
 | Project allow-list (`RISK_PROJECTS`), checked before any source is read | built |
 | Masking before storage, before the gate and before any model call (`src/risk/privacy.ts` reuses the gate and run-event redactors and adds a phone rule) | built |
-| Retention purge of stored signals (`RISK_RETENTION_DAYS`, default 30, each purge logged) | built as a function; **not called at gateway startup yet** |
+| Retention purge of stored signals (`RISK_RETENTION_DAYS`, default 30, each purge logged) | built: runs at gateway startup and every `JOB_LEDGER_PURGE_HOURS` |
 | Append-only audit: gate decisions in `gate_audit`, workflow events in `risk_audit` | built |
 | Pull mode only | built: the workflow only calls `collect()` |
 | `Create N tickets?` count check | built as `confirmTicketCreation`; the HTTP `/gates/:id/confirm` and `/approve` routes enforce it through `beforeConfirm`, so the body must carry `{"ticketCount": N}` and a wrong count returns 409 |
@@ -86,7 +86,7 @@ Implementation status: built. This is what `scripts/sample-risk.ts` prints, in s
 - **Scheduled scans.** Nothing runs a scan on a timer. A person or another system calls `POST /risk/scans`.
 - **Chat, meeting, email and document sources.** Only the `file` drop folder has `collect()`.
 - **`risk-scorer` and `ticket-writer` personas.** The steps name no persona, because neither persona file exists.
-- **Gate payload retention.** Gate items and the gate audit log are not purged. Stored signals are purged at startup after `RISK_RETENTION_DAYS`.
+- **Gate payload retention.** Gate items and the gate audit log are not purged. Stored signals are purged after `RISK_RETENTION_DAYS`, at startup and every `JOB_LEDGER_PURGE_HOURS`.
 - **Live scoring.** The scan, the first gate and the resume were run against a real server. Scoring, the second gate and ticket creation ran only offline, because the local model was not pulled.
 
 ## Open questions
