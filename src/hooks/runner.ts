@@ -2,7 +2,7 @@ import { parseDiffPaths } from '../lib/diff-paths';
 import type { Logger } from '../logging/logger';
 import { HOOK_POINTS, type Hook, type HookContext, type HookPoint, type HookResult } from '../ports/hook';
 import type { WorkEvent } from '../ports/work-event';
-import { redactText, redactWorkEvent } from './redact';
+import { redactDiff, redactText, redactWorkEvent } from './redact';
 
 export type HookLogger = Pick<Logger, 'info' | 'warn' | 'error'>;
 
@@ -106,7 +106,7 @@ export class HookRunner {
     /** Read from the raw diff: masking can swallow a whole file section, and a path is a repository name, not ticket text. */
     const diffPaths = call.diff === undefined ? undefined : Object.freeze(parseDiffPaths(call.diff));
     const event = redactWorkEvent(call.event);
-    const diff = call.diff === undefined ? undefined : redactText(call.diff);
+    const diff = call.diff === undefined ? undefined : redactDiff(call.diff);
     for (const hook of atPoint) {
       const context: HookContext = Object.freeze({ point: call.point, workflowId: call.workflowId, stepId: call.stepId, event, diff, diffPaths, outcome: call.outcome, annotations: Object.freeze([...this.notes]) });
       const verdict = await this.runOne(hook, context);

@@ -22,7 +22,7 @@ Set `FACTORY_DEFINITION=factory.json` in the shell or `.env`. A relative path is
 
 - `schemaVersion` must be `1`, and `name` a plain id (1 to 100 letters, digits, `.`, `-`, `_`). Everything else is optional.
 - Unknown keys are refused.
-- No secrets. There is no field for a key or token, and any value that looks like one (or like an email address, or a URL with a user and password) is refused. Secrets stay in the shell or `.env`.
+- No secrets. There is no field for a key or token, and any value that looks like one (or like an email address, or a URL with a user and password) is refused. Secrets stay in the shell or `.env`. The check uses the shared masking rules ([ADR 0021](../decisions/0021-run-events-and-live-stream.md), item 7). **Upgrade note:** since those rules took in prefixed setting names and more token shapes, some values that passed before are now refused. Examples are `deploy_token: kept-in-vault`, a `TRACKER_PAT=` text, a long `sk-` value, and a run of exactly 52 lower-case letters and digits 2 to 7. Run `npm run factory -- definition validate` after upgrading, and reword any value it names.
 - JSON has no comments, so use the `description` field.
 - The file must be a regular file of at most 64 KB.
 
