@@ -2,9 +2,10 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
 import { SqliteGateStore } from '../gate/sqlite-gate-store';
-import { purgeExpiredSignals, RiskSignalStore, type StoredSignal } from './signal-store';
+import { purgeExpiredSignals, RiskSignalStore, startSignalPurge, type StoredSignal } from './signal-store';
 
 const NOW = () => new Date('2026-10-31T00:00:00.000Z');
 
@@ -78,5 +79,76 @@ describe('purgeExpiredSignals', () => {
     purgeExpiredSignals({ purgeOlderThan: () => 3 }, 30, { info });
 
     expect(info).toHaveBeenCalledWith({ removed: 3, retentionDays: 30 }, 'risk signal retention purge complete');
+  });
+});
+
+describe('startSignalPurge', () => {
+  const SIX_HOURS_MS = 21_600_000;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('should purge once at startup and once per interval when the purge hours are above 0', () => {
+    vi.useFakeTimers();
+    const purgeOlderThan = vi.fn(() => 0);
+    const stop = startSignalPurge({ purgeOlderThan }, 30, 6, makeMockLogger());
+
+    vi.advanceTimersByTime(SIX_HOURS_MS * 2);
+    stop();
+
+    expect(purgeOlderThan.mock.calls).toEqual([[30], [30], [30]]);
+  });
+
+  it('should delete an expired signal on a tick and keep an unexpired one when the gateway keeps running', () => {
+    vi.useFakeTimers({ now: new Date('2026-10-01T09:00:00.000Z') });
+    const store = new RiskSignalStore(':memory:');
+    const stop = startSignalPurge(store, 30, 6, makeMockLogger());
+    store.save([signal({ id: 'old', collectedAt: '2026-10-01T08:00:00.000Z' }), signal({ id: 'recent', collectedAt: '2026-10-25T00:00:00.000Z' })]);
+    vi.setSystemTime(new Date('2026-11-01T03:00:00.000Z'));
+
+    vi.advanceTimersByTime(SIX_HOURS_MS);
+    stop();
+
+    expect(store.list('acme-widgets').map((item) => item.id)).toEqual(['recent']);
+    store.close();
+  });
+
+  it('should run no more purges when stopped and should not throw when stopped twice', () => {
+    vi.useFakeTimers();
+    const purgeOlderThan = vi.fn(() => 0);
+    const stop = startSignalPurge({ purgeOlderThan }, 30, 6, makeMockLogger());
+
+    stop();
+    stop();
+    vi.advanceTimersByTime(SIX_HOURS_MS * 2);
+
+    expect([vi.getTimerCount(), purgeOlderThan.mock.calls.length]).toEqual([0, 1]);
+  });
+
+  it('should log a failed tick and run the next tick when a purge throws', () => {
+    vi.useFakeTimers();
+    const logger = makeMockLogger();
+    const warn = vi.spyOn(logger, 'warn');
+    const purgeOlderThan = vi.fn(() => 0);
+    const stop = startSignalPurge({ purgeOlderThan }, 30, 6, logger);
+    purgeOlderThan.mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+
+    vi.advanceTimersByTime(SIX_HOURS_MS * 2);
+    stop();
+
+    expect(warn).toHaveBeenCalledWith({ reason: 'database is locked' }, 'timed risk signal purge failed');
+    expect(purgeOlderThan.mock.calls.length).toBe(3);
+  });
+
+  it('should purge at startup and start no timer when the purge hours are 0', () => {
+    vi.useFakeTimers();
+    const purgeOlderThan = vi.fn(() => 0);
+
+    startSignalPurge({ purgeOlderThan }, 30, 0, makeMockLogger());
+
+    expect([vi.getTimerCount(), purgeOlderThan.mock.calls.length]).toEqual([0, 1]);
   });
 });

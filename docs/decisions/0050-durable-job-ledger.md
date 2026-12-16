@@ -44,3 +44,5 @@ Point 4 of the amendment no longer holds. `JOB_LEDGER_PURGE_HOURS` now also sets
 
 A delivery-id purge deletes only rows whose `expires_at_ms` has passed (`purgeExpired` in `src/ledger/delivery-ids.ts`). An id still inside `DELIVERY_ID_TTL_MINUTES` is kept, so a replayed webhook inside its window is still answered `200 duplicate` (or `409 conflict`) and does not run again. A test in `src/ledger/wire.test.ts` remembers one id, remembers a second five hours later, and checks that the tick after the first expires deletes only the first.
 
+Risk signals (ADR 0040) joined the same timer later: `startSignalPurge` in `src/risk/signal-store.ts`, wired in `wireEdges` and stopped by its `close()` before the store closes, purges by `RISK_RETENTION_DAYS` and logs "timed risk signal purge failed" on a failed tick.
+

@@ -196,7 +196,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `RISK_TICKET_PROJECT` | no | `RISK` | Tracker project key for new risk tickets. |
 | `RISK_TICKET_TYPE` | no | `Risk` | Tracker work-item type for new risk tickets. |
 | `RISK_PROJECTS` | no | empty | Projects a risk scan may read. Empty allows none. |
-| `RISK_RETENTION_DAYS` | no | `30` | Stored risk signals older than this are purged at startup. |
+| `RISK_RETENTION_DAYS` | no | `30` | Stored risk signals older than this are purged at startup and every `JOB_LEDGER_PURGE_HOURS` (ADR 0040). |
 | `RISK_MIN_SCORE` | no | `1` | Scored risks below likelihood x impact are not drafted. Unclear scores always are. |
 | `PERSONAS_DIR` | no | not set (`./personas` in `.env.example`) | Persona files agent runs are held to. Unset means not enforced. In a container, mount the folder or leave blank. |
 | `PERSONAS_PROJECT_DIR` | no | not set | Project overrides that may only narrow the defaults. Needs `PERSONAS_DIR`. |
@@ -247,7 +247,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `HEAL_STOP_ON_NO_PROGRESS` | no | `false` | `true` stops repair when two verify failures in a row look the same. |
 | `JOB_LEDGER_ENABLED` | no | `true` | Save each job before the 202 reply and queue unfinished jobs again at startup. Set `false` to turn it off. |
 | `JOB_LEDGER_RETENTION_DAYS` | no | `30` | Delete finished ledger rows, and steering note records, older than this. A steering note is kept while its job's row is kept. |
-| `JOB_LEDGER_PURGE_HOURS` | no | `6` | Hours between those purges while the gateway runs (up to `168`, a week); `0` purges at startup only (ADR 0050). The same timer also purges run events older than `EVENTS_RETENTION_DAYS` and expired delivery ids. |
+| `JOB_LEDGER_PURGE_HOURS` | no | `6` | Hours between those purges while the gateway runs (up to `168`, a week); `0` purges at startup only (ADR 0050). The same timer also purges run events older than `EVENTS_RETENTION_DAYS`, expired delivery ids and risk signals older than `RISK_RETENTION_DAYS`. |
 | `SCAN_ENABLED` | no | `false` | Turn on scheduled gap scans (ADR 0084). |
 | `SCAN_ADAPTERS` | no | `agent` when scans are on | Scanner ids: `command` (your own tool), `stryker` (mutation tests) and `agent` (the coding agent reads a throwaway copy of the repo and suggests small fixes, held read-only by the `improver` persona; uses the shipped `personas/` when `PERSONAS_DIR` is unset). A broken scan setup turns scans off at start with a warning; it never stops the gateway (ADR 0121). |
 | `SCAN_COMMAND` | with `command` | unset | Program and arguments to run in the repository; it prints one JSON finding per line. With only `stryker` listed, it replaces `npx stryker run`. |

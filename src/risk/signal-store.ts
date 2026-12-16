@@ -1,6 +1,8 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import { startPurgeTimer } from '../lib/purge-timer';
+import type { Logger } from '../logging/logger';
 import type { JournalMode } from '../memory/sqlite-store';
 import { maskSignalText } from './privacy';
 
@@ -153,9 +155,19 @@ export interface PurgeLogger {
   info(fields: Record<string, unknown>, message: string): void;
 }
 
-/** Call once at startup; retention is on by default, so leaving the setting unset still purges at 30 days. */
+/** Retention is on by default, so leaving the setting unset still purges at 30 days. */
 export function purgeExpiredSignals(store: Pick<RiskSignalStore, 'purgeOlderThan'>, retentionDays: number, logger: PurgeLogger): number {
   const removed = store.purgeOlderThan(retentionDays);
   logger.info({ removed, retentionDays }, 'risk signal retention purge complete');
   return removed;
+}
+
+/**
+ * Purges expired signals now, then every `purgeHours` hours on an unref'd timer; 0 purges at startup only. A failed
+ * tick is logged at warn and the next tick runs (ADR 0050 note). Returns a stop function that is safe to call twice.
+ */
+export function startSignalPurge(store: Pick<RiskSignalStore, 'purgeOlderThan'>, retentionDays: number, purgeHours: number, logger: Logger): () => void {
+  const purge = () => void purgeExpiredSignals(store, retentionDays, logger);
+  purge();
+  return startPurgeTimer(purgeHours, purge, logger, 'timed risk signal purge failed');
 }

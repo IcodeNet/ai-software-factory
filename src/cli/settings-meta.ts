@@ -113,7 +113,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
 
   RISK_TAXONOMY_PATH: { group: 'risk', type: 'path', description: 'JSON risk taxonomy; unset keeps risk capture off.' },
   RISK_PROJECTS: { group: 'risk', type: 'list', description: 'Projects a risk scan may read; empty allows none.' },
-  RISK_RETENTION_DAYS: { group: 'risk', type: 'integer', description: 'Stored risk signals older than this are purged.' },
+  RISK_RETENTION_DAYS: { group: 'risk', type: 'integer', description: 'Stored risk signals older than this are purged at startup and every JOB_LEDGER_PURGE_HOURS.' },
   RISK_MIN_SCORE: { group: 'risk', type: 'integer', description: 'Scored risks below this are not drafted.' },
   RISK_TICKET_TEMPLATE: { group: 'risk', type: 'path', requiredWhen: 'RISK_TAXONOMY_PATH is set', description: 'Template the risk drafts follow.' },
   RISK_TICKET_PROJECT: { group: 'risk', type: 'string', description: 'Tracker project key for risk tickets.' },
@@ -129,7 +129,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
 
   JOB_LEDGER_ENABLED: { group: 'intake', type: 'boolean', description: 'Save each job before the 202 and re-queue unfinished ones at startup.' },
   JOB_LEDGER_RETENTION_DAYS: { group: 'intake', type: 'integer', description: 'Finished ledger rows older than this are purged.' },
-  JOB_LEDGER_PURGE_HOURS: { group: 'intake', type: 'integer', description: 'Hours between ledger, run event and delivery id purges while running; 0 is startup only.' },
+  JOB_LEDGER_PURGE_HOURS: { group: 'intake', type: 'integer', description: 'Hours between ledger, run event, delivery id and risk signal purges while running; 0 is startup only.' },
   DELIVERY_ID_TTL_MINUTES: { group: 'intake', type: 'integer', description: 'How long a sender delivery id is remembered; 0 is off.' },
   WEBHOOK_RATE_LIMIT_PER_MINUTE: { group: 'intake', type: 'integer', description: 'Requests per minute per source; 0 is off.' },
   WEBHOOK_MAX_AGE_SECONDS: { group: 'intake', type: 'integer', description: 'Refuse older signed deliveries; 0 is off.' },

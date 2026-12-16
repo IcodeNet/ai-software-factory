@@ -203,7 +203,7 @@ Plain definitions of the words these docs and the code use. Each entry says what
 
 **PRAGMA.** A SQLite command that reads or changes a setting of the open database, not its data. In this project: each store runs `journal_mode`, `busy_timeout` and, in some stores, `synchronous` when it opens, through `db.pragma(...)`. `PRAGMA table_info(<table>)` and its query form `pragma_table_info` list a table's columns, so a store can add the ones that are missing.
 
-**Retention.** How long stored rows are kept before they are deleted. In this project: `EVENTS_RETENTION_DAYS`, `RISK_RETENTION_DAYS` and `JOB_LEDGER_RETENTION_DAYS` (each 30 by default); old rows are purged at startup. Finished job ledger rows and run events are also purged every `JOB_LEDGER_PURGE_HOURS` (default 6) while the gateway runs, and so are delivery ids past `DELIVERY_ID_TTL_MINUTES`. Risk signals are purged at startup only.
+**Retention.** How long stored rows are kept before they are deleted. In this project: `EVENTS_RETENTION_DAYS`, `RISK_RETENTION_DAYS` and `JOB_LEDGER_RETENTION_DAYS` (each 30 by default); old rows are purged at startup. Finished job ledger rows, run events and risk signals are also purged every `JOB_LEDGER_PURGE_HOURS` (default 6) while the gateway runs, and so are delivery ids past `DELIVERY_ID_TTL_MINUTES`.
 
 **`retrieval_files`, `retrieval_chunks` tables.** The search index for docs and runbooks: one row per file, and FTS5 chunks of lines that keep their path and line span for citations. In this project: `Fts5Retriever` in `src/retrieval/fts5-retriever.ts`, filled from `RETRIEVAL_DOCS_DIR`. See [ADR 0033](decisions/0033-fts5-retriever-with-citations.md).
 

@@ -139,7 +139,7 @@ const riskCaptureSchema = {
   RISK_TAXONOMY_PATH: optionalText,
   /** Projects a risk scan may read. Empty allows none. */
   RISK_PROJECTS: csv('').pipe(z.array(z.string().regex(/^[A-Za-z0-9._-]{1,100}$/, 'must be plain project names'))),
-  /** Stored signals older than this are purged at startup. */
+  /** Stored signals older than this are purged at startup and every JOB_LEDGER_PURGE_HOURS. */
   RISK_RETENTION_DAYS: positiveInt(30),
   /** Scored signals below this likelihood * impact product are not drafted; unclear scores always are. */
   RISK_MIN_SCORE: positiveInt(1),
@@ -203,7 +203,7 @@ const intakeDurabilitySchema = {
   JOB_LEDGER_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? true),
   /** Finished ledger rows older than this are purged at startup and on the purge timer; unfinished rows are never purged. */
   JOB_LEDGER_RETENTION_DAYS: positiveInt(30),
-  /** Hours between purges of the ledger, run events and expired delivery ids while the gateway runs; 0 purges at startup only. Capped at a week. */
+  /** Hours between purges of the ledger, run events, expired delivery ids and risk signals while the gateway runs; 0 purges at startup only. Capped at a week. */
   JOB_LEDGER_PURGE_HOURS: z.coerce.number().int().min(0).max(168).default(6),
   /** How long a sender's delivery id is remembered. 0 turns delivery-id dedupe off. */
   DELIVERY_ID_TTL_MINUTES: z.coerce.number().int().min(0).default(0),
