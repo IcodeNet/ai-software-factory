@@ -58,6 +58,26 @@ export const SIGNED_WEB_TOKEN = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Z
  */
 export const EMAIL_ADDRESS = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
+/**
+ * Values after `NAME=` or `NAME:` that are plainly not a secret: a shell command substitution (`$(vault read …)`)
+ * or a common bare word, as in prose such as `WEBHOOK_SECRET: is required` or `set VCS_TOKEN= your token`.
+ * Kept short on purpose: a value outside this list is masked.
+ */
+const PLAIN_ASSIGNMENT_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'be', 'empty', 'from', 'here', 'in', 'is', 'missing', 'must', 'needed', 'not', 'of', 'optional', 'or',
+  'required', 'see', 'set', 'should', 'the', 'this', 'to', 'unset', 'was', 'when', 'your',
+]);
+
+/** True when the value of a `NAME=value` match is a command substitution or a common bare word, so it is left as it is. */
+export function isPlainAssignmentValue(match: string): boolean {
+  const value = match.replace(/^[^:=]*[:=]\s*/, '').replace(/^["']/, '').replace(/["'.,;:!?)]+$/, '');
+  return value.startsWith('$(') || PLAIN_ASSIGNMENT_WORDS.has(value.toLowerCase());
+}
+
+function maskAssignment(match: string): string {
+  return isPlainAssignmentValue(match) ? match : REDACTED;
+}
+
 /** Patterns inside free text. Order matters: the specific shapes run before the generic long-token rule. */
 const TEXT_RULES: readonly RegExp[] = [
   PRIVATE_KEY_BLOCK,
@@ -180,7 +200,7 @@ export function redactText(text: string): string {
   const bounded = text.length > MAX_INPUT_CHARS ? text.slice(0, MAX_INPUT_CHARS) : text;
   // Web address paths go first, so no other rule can mask part of a path piece and leave the rest of it visible.
   const pathsMasked = bounded.replace(WEB_ADDRESS_PATH, (_match, start: string, path: string) => `${start}${maskPath(path)}`).replace(SK_KEY, maskSkKey);
-  const masked = TEXT_RULES.reduce((current, rule) => current.replace(rule, REDACTED), pathsMasked).replace(LONG_TOKEN, maskLongToken);
+  const masked = TEXT_RULES.reduce((current, rule) => (ASSIGNMENT_RULES.includes(rule) ? current.replace(rule, maskAssignment) : current.replace(rule, REDACTED)), pathsMasked).replace(LONG_TOKEN, maskLongToken);
   return masked.length > MAX_STRING_CHARS ? `${masked.slice(0, MAX_STRING_CHARS)}…` : masked;
 }
 

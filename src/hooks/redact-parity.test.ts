@@ -3,7 +3,7 @@ import { KEYWORD_SECRET_PATTERNS } from '../adapters/decision/keyword';
 import { leaked, longestVisible, randomString, seededRandom } from '../events/__mocks__/redactionProbe.mock';
 import { redactText as redactEventText } from '../events/redact';
 import { redactGateText } from '../gate/redact';
-import { redactText as redactHookText } from './redact';
+import { redactDiff, redactText as redactHookText } from './redact';
 
 /** The hook and gate redactors as they were on main before they moved to the shared rules, kept only to check the new ones never mask less. */
 const OLD_HOOK_WHOLE_MATCH: readonly RegExp[] = [
@@ -167,5 +167,35 @@ describe('src/events/redact.ts redactText rules the helpers share', () => {
 
   it('should mask the whole email address when its local part is longer than 64 characters', () => {
     expect(redactEventText(`mail ${'a'.repeat(70)}@example.test now`)).toBe('mail [redacted] now');
+  });
+});
+
+describe('src/hooks/redact.ts redactDiff', () => {
+  it('should mask a diff of several megabytes within a second and keep every header line', () => {
+    const file = (name: string): string => `diff --git a/${name} b/${name}\n+${'a-a.a@a_'.repeat(2_000)}\n`;
+    const diff = Array.from({ length: 300 }, (_, index) => file(`src/f${index}.ts`)).join('');
+    expect(diff.length).toBeGreaterThan(4_000_000);
+    const started = Date.now();
+    const out = redactDiff(diff);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(out.match(/^diff --git /gm)).toHaveLength(300);
+  });
+});
+
+describe('a setting name followed by ordinary prose', () => {
+  it.each([
+    ['WEBHOOK_SECRET: is required', 'WEBHOOK_SECRET: is required'],
+    ['set VCS_TOKEN= your token', 'set VCS_TOKEN= your token'],
+    ['VCS_TOKEN=$(vault read -field=value kv/vcs)', 'VCS_TOKEN=$(vault read -field=value kv/vcs)'],
+    ['TRACKER_PAT: required.', 'TRACKER_PAT: required.'],
+  ])('should leave %s readable in every redactor', (text, expected) => {
+    expect(redactHookText(text)).toBe(expected);
+    expect(redactGateText(text)).toBe(expected);
+    expect(redactEventText(text)).toBe(expected);
+  });
+
+  it.each(['WEBHOOK_SECRET: isnotaword123', 'VCS_TOKEN=required-value-1', 'password: thesecret'])('should still mask the value when it is not a listed word (%s)', (text) => {
+    expect(redactHookText(text)).toMatch(/\[redacted\]$/);
+    expect(redactEventText(text)).toBe('[redacted]');
   });
 });

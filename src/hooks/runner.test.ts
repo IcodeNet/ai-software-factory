@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
 import { makeMockWorkEvent } from '../workflows/__mocks__/makeMockWorkEvent.mock';
 import { makeMockHook } from './__mocks__/makeMockHook.mock';
+import { createProtectedPathsHook } from './protected-paths';
 import { HookRegistrationError, HookRunner } from './runner';
 
 const CALL = { point: 'beforeTriage' as const, workflowId: 'ticket-to-pr', event: makeMockWorkEvent() };
@@ -124,5 +125,36 @@ describe('HookRunner', () => {
 
   it('should refuse registration when a hook timeout is zero', () => {
     expect(() => new HookRunner([makeMockHook({ timeoutMs: 0 })], makeMockLogger())).toThrow('timeoutMs must be 1-60000');
+  });
+
+  describe('when the diff is long', () => {
+    const PR_CALL = { point: 'beforePullRequest' as const, workflowId: 'ticket-to-pr', event: makeMockWorkEvent() };
+    const fileDiff = (file: string, lines: number): string => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -0,0 +1,${lines} @@\n${'+const value = 1;\n'.repeat(lines)}`;
+
+    it('should block a diff over 64 KB when its last file is on a protected path', async () => {
+      const diff = fileDiff('src/big.ts', 6_000) + fileDiff('infra/main.bicep', 2);
+      expect(diff.length).toBeGreaterThan(100_000);
+      const runner = new HookRunner([createProtectedPathsHook(['infra/'])], makeMockLogger());
+
+      await expect(runner.run({ ...PR_CALL, diff })).resolves.toMatchObject({ action: 'block', hookId: 'protected-paths', reason: 'diff touches protected paths: infra/main.bicep' });
+    });
+
+    it('should keep a changed path whole when the path itself looks like a token', async () => {
+      const odd = `infra/${'abcdefg'.repeat(8).slice(0, 52)}`;
+      const runner = new HookRunner([createProtectedPathsHook(['infra/'])], makeMockLogger());
+
+      await expect(runner.run({ ...PR_CALL, diff: fileDiff(odd, 1) })).resolves.toMatchObject({ action: 'block', hookId: 'protected-paths' });
+    });
+
+    it('should mask a secret in the diff body and pass the whole diff to the hook', async () => {
+      const seen: string[] = [];
+      const hook = makeMockHook({ points: ['beforePullRequest'], run: async (context) => { seen.push(context.diff ?? ''); return { action: 'continue' }; } });
+      const diff = fileDiff('src/big.ts', 6_000) + 'diff --git a/.env b/.env\n+VCS_TOKEN=fake-value-123\n';
+      await new HookRunner([hook], makeMockLogger()).run({ ...PR_CALL, diff });
+
+      expect(seen[0]).toContain('diff --git a/.env b/.env');
+      expect(seen[0]).toContain('+VCS_TOKEN=[redacted]');
+      expect(seen[0]).not.toContain('fake-value-123');
+    });
   });
 });

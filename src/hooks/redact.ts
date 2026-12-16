@@ -2,6 +2,7 @@ import { KEYWORD_SECRET_PATTERNS } from '../adapters/decision/keyword';
 import {
   ASSIGNMENT_RULES,
   EMAIL_ADDRESS,
+  isPlainAssignmentValue,
   KNOWN_TOKEN_RULES,
   maskSkKey,
   MAX_INPUT_CHARS,
@@ -23,6 +24,7 @@ const AUTH_SCHEME_TOKEN = /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{20,}/gi;
 
 /** Keeps the setting name and its `=` or `:` so a reader can still see what was hidden. A name never holds `=` or `:`, so the first one ends it. */
 function keepSettingName(match: string): string {
+  if (isPlainAssignmentValue(match)) return match;
   return match.replace(/^([^:=]*[:=]\s*)[\s\S]*$/, `$1${REDACTION_MARK}`);
 }
 
@@ -36,11 +38,30 @@ function keepSettingName(match: string): string {
  */
 export function redactText(text: string): string {
   const cut = text.length > MAX_INPUT_CHARS;
-  const bounded = cut ? text.slice(0, MAX_INPUT_CHARS) : text;
-  let masked = bounded.replace(SK_KEY, maskSkKey).replace(PRIVATE_KEY_BLOCK, REDACTION_MARK).replace(URL_USERINFO, REDACTION_MARK);
-  masked = ASSIGNMENT_RULES.reduce((current, rule) => current.replace(rule, keepSettingName), masked);
-  masked = [...KNOWN_TOKEN_RULES, REVIEW_GATE_TOKENS, AUTH_SCHEME_TOKEN, SIGNED_WEB_TOKEN, EMAIL_ADDRESS].reduce((current, rule) => current.replace(rule, REDACTION_MARK), masked);
+  const masked = maskWhole(cut ? text.slice(0, MAX_INPUT_CHARS) : text);
   return cut ? `${masked}…` : masked;
+}
+
+/** The rules over the whole text, with no cut. Every rule reads the text a bounded number of times, so this stays fast on large input. */
+function maskWhole(text: string): string {
+  let masked = text.replace(SK_KEY, maskSkKey).replace(PRIVATE_KEY_BLOCK, REDACTION_MARK).replace(URL_USERINFO, REDACTION_MARK);
+  masked = ASSIGNMENT_RULES.reduce((current, rule) => current.replace(rule, keepSettingName), masked);
+  return [...KNOWN_TOKEN_RULES, REVIEW_GATE_TOKENS, AUTH_SCHEME_TOKEN, SIGNED_WEB_TOKEN, EMAIL_ADDRESS].reduce((current, rule) => current.replace(rule, REDACTION_MARK), masked);
+}
+
+/** A `diff --git a/… b/…` header line: the changed path a hook such as protected-paths reads. */
+const DIFF_HEADER = /^(diff --git [^\n]*)$/m;
+
+/**
+ * Masks a diff for hooks. Never cut, and the `diff --git` header lines are kept as they are, so a hook that reads
+ * the changed paths (protected-paths) sees every one of them, however long the diff and whatever a path looks like.
+ * Each file's part is masked on its own, so a private key with no end line is masked only to the next file.
+ */
+export function redactDiff(diff: string): string {
+  return diff
+    .split(DIFF_HEADER)
+    .map((part, index) => (index % 2 === 1 ? part : maskWhole(part)))
+    .join('');
 }
 
 /** Drops `raw` and masks free text; the result is frozen so a hook cannot change the run's copy. */
