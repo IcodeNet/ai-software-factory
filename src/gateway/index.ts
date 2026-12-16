@@ -196,7 +196,7 @@ function main(): void {
     edges.close();
     durability.close();
     cost.close();
-    intake.eventLog.close();
+    intake.close();
     memory.close();
     logger.info('shutdown complete');
     process.exit(0);

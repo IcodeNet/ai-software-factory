@@ -22,7 +22,7 @@ A workflow run can take many minutes and may stop at a human gate. Today the onl
    **`factory.json` values.** The definition check refuses any value that `redactGateText` would change. After this change, some values that passed before are refused, for example `deploy_token: kept-in-vault` (a prefixed setting name followed by a value that is not on the word list), an `sk-` value of 32+ characters with a digit, a run of exactly 52 lower-case letters and digits 2 to 7, or a `TRACKER_PAT=` text. `factory definition validate` names the field. Rewrite the value, or move it to the shell or `.env`.
 
    Hook and gate text do not use the generic long-random-string, prefixed-token and web-address path rules, because that text is stored and read back: a commit hash, a job id or a dedupe fingerprint must stay as it is. A test (`src/hooks/redact-parity.test.ts`) runs a few thousand seeded samples of every shape above through both helpers and checks each one hides the secret and never shows more of it than the helper did before this change, and that hostile input returns within a second.
-3. **SQLite event log.** A new `run_events` table in the same file as the lesson store (`SQLITE_DB_PATH`). `seq` is an autoincrement key and is the SSE event id. The schema uses `CREATE … IF NOT EXISTS` and future changes are additive only, so older files open without a migration step. `purgeExpired(EVENTS_RETENTION_DAYS)` deletes old rows and runs once at startup in `wireIntakeExtras`.
+3. **SQLite event log.** A new `run_events` table in the same file as the lesson store (`SQLITE_DB_PATH`). `seq` is an autoincrement key and is the SSE event id. The schema uses `CREATE … IF NOT EXISTS` and future changes are additive only, so older files open without a migration step. `purgeExpired(EVENTS_RETENTION_DAYS)` deletes old rows. It runs at startup in `wireIntakeExtras` and then every `JOB_LEDGER_PURGE_HOURS` (see the amendment below).
 4. **Read-only HTTP.** `GET /events` (Server-Sent Events, a one-way HTTP stream the browser reconnects to on its own), `GET /runs` and `GET /runs/:id`. There are no write routes. They are mounted only when `EVENTS_READ_TOKEN` is set. The token is a separate setting from `WEBHOOK_SECRET` (the config rejects them being equal) and must be at least 16 characters. It is sent as `Authorization: Bearer`, never in the URL, so it stays out of access logs; the logger already redacts that header. Both sides are SHA-256 hashed and compared with `timingSafeEqual`, so the check takes the same time whatever the input. Bind address and port are unchanged.
 5. **Replay.** A client that reconnects sends `Last-Event-ID`. The server replays every event with a larger `seq`, then switches to live. Replay and subscribe happen in one synchronous block and `emit` is synchronous, so no event can fall in the gap. A client with no `Last-Event-ID` gets only new events. At most 20 stream clients at once; a heartbeat comment every 15 s keeps proxies from closing the connection.
 6. **emit never throws.** A rejected event or a failed write is logged as a warning and dropped. A broken event store must not stop a run.
@@ -54,7 +54,7 @@ sink.emit({ type: 'run.finished', runId, workflow: workflow.id, outcome: 'succee
 - Redaction is pattern-based. It will miss secrets with no known shape and will sometimes mask harmless long ids. That is why payloads must stay small and factual.
 - Events share the SQLite file with lessons. One file is simpler to back up, but a busy run writes to the same file the lesson search reads. WAL mode (the default) keeps readers and the writer apart.
 - SSE is one-way. A client cannot send anything back on the stream, which is the point, but a future "cancel run" button needs a separate, separately authorised route.
-- Purge runs only at startup. A gateway that runs for months without restart keeps more than the retention window until it restarts.
+- Purge runs at startup and on a timer (amendment below). With `JOB_LEDGER_PURGE_HOURS=0` it runs only at startup, and a gateway that runs for months without a restart keeps more than the retention window until it restarts.
 - With one replica the in-process subscriber list is enough. Several replicas would each see only their own live events (replay still works from the shared file, if it is shared).
 
 ## Where it lives in code
@@ -66,5 +66,17 @@ sink.emit({ type: 'run.finished', runId, workflow: workflow.id, outcome: 'succee
 
 ## Open questions
 
-1. Should purge also run on a timer, not only at startup? Answered for the job ledger and steering notes: they now purge every `JOB_LEDGER_PURGE_HOURS` (ADR 0050 amendment). Run events still purge at startup only.
+1. Should purge also run on a timer, not only at startup? Answered: yes. The job ledger and steering notes purge every `JOB_LEDGER_PURGE_HOURS` (ADR 0050 amendment), and run events now do too (amendment below).
 2. Does the monitor UI need a per-run stream (`/runs/:id/events`), or is filtering on the client enough?
+
+## Amendment (2026-12-16): run events also purge on a timer
+
+This answers open question 1 for run events. A gateway that ran for weeks without a restart kept run events well past `EVENTS_RETENTION_DAYS`, and those rows can hold masked payloads that the retention promised to delete.
+
+1. **When.** `wireIntakeExtras` (`src/events/wire.ts`) purges at startup, as before, and then every `JOB_LEDGER_PURGE_HOURS` hours (default `6`). `0` keeps the old startup-only behaviour.
+2. **One setting, not a new one.** The timer reuses `JOB_LEDGER_PURGE_HOURS` instead of adding an `EVENTS_PURGE_HOURS`. How long rows are kept still has its own setting per store (`EVENTS_RETENTION_DAYS`, `JOB_LEDGER_RETENTION_DAYS`); only how often the cleanup runs is shared, and nobody has needed different cleanup rhythms for stores in the same SQLite file. The setting keeps its name so existing `.env` files keep working; its description now names all three purges. A per-store setting can be added later if a need shows up.
+3. **How.** The same pattern as the ledger (ADR 0050 amendment), now one helper, `startPurgeTimer` in `src/lib/purge-timer.ts`: an `unref`'d `setInterval`, so it never holds the process open; a tick that throws is logged at `warn` ("timed run event purge failed") with the error message and the next tick runs. `IntakeExtras` gains `close()`, which stops the timer and then closes the event log; the gateway's shutdown calls it in place of `eventLog.close()`.
+4. **Why on by default.** It removes only rows `EVENTS_RETENTION_DAYS` already says are gone, and the next restart would remove them anyway. The purge is one `DELETE` by timestamp.
+
+Tests: `src/events/wire.test.ts` and `src/lib/purge-timer.test.ts` (fake timers).
+
