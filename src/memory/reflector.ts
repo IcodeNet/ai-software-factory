@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { parseDiffPaths } from '../lib/diff-paths';
 import { headTail } from '../lib/truncate';
 import { redactGateText } from '../gate/redact';
 import { logUnsafeLesson, scanLessonText } from '../safety';
@@ -37,9 +38,10 @@ export function firstErrorLine(errorLog: string): string {
   return (errorLine ?? lines[0] ?? 'unknown failure').slice(0, SIGNATURE_CHARS);
 }
 
+/** A diff whose paths cannot be read gives no files; the lesson is kept without them. */
 export function changedFiles(diff: string): string[] {
-  const files = [...diff.matchAll(/^diff --git a\/(\S+) b\//gm)].map((match) => match[1] ?? '');
-  return [...new Set(files.filter((file) => file.length > 0))];
+  const read = parseDiffPaths(diff);
+  return read.ok ? [...read.paths] : [];
 }
 
 /** Used when the summariser is off or returns junk, so a healed run always leaves a searchable lesson. */

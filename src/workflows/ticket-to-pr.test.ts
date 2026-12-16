@@ -254,7 +254,7 @@ describe('a resume that re-enters ticket-to-pr at implement', () => {
     expect(result.status).toBe('completed');
     expect(deps.triage).not.toHaveBeenCalled();
     // The one lookup is the reviewer's list of past failures; the skipped recall step made none.
-    expect(vi.mocked(deps.memory.retrieveRelevantMemories).mock.calls).toEqual([['Stored criteria: greet("Ada") returns "Hello, Ada" diff --git a/src/a.ts b/src/a.ts\n+x', 2]]);
+    expect(vi.mocked(deps.memory.retrieveRelevantMemories).mock.calls).toEqual([['Stored criteria: greet("Ada") returns "Hello, Ada" diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+x', 2]]);
     expect(vi.mocked(deps.launchAgent).mock.calls[0]?.[0]).toMatchObject({ tier: 'high', role: 'implement', taskInstruction: expect.stringContaining('Stored criteria: greet("Ada") returns "Hello, Ada"') });
     expect(vi.mocked(deps.launchAgent).mock.calls[0]?.[0].taskInstruction).toContain('- Import the helper before using it (seen before: Unknown name)');
   });
@@ -897,7 +897,7 @@ describe('runTicketToPr reviewed change', () => {
   it('should quarantine and push nothing to the work branch when a file changes after the review approved the diff', async () => {
     const deps = makeMockPipelineDeps({ deliveryCheck: vi.fn(async () => ({ passed: true, output: 'ok' })) });
     vi.mocked(deps.deliveryCheck as NonNullable<typeof deps.deliveryCheck>).mockImplementation(async () => {
-      vi.mocked(deps.workspace.diffAgainstBase).mockResolvedValue('diff --git a/src/a.ts b/src/a.ts\n+x\n+added after review');
+      vi.mocked(deps.workspace.diffAgainstBase).mockResolvedValue('diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1,2 @@\n+x\n+added after review');
       return { passed: true, output: 'ok' };
     });
 

@@ -109,6 +109,22 @@ describe('parseDiffPaths', () => {
     expect(parseDiffPaths('diff --git a/src/a.ts b/src/a.ts\n--- infra/a.ts\n+++ b/src/a.ts\n')).toEqual({ ok: false, reason: 'cannot read the path in "--- infra/a.ts"' });
   });
 
+  it('should fail when a combined diff follows a hunk', () => {
+    expect(parseDiffPaths('diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n+b\ndiff --cc infra/x\n--- a/infra/x\n+++ b/infra/x\n')).toEqual({ ok: false, reason: 'unexpected line after the header of "diff --git a/src/a.ts b/src/a.ts"' });
+  });
+
+  it('should fail when a merge note follows a hunk', () => {
+    expect(parseDiffPaths('diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n+b\n* Unmerged path infra/x\n')).toEqual({ ok: false, reason: 'unexpected line after the header of "diff --git a/src/a.ts b/src/a.ts"' });
+  });
+
+  it('should fail when text follows the binary summary line', () => {
+    expect(parseDiffPaths('diff --git a/a.bin b/a.bin\nindex 1111111..2222222 100644\nBinary files a/a.bin and b/a.bin differ\n* Unmerged path infra/x\n')).toEqual({ ok: false, reason: 'unexpected line after the header of "diff --git a/a.bin b/a.bin"' });
+  });
+
+  it('should read the path when the section holds a binary patch', () => {
+    expect(parseDiffPaths('diff --git a/infra/k.bin b/infra/k.bin\nnew file mode 100644\nindex 0000000000000000000000000000000000000000..1111111111111111111111111111111111111111\nGIT binary patch\nliteral 2\nJcmZQzWB>pF\n\nliteral 0\nHcmV?d00001\n\n')).toEqual({ ok: true, paths: ['infra/k.bin'] });
+  });
+
   it('should fail when text comes before the first section', () => {
     expect(parseDiffPaths('\u001b[1mdiff --git a/infra/a b/infra/a\n')).toEqual({ ok: false, reason: 'the diff has text that is not part of a file section' });
   });

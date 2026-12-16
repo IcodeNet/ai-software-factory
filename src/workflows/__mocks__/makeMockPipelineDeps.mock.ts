@@ -24,7 +24,7 @@ export function makeMockPipelineDeps(overrides: Partial<PipelineDeps> = {}): Pip
     workspace: {
       create: vi.fn(async () => undefined),
       createFromBranch: vi.fn(async () => undefined),
-      diffAgainstBase: vi.fn(async () => 'diff --git a/src/a.ts b/src/a.ts\n+x'),
+      diffAgainstBase: vi.fn(async () => 'diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+x'),
       commitAll: vi.fn(async () => true),
       push: vi.fn(async () => undefined),
       remove: vi.fn(async () => undefined),

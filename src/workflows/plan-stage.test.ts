@@ -13,7 +13,7 @@ import { makeMockWorkEvent } from './__mocks__/makeMockWorkEvent.mock';
 const PLAN_PATH = '/repo/.worktrees/.plan/proj-1';
 const REGISTRY = loadPersonas({ defaultsDir: defaultPersonasDir() });
 const PLAN_JSON = '{"steps": [{"summary": "Add greet() and mail ada@example.test", "files": ["src/greet.ts"]}], "risks": ["No test yet"]}';
-const CODE_DIFF = 'diff --git a/src/a.ts b/src/a.ts\n+x';
+const CODE_DIFF = 'diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+x';
 
 /** The planner answers with `plannerOutputs` in turn; every other run edits as usual. */
 function planDeps(plannerOutputs: readonly string[], overrides: Partial<PipelineDeps> = {}, plannerChanges: readonly string[] = []): PipelineDeps {

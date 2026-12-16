@@ -101,12 +101,27 @@ function splitHeader(rest: string): [string, string] | undefined {
   return undefined;
 }
 
+/** After the header, a text section holds only hunks; a binary one holds its one summary line or a binary patch. */
+const HUNK_LINE = /^(@@|[ +\-\\]|$)/;
+const BINARY_PATCH_LINE = /^(literal \d+|delta \d+|[A-Za-z][0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~]*|)$/;
+
+/** Checks the lines after the header, so text git does not write for a section (a combined diff, a merge note) fails it. */
+function bodyIsWellFormed(body: string[]): boolean {
+  const first = body[0];
+  if (first === undefined) return true;
+  const rest = body.slice(1);
+  if (first.startsWith('GIT binary patch')) return rest.every((line) => BINARY_PATCH_LINE.test(line));
+  if (first.startsWith('Binary files ')) return rest.every((line) => line === '');
+  return body.every((line) => HUNK_LINE.test(line));
+}
+
 function parseSection(lines: string[]): SectionPaths {
   const headerLine = lines[0] ?? '';
   const paths: string[] = [];
   let pairNamed = { from: false, to: false };
-  for (const line of lines.slice(1)) {
-    if (HEADER_END.test(line)) break;
+  const bodyStart = lines.findIndex((line, index) => index > 0 && HEADER_END.test(line));
+  if (bodyStart !== -1 && !bodyIsWellFormed(lines.slice(bodyStart))) return { ok: false, reason: `unexpected line after the header of "${headerLine}"` };
+  for (const line of lines.slice(1, bodyStart === -1 ? undefined : bodyStart)) {
     if (line === '') continue;
     if (!KNOWN_HEADER_LINE.test(line)) return { ok: false, reason: `unexpected line in the header of "${headerLine}"` };
     const fileLine = /^(---|\+\+\+) (.*)$/.exec(line);

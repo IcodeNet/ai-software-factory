@@ -1,6 +1,6 @@
 # 0137. Protected paths read every path in the diff, and block when one cannot be read
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-16
 
 ## Context
@@ -21,7 +21,7 @@ We considered asking git for `git diff --cached --name-only -z` instead of parsi
 
 1. **One parser, `parseDiffPaths` in `src/lib/diff-paths.ts`.** It reads every path in a `git diff`: the `diff --git` header, `rename from/to`, `copy from/to`, and `---`/`+++` lines (skipping `/dev/null`). It reads only the header part of each file section, never hunk lines. It undoes git's C-style quoting (octal escapes decoded as UTF-8, `\t`, `\n`, `\"`, `\\` and the other C escapes), keeps names with spaces whole (an unquoted header with spaces is split where both halves name the same path), drops the tab git adds after a `---`/`+++` name with a space, and accepts CRLF line endings.
 2. **Both sides count.** The old and new path of a rename or copy, and the path of a delete, add, binary change or mode-only change, are all checked.
-3. **Fail closed.** If any file section cannot be read (an unknown header line, prefixes other than `a/` and `b/`, a broken quoted name, an unquoted rename with spaces and no rename lines, text before the first section), the result is a failure and the hook blocks with the reason "could not read which files the diff changes, so it is treated as touching protected paths: …".
+3. **Fail closed.** If any file section cannot be read (an unknown header line, a line after the header that git does not write there (only hunk lines `@@`, space, `+`, `-`, `\` and blank lines after a hunk; nothing after a `Binary files … differ` line; only binary-patch data after `GIT binary patch`), so a `diff --cc` section or a `* Unmerged path` note fails, prefixes other than `a/` and `b/`, a broken quoted name, an unquoted rename with spaces and no rename lines, text before the first section), the result is a failure and the hook blocks with the reason "could not read which files the diff changes, so it is treated as touching protected paths: …".
 4. **Paths are read before masking.** The hook runner parses the raw diff and passes the result to hooks as `diffPaths` on the frozen `HookContext`. A path is a repository file name, not ticket text, and the block reason is still masked by the runner. A hook without `diffPaths` (a test) parses `diff` itself.
 5. **Fixed diff output.** `diffAgainstBase` runs `git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/`, so repository config cannot change the diff the checks read.
 6. **The change-risk measure uses the same parser** (ADR 0073): a rename out of a protected folder marks a protected path, and a file section that cannot be read counts as touching one when protected paths are set.
@@ -30,8 +30,8 @@ We considered asking git for `git diff --cached --name-only -z` instead of parsi
 
 - A protected file with a space, a quoted name, or a rename or delete out of a protected folder now blocks the pull request.
 - A diff that is not plain `git diff` output now blocks instead of passing. Test fixtures must be real-looking diffs: a `diff --git` line followed straight by `+x` is no longer accepted; put an `@@` line before the hunk lines.
-- Paths are still compared by prefix. Case is compared exactly, so on a case-insensitive file system `Infra/` does not match `infra/`. **Unverified** for each code host.
-- The lesson text in `src/memory/reflector.ts` still reads paths with its own pattern; it is not a safety check.
+- Paths are compared by prefix, exactly: case is not folded and Unicode is not normalised. On a case-insensitive file system `Infra/main.bicep` does not match a protected `infra/`, and a name written in decomposed form (`e` plus a combining accent) does not match a prefix written with the composed letter. Write protected paths in the case and form the repository uses.
+- The lesson text in `src/memory/reflector.ts` reads its file list with the same parser; a diff it cannot read gives a lesson with no file list.
 
 ## Where it lives in code
 
@@ -40,3 +40,4 @@ We considered asking git for `git diff --cached --name-only -z` instead of parsi
 - `src/hooks/runner.ts`, `src/ports/hook.ts`: `diffPaths` on the hook context.
 - `src/vcs/git-workspace.ts`: `diffAgainstBase` output options.
 - `src/change-risk/measure.ts`: protected-path flag.
+- `src/memory/reflector.ts`: `changedFiles` for lesson text.
