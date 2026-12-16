@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { durationText, interventionsText, interventionTotal, isWebLink, moneyText, percentText, stepLabel, workflowLabel, type MetricsView } from './metrics';
+import { SCORER_LABEL, durationText, interventionsText, interventionTotal, isWebLink, moneyText, percentText, stepLabel, workflowLabel, type MetricsView } from './metrics';
 
 function Tile({ label, value, detail }: { label: string; value: string; detail: string }): ReactElement {
   return (
@@ -76,6 +76,19 @@ export function MetricsPanel({ metrics, error }: { metrics: MetricsView | undefi
         </div>
       )}
       <p className="waiting-detail">{NOT_TIMED}</p>
+      {metrics.scorers.length > 0 && (
+        <>
+          <h4>Run checks</h4>
+          <p className="waiting-detail">Each finished run is graded by the checks turned on in SCORERS_ENABLED; a run passes a check when it scores at or above SCORERS_THRESHOLD.</p>
+          <ul className="metric-scorers">
+            {metrics.scorers.map((scorer) => (
+              <li key={scorer.id}>
+                <strong>{percentText(scorer.passRate)}</strong> {SCORER_LABEL[scorer.id] ?? scorer.id}: {scorer.passed} of {scorer.graded} runs passed (<code>{scorer.id}</code>)
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {cost !== null && cost.mostExpensive.length > 0 && (
         <>
           <h4>Most expensive runs</h4>
