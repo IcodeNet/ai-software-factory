@@ -32,7 +32,7 @@ The seven hook points:
 
 Rules:
 
-- **`HookContext` is read-only and already redacted.** No tokens, no raw payload. The runner drops `raw`, masks emails and token shapes in the title, body, diff and notes, and freezes the context.
+- **`HookContext` is read-only and already redacted.** No tokens, no raw payload. The runner drops `raw`, masks emails, `key=value` secrets and token shapes in the title, body, diff and notes with the shared rules ([ADR 0021](../decisions/0021-run-events-and-live-stream.md), item 7), and freezes the context.
 - **`HookResult`** is `continue`, `block(reason)` or `annotate(note)`. Notes go into the PR body or the log. Hooks run in order; the first block wins and later hooks at that point are skipped.
 - **Failure mode.** Each hook says `fail-open` (an error or timeout lets the run go on) or `fail-closed` (it blocks the run). Safety checks must be `fail-closed`. Every hook failure is logged. A result that is not a valid `HookResult` counts as a failure.
 - **`timeoutMs`.** The gateway aborts a slow hook and then applies its failure mode. The runner stops waiting at the deadline even if the hook ignores its signal. Allowed range: 1 to 60,000 ms.
