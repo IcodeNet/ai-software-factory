@@ -1,3 +1,4 @@
+import type { DiffPaths } from '../lib/diff-paths';
 import type { RedactedWorkEvent } from './work-event';
 
 /** Pipeline hooks: small checks the gateway calls at fixed points. They can stop or annotate a run, never change it. */
@@ -16,6 +17,8 @@ export interface HookContext {
   readonly event: Readonly<RedactedWorkEvent>;
   /** Present from afterVerify on. */
   readonly diff?: string;
+  /** The paths the diff touches, read before masking so a masked span cannot hide a file. Present with `diff`. */
+  readonly diffPaths?: DiffPaths;
   /** Present at afterOutcome. */
   readonly outcome?: string;
   readonly annotations: readonly string[];

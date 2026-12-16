@@ -92,7 +92,8 @@ export class GitWorkspace {
   /** Staging first makes new files show up in the diff. */
   async diffAgainstBase(workspacePath: string): Promise<string> {
     await this.git(['add', '-A'], workspacePath);
-    const result = await this.git(['diff', '--cached', this.baseRef], workspacePath);
+    /** Fixed output options, so repository config (an external diff, textconv, colour, other prefixes) cannot change what the checks read. */
+    const result = await this.git(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', this.baseRef], workspacePath);
     return result.stdout;
   }
 

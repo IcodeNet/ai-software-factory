@@ -1,8 +1,9 @@
 import type { Hook } from '../ports/hook';
+import { parseDiffPaths } from '../lib/diff-paths';
 
 /**
- * Blocks a pull request whose diff touches a protected path, for example `infra/`. Fail-closed: if the check
- * itself breaks, no PR opens.
+ * Blocks a pull request whose diff touches a protected path, for example `infra/`. Both sides of a rename, copy or
+ * delete count. Fail-closed: a diff whose paths cannot be read blocks, and if the check itself breaks, no PR opens.
  */
 export function createProtectedPathsHook(prefixes: string[], timeoutMs = 2_000): Hook {
   return {
@@ -11,15 +12,11 @@ export function createProtectedPathsHook(prefixes: string[], timeoutMs = 2_000):
     failureMode: 'fail-closed',
     timeoutMs,
     run: async (context) => {
-      const touched = changedPaths(context.diff ?? '').filter((file) => prefixes.some((prefix) => file.startsWith(prefix)));
+      const changed = context.diffPaths ?? parseDiffPaths(context.diff ?? '');
+      if (!changed.ok) return { action: 'block', reason: `could not read which files the diff changes, so it is treated as touching protected paths: ${changed.reason}` };
+      const touched = changed.paths.filter((file) => prefixes.some((prefix) => file.startsWith(prefix)));
       if (touched.length === 0) return { action: 'continue' };
       return { action: 'block', reason: `diff touches protected paths: ${touched.join(', ')}` };
     },
   };
-}
-
-/** Reads the `b/` side of each `diff --git` header, so renames count against their new path. */
-export function changedPaths(diff: string): string[] {
-  const paths = [...diff.matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((match) => match[1] ?? '');
-  return [...new Set(paths.filter((file) => file.length > 0))];
 }

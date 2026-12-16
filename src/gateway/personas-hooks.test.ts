@@ -9,7 +9,7 @@ import { guardAgentRunner, wirePersonasAndHooks, type PersonasHooksConfig } from
 const SHIPPED = path.resolve(__dirname, '..', '..', 'personas');
 const FIXTURES = path.resolve(__dirname, '..', 'personas', '__fixtures__');
 const OFF: PersonasHooksConfig = { PERSONAS_DIR: undefined, PERSONAS_PROJECT_DIR: undefined, HOOKS_ENABLED: [], HOOK_PROTECTED_PATHS: [] };
-const INFRA_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n+x';
+const INFRA_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n@@ -0,0 +1 @@\n+x';
 
 describe('wirePersonasAndHooks', () => {
   it('should return neither personas nor hooks when nothing is configured', () => {

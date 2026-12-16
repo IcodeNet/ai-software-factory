@@ -22,7 +22,7 @@ import { runWorkflow } from './engine';
 import type { WorkflowRuntime } from './types';
 import { createTicketToPrRuntime, evidenceSection, lessonsFromPrevious, pullRequestBody, runTicketToPr, stepIdleTimeouts, ticketToPrWorkflow, tierFromPrevious, workEventFromItem, workItemFromEvent, workItemFromStored } from './ticket-to-pr';
 
-const INFRA_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n+x';
+const INFRA_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n@@ -0,0 +1 @@\n+x';
 const BLOCK_ALL = async () => ({ action: 'block' as const, reason: 'frozen' });
 
 function hooksOf(...hooks: Parameters<typeof makeMockHook>[0][]): HookRunner {
@@ -359,8 +359,8 @@ describe('stepIdleTimeouts', () => {
   });
 });
 
-const RISKY_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n+x\ndiff --git a/src/a.ts b/src/a.ts\n+x\ndiff --git a/src/a.test.ts b/src/a.test.ts\n+x';
-const SAFE_DIFF = 'diff --git a/src/a.ts b/src/a.ts\n+x\ndiff --git a/src/a.test.ts b/src/a.test.ts\n+x';
+const RISKY_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n@@ -0,0 +1 @@\n+x\ndiff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+x\ndiff --git a/src/a.test.ts b/src/a.test.ts\n@@ -0,0 +1 @@\n+x';
+const SAFE_DIFF = 'diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+x\ndiff --git a/src/a.test.ts b/src/a.test.ts\n@@ -0,0 +1 @@\n+x';
 
 describe('runTicketToPr change risk', () => {
   it('should leave the PR body without a risk block when the mode is not set', async () => {
