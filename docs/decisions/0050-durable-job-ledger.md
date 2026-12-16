@@ -26,3 +26,14 @@ The webhook routes reply `202`, then queue the job in memory. Jira retries only 
 ## Where it lives in code
 
 - `src/ledger/job-ledger.ts`, `src/ledger/wire.ts`, `src/gateway/job-queue.ts`
+
+## Amendment (2026-12-16): the purge also runs on a timer
+
+Point 6 purged only at startup, so a gateway that ran for weeks without a restart kept finished rows (and steering notes, ADR 0134) well past `JOB_LEDGER_RETENTION_DAYS`. Now:
+
+1. **When.** The same purge runs at startup and then every `JOB_LEDGER_PURGE_HOURS` hours (default `6`, up to `168`, one week). `0` keeps the old startup-only behaviour.
+2. **How.** One `setInterval` in `wireIntakeDurability` (`src/ledger/wire.ts`). It is `unref`'d, so it never keeps the process alive on its own, and `close()` clears it before the database closes, so a graceful shutdown (SIGTERM or SIGINT) stops it. A tick that throws (for example a locked database) is logged at `warn` as "timed ledger purge failed" with the error message and never thrown; the next tick tries again.
+3. **Why on by default.** The repo's rule is that a new ops setting defaults to off unless the old behaviour is unchanged. The timer removes only rows the stated retention already promises to remove, and the next restart would remove them anyway, so what is kept matches what `JOB_LEDGER_RETENTION_DAYS` says. The purge is two indexed `DELETE` statements, cheap every few hours.
+4. **Still startup only.** Expired delivery ids (ADR 0051) and run events (ADR 0021) are not on this timer.
+
+Code: `purgeLedger` and the timer in `src/ledger/wire.ts`; `JOB_LEDGER_PURGE_HOURS` in `src/config/env.ts` and `src/cli/settings-meta.ts`. Tests: `src/ledger/wire.test.ts` (fake timers), `src/config/env.test.ts`.

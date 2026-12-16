@@ -4,7 +4,7 @@ The job ledger keeps every accepted webhook job in the `job_ledger` table of `SQ
 
 ## Turn it on
 
-1. Set `JOB_LEDGER_ENABLED=true`. Optionally set `JOB_LEDGER_RETENTION_DAYS` (default 30).
+1. Set `JOB_LEDGER_ENABLED=true`. Optionally set `JOB_LEDGER_RETENTION_DAYS` (default 30) and `JOB_LEDGER_PURGE_HOURS` (hours between purges while the gateway runs; default 6, `0` purges at startup only).
 2. Restart the gateway.
 3. Check: send one test webhook, then run the list query below. It shows one row in `done`, `failed` or `quarantined`.
 

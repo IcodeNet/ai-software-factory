@@ -129,6 +129,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
 
   JOB_LEDGER_ENABLED: { group: 'intake', type: 'boolean', description: 'Save each job before the 202 and re-queue unfinished ones at startup.' },
   JOB_LEDGER_RETENTION_DAYS: { group: 'intake', type: 'integer', description: 'Finished ledger rows older than this are purged.' },
+  JOB_LEDGER_PURGE_HOURS: { group: 'intake', type: 'integer', description: 'Hours between ledger purges while running; 0 is startup only.' },
   DELIVERY_ID_TTL_MINUTES: { group: 'intake', type: 'integer', description: 'How long a sender delivery id is remembered; 0 is off.' },
   WEBHOOK_RATE_LIMIT_PER_MINUTE: { group: 'intake', type: 'integer', description: 'Requests per minute per source; 0 is off.' },
   WEBHOOK_MAX_AGE_SECONDS: { group: 'intake', type: 'integer', description: 'Refuse older signed deliveries; 0 is off.' },
