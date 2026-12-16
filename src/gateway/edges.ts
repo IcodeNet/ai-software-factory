@@ -61,6 +61,8 @@ export interface EdgeContext {
   registry: RunRegistry;
   queue: JobQueue;
   events: EventSink;
+  /** The job ledger, which keeps accepted steering notes; absent when it is off. */
+  steers?: { recordSteer: (runId: string, who: string, noteChars: number) => void } | undefined;
 }
 
 function handoffsOf(workflows: readonly Workflow[]): Record<string, Handoff> {
@@ -151,7 +153,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     ...(writeBacks.workItem === undefined ? {} : { writeBackWorkItem: writeBacks.workItem }),
     gateRouter,
     scanRouter: createScanRouter({ token: riskDeps ? config.GATE_APPROVE_TOKEN : undefined, projects: riskDeps?.projects ?? [], submitEvent }),
-    stopRouter: createStopRouter({ registry, queue, token: config.GATE_APPROVE_TOKEN, logger }),
+    stopRouter: createStopRouter({ registry, queue, token: config.GATE_APPROVE_TOKEN, logger, steers: context.steers }),
     gates,
     close: () => {
       riskStore.close();

@@ -6,7 +6,7 @@ import { MetricsPanel } from './metrics-panel';
 const FULL: MetricsView = {
   window: { days: 30 },
   autonomy: { finished: 8, handsOff: 5, rate: 0.625 },
-  interventions: { gateDecisions: 2, resumes: 1, resends: 0, quarantines: 3 },
+  interventions: { gateDecisions: 2, steers: 1, resumes: 1, resends: 0, quarantines: 3 },
   cycleTime: { medianMinutes: 42, steps: [{ workflow: 'ticket-to-pr', step: 'verify', medianMinutes: 6, p90Minutes: 12, runs: 8 }] },
   partialBecause: [],
   cost: { currency: 'USD', medianPerDeliveredChange: 0.42, mostExpensive: [{ runId: 'ticket-to-pr:ACME-1:a1', ticket: 'ACME-1', title: 'Add greet helper', amount: 1.2, link: 'https://example.test/acme/widgets/pull/7' }] },
@@ -20,7 +20,7 @@ describe('MetricsPanel', () => {
     expect(html).toContain('63%');
     expect(html).toContain('5 of 8 finished tickets');
     expect(html).toContain('Times work needed a person');
-    expect(html).toContain('2 decisions at a gate, 1 resume, 0 tickets sent again and 3 runs stopped for a person');
+    expect(html).toContain('2 decisions at a gate, 1 steering note, 1 resume, 0 tickets sent again and 3 runs stopped for a person');
     expect(html).not.toContain('partial');
     expect(html).toContain('0.42 USD');
     expect(html).toContain('Verify (tests, build, review and repairs)');

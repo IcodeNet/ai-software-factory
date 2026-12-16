@@ -327,3 +327,44 @@ describe('SqliteJobLedger job_key index', () => {
     reader.close();
   });
 });
+
+describe('SqliteJobLedger steering notes', () => {
+  it('should store the job key, sender, length and time but not the text when a steering note is recorded', () => {
+    const ledger = makeLedger();
+
+    ledger.recordSteer('ticket-to-pr:ACME-1:a1', 'river.lead', 42);
+
+    expect(ledger.steersBetween('2026-10-22T00:00:00.000Z', '2026-10-23T00:00:00.000Z')).toEqual([{ key: 'ACME-1', runId: 'ticket-to-pr:ACME-1:a1', who: 'river.lead', noteChars: 42, at: '2026-10-22T09:00:00.000Z' }]);
+  });
+
+  it('should leave out notes sent outside the window when steering notes are read', () => {
+    const ledger = makeLedger();
+    ledger.recordSteer('ticket-to-pr:ACME-1:a1', 'river.lead', 10);
+
+    expect(ledger.steersBetween('2026-10-23T00:00:00.000Z', '2026-10-24T00:00:00.000Z')).toEqual([]);
+  });
+
+  it('should purge only notes older than the retention window', () => {
+    const ledger = makeLedger();
+    ledger.recordSteer('ticket-to-pr:ACME-1:a1', 'river.lead', 10);
+    clock = new Date('2026-11-05T09:00:00.000Z');
+    ledger.recordSteer('ticket-to-pr:ACME-2:b2', 'river.lead', 20);
+
+    expect(ledger.purgeSteers(7)).toBe(1);
+    expect(ledger.steersBetween('2026-10-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')).toMatchObject([{ key: 'ACME-2' }]);
+  });
+
+  it('should add the steering notes table and keep the jobs when it opens a database made before the table existed', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-steer-')), 'factory.db');
+    const old = new Database(file);
+    old.exec('CREATE TABLE job_ledger (id TEXT PRIMARY KEY, job_key TEXT NOT NULL, source TEXT NOT NULL, summary TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
+    old.exec("INSERT INTO job_ledger VALUES ('job-old', 'PROJ-9', 'jira', 'Old job', 'null', 'quarantined', 1, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')");
+    old.close();
+
+    const ledger = makeLedger(file);
+    ledger.recordSteer('ticket-to-pr:PROJ-9:c3', 'river.lead', 5);
+
+    expect(ledger.steersBetween('2026-10-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')).toMatchObject([{ key: 'PROJ-9', noteChars: 5 }]);
+    expect(ledger.latestHeld(10).total).toBe(1);
+  });
+});

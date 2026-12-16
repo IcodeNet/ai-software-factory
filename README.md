@@ -246,7 +246,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `AGENT_IDLE_TIMEOUT_MS` | no | `0` (off) | Quarantine the implement or verify step after this many ms with no agent output. |
 | `HEAL_STOP_ON_NO_PROGRESS` | no | `false` | `true` stops repair when two verify failures in a row look the same. |
 | `JOB_LEDGER_ENABLED` | no | `true` | Save each job before the 202 reply and queue unfinished jobs again at startup. Set `false` to turn it off. |
-| `JOB_LEDGER_RETENTION_DAYS` | no | `30` | Delete finished ledger rows older than this. |
+| `JOB_LEDGER_RETENTION_DAYS` | no | `30` | Delete finished ledger rows, and steering note records, older than this. |
 | `SCAN_ENABLED` | no | `false` | Turn on scheduled gap scans (ADR 0084). |
 | `SCAN_ADAPTERS` | no | `agent` when scans are on | Scanner ids: `command` (your own tool), `stryker` (mutation tests) and `agent` (the coding agent reads a throwaway copy of the repo and suggests small fixes, held read-only by the `improver` persona; uses the shipped `personas/` when `PERSONAS_DIR` is unset). A broken scan setup turns scans off at start with a warning; it never stops the gateway (ADR 0121). |
 | `SCAN_COMMAND` | with `command` | unset | Program and arguments to run in the repository; it prints one JSON finding per line. With only `stryker` listed, it replaces `npx stryker run`. |

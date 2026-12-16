@@ -10,7 +10,7 @@ export const MAX_METRIC_DAYS = 365;
 /** Bounds one summary's read of the event log; past it the newest events are kept and the run figures say they are partial. */
 export const MAX_METRIC_EVENTS = 100_000;
 
-export const STEERS_REASON = 'steering notes are held in memory for the live run only and are not stored, so they cannot be counted; autonomy may be slightly high';
+export const STEERS_REASON = 'the job ledger is off (JOB_LEDGER_ENABLED), so steering notes are not stored';
 /** How many of the costliest runs the summary lists. */
 export const MOST_EXPENSIVE_RUNS = 5;
 const PULL_REQUEST_LINK = /pull request (https?:\/\/\S+)/;
@@ -31,6 +31,8 @@ export interface MetricsInput {
   costs: readonly RunCostRow[] | undefined;
   /** Gates a person answered in the window (a human entry in the gate audit); undefined when it was not read. */
   gatesAnswered?: number | undefined;
+  /** Steering notes sent in the window, one entry per note; undefined when the job ledger is off. */
+  steers?: ReadonlyArray<{ key: string }> | undefined;
 }
 
 export interface StepTime {
@@ -69,7 +71,7 @@ export interface MetricsSummary {
   /** Finished tickets (one per job key) and how many were delivered with no person stepping in; see ADR 0134. */
   autonomy: { finished: number; handsOff: number; rate: number | null } | null;
   /** How often a person stepped in, by kind; null when its source is off or not stored. */
-  interventions: { gateDecisions: number | null; steers: null; quarantines: number | null; resumes: number | null; resends: number | null };
+  interventions: { gateDecisions: number | null; steers: number | null; quarantines: number | null; resumes: number | null; resends: number | null };
   /** Plain lines saying why `partial` is true and what that does to the figures; empty when it is false. */
   partialBecause: string[];
   /** Why a figure is null or partial, keyed by its path in this object. */
@@ -170,13 +172,13 @@ function resendsOf(jobs: readonly WindowJob[]): number {
 
 /**
  * One finished ticket per job key: its newest row in the window. It was hands-off when that row delivered, it is the
- * key's only row (not resent and not resumed), and no run of the key waited at a human gate.
+ * key's only row (not resent and not resumed), no run of the key waited at a human gate, and no one steered it.
  */
-function autonomyOf(jobs: readonly WindowJob[], gatedKeys: ReadonlySet<string>): NonNullable<MetricsSummary['autonomy']> {
+function autonomyOf(jobs: readonly WindowJob[], involvedKeys: ReadonlySet<string>): NonNullable<MetricsSummary['autonomy']> {
   const byKey = new Map<string, WindowJob[]>();
   for (const job of jobs.filter((each) => each.ticket)) byKey.set(job.key, [...(byKey.get(job.key) ?? []), job]);
   const finished = [...byKey.values()].filter((rows) => FINISHED.includes(rows[rows.length - 1]?.state ?? 'queued'));
-  const handsOff = finished.filter(([only, ...rest]) => only !== undefined && rest.length === 0 && only.source !== RESUME_SOURCE && isDeliveredJob(only) && !gatedKeys.has(only.key)).length;
+  const handsOff = finished.filter(([only, ...rest]) => only !== undefined && rest.length === 0 && only.source !== RESUME_SOURCE && isDeliveredJob(only) && !involvedKeys.has(only.key)).length;
   return { finished: finished.length, handsOff, rate: share(handsOff, finished.length) };
 }
 
@@ -241,7 +243,7 @@ function costFigures(rows: readonly RunCostRow[], jobs: readonly WindowJob[] | u
 
 /** Read-only figures over data the factory already stores: the job ledger, the run events and the run costs. */
 export function summariseMetrics(input: MetricsInput): MetricsSummary {
-  const reasons: Record<string, string> = { 'interventions.steers': STEERS_REASON };
+  const reasons: Record<string, string> = input.steers === undefined ? { 'interventions.steers': STEERS_REASON } : {};
   const jobs = input.jobs === undefined ? undefined : jobFigures(input.jobs, reasons);
   if (jobs === undefined) {
     const off = 'the job ledger is off (JOB_LEDGER_ENABLED)';
@@ -264,7 +266,7 @@ export function summariseMetrics(input: MetricsInput): MetricsSummary {
   const gatedKeys = new Set([...runs.values()].flatMap((events) => (events.some((event) => event.type === 'gate.waiting') ? [eventIdOf(events[0]?.runId ?? '')] : [])));
   if (input.costs === undefined) reasons.cost = 'cost tracking is off (COST_PRICING_PATH)';
   const steps = stepTimes(runs);
-  const autonomy = input.jobs === undefined ? null : autonomyOf(input.jobs, gatedKeys);
+  const autonomy = input.jobs === undefined ? null : autonomyOf(input.jobs, new Set([...gatedKeys, ...(input.steers ?? []).map((steer) => steer.key)]));
   if (autonomy?.rate === null) reasons['autonomy.rate'] = 'no finished tickets in the window';
   const jobsDays = Math.min(input.days, input.retention?.jobsDays ?? input.days);
   const runsDays = Math.min(input.days, input.retention?.eventsDays ?? input.days);
@@ -294,7 +296,7 @@ export function summariseMetrics(input: MetricsInput): MetricsSummary {
     autonomy,
     interventions: {
       gateDecisions: input.gatesAnswered ?? null,
-      steers: null,
+      steers: input.steers?.length ?? null,
       quarantines: jobs?.quarantined ?? null,
       resumes: input.jobs?.filter((job) => job.source === RESUME_SOURCE).length ?? null,
       resends: input.jobs === undefined ? null : resendsOf(input.jobs),
