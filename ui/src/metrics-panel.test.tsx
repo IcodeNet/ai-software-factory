@@ -11,6 +11,7 @@ const FULL: MetricsView = {
   partialBecause: [],
   cost: { currency: 'USD', medianPerDeliveredChange: 0.42, mostExpensive: [{ runId: 'ticket-to-pr:ACME-1:a1', ticket: 'ACME-1', title: 'Add greet helper', amount: 1.2, link: 'https://example.test/acme/widgets/pull/7' }] },
   reasons: {},
+  scorers: [],
 };
 
 describe('MetricsPanel', () => {
@@ -25,6 +26,16 @@ describe('MetricsPanel', () => {
     expect(html).toContain('0.42 USD');
     expect(html).toContain('Verify (tests, build, review and repairs)');
     expect(html).toContain('<code>ACME-1</code> Add greet helper');
+  });
+
+  it('should list each run check with its plain label and pass rate when scorers graded runs', () => {
+    const html = renderToStaticMarkup(<MetricsPanel metrics={{ ...FULL, scorers: [{ id: 'verify-first-try', graded: 4, passed: 3, passRate: 0.75 }] }} />);
+
+    expect(html).toContain('<strong>75%</strong> Checks passed on the first try: 3 of 4 runs passed (<code>verify-first-try</code>)');
+  });
+
+  it('should leave out the run checks when no scorer graded a run', () => {
+    expect(renderToStaticMarkup(<MetricsPanel metrics={FULL} />)).not.toContain('Run checks');
   });
 
   it('should say the figures are partial and why when a source covers fewer days, even though figures are shown', () => {

@@ -38,6 +38,7 @@ import { createFailureClassifier, createReviewGate } from './review';
 import { triageWorkItem } from './triage';
 import type { WorkItem } from '../ports/work-item';
 import { createVerifier } from './verify';
+import { scoringFor } from '../scorers/sink';
 
 /** Builds every dependency from config. Shared by the server and the offline sample run. */
 export function wire(config: Config, logger: Logger) {
@@ -133,7 +134,7 @@ function main(): void {
   const queue = new JobQueue(logger, { ledger: durability.ledger, scaleSignal: scaleSignalFor(config) });
   const intake = wireIntakeExtras(config, logger);
   const registry = new RunRegistry();
-  const eventedDeps: PipelineDeps = { ...pipelineDeps, events: cost.wrapSink(intake.eventLog), registry };
+  const eventedDeps: PipelineDeps = { ...pipelineDeps, events: cost.wrapSink(scoringFor(config)(intake.eventLog)), registry };
   const scans = wireScans(config, logger, {
     runAgent: pipelineDeps.launchAgent,
     isBusy: () => queue.size > 0,

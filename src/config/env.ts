@@ -6,6 +6,7 @@ import { CHANGE_RISK_MODES } from '../change-risk/modes';
 import { COST_LIMIT_PERIODS } from '../cost/limit-periods';
 import { MAX_REASKS } from '../ports/reviewer';
 import { REVIEW_PANEL_PERSONA_IDS, REVIEWER_ADAPTER_IDS } from '../ports/reviewer';
+import { SCORER_IDS } from '../scorers/scorers';
 
 /**
  * The folder this code runs from, two levels above `src/config` and `dist/config`. It is the default working repository,
@@ -264,6 +265,13 @@ const changeRiskSchema = {
   CHANGE_RISK_MODE: z.enum(CHANGE_RISK_MODES).default('off'),
 };
 
+/** Run-level scorers (ADR 0138): empty is off. Each grades a finished run from its run events. */
+const scorersSchema = {
+  SCORERS_ENABLED: csv('').pipe(z.array(z.enum(SCORER_IDS))),
+  SCORERS_SAMPLE_RATE: probability(1),
+  SCORERS_THRESHOLD: probability(0.5),
+};
+
 /** Commands that make a fresh worktree ready before the agent starts, such as installing dependencies. */
 const prepareSchema = {
   /** Same `;` format as VERIFY_COMMANDS. Blank means no prepare step. */
@@ -379,6 +387,7 @@ const configSchema = z.object({
   ...scanSchema,
   ...reviewSchema,
   ...changeRiskSchema,
+  ...scorersSchema,
   ...prepareSchema,
   ...agentRolesSchema,
   ...resilienceCostSchema,
@@ -481,6 +490,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (result.data.SCAN_ADAPTERS.includes('agent') && result.data.PERSONAS_DIR === undefined) issues.push('SCAN_ADAPTERS=agent needs PERSONAS_DIR: the persona guard is what keeps the improver from editing files');
   if (!usesAgentReview && result.data.REVIEW_PANEL.length > 0) issues.push('REVIEW_PANEL needs REVIEWER_ADAPTER=persona-agent');
   if (new Set(result.data.REVIEW_PANEL).size !== result.data.REVIEW_PANEL.length) issues.push('REVIEW_PANEL lists the same reviewer twice');
+  if (new Set(result.data.SCORERS_ENABLED).size !== result.data.SCORERS_ENABLED.length) issues.push('SCORERS_ENABLED lists the same scorer twice');
   if (issues.length > 0) throw new ConfigError(issues);
 
   const data = withDefaultScanner(result.data);

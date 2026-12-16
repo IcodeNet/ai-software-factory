@@ -21,7 +21,7 @@ npm run hooks:install      # git hooks from .agents/hooks
 npm run build:ui           # the browser pages into dist/ui; `npm run ui` refuses to start without it
 npm run typecheck:ui       # tsc for ui/
 npm run ui                 # the local setup, monitor and cost pages
-npm run ui:check           # drives the pages in a real browser (44 checks); needs Chrome
+npm run ui:check           # drives the pages in a real browser (45 checks); needs Chrome
 npm run standins           # local fake ticket sender, tracker and agent, for testing by hand
 ```
 
@@ -52,6 +52,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | Which repository the factory works on by default | ADR 0091; `src/config/env.ts` (`REPO_PATH` defaults to the factory's own checkout) |
 | The Docs, Services, Pipeline screens or the ticket form | ADRs 0092, 0093, 0096 and 0097; `src/ui/docs.ts`, `src/ui/services.ts`, `src/ui/ticket-form.ts`, `ui/src/pipeline-page.tsx`, `ui/src/ticket-form.tsx`; `docs/tickets.md` |
 | The metrics summary (`GET /metrics/summary`) and the Dashboard's Last 30 days panel | ADRs 0128 and 0134; `src/metrics/summary.ts`, `src/events/http.ts`, `ui/src/metrics-panel.tsx` |
+| Run-level scorers (grades on each finished run, `SCORERS_*`) | ADR 0138; `src/scorers/`, `src/metrics/summary.ts`, `src/bench/bench.ts` |
 | The "waiting on you" inbox (`GET /inbox`) | ADR 0132; `src/inbox/`, `ui/src/waiting-panel.tsx` |
 | The read-only factory MCP server (`factory mcp`) | ADR 0133; `src/mcp/`, `src/cli/commands/mcp.ts`; `docs/guide/factory-mcp.md` |
 | A check before the agent starts, or what a job produced | ADRs 0094 and 0095; `BASELINE_CHECK`, `src/gateway/job-result.ts`, `src/ledger/job-ledger.ts` |
