@@ -1,0 +1,193 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ImproveData } from '../cli/commands/improve';
+import type { CommandResult } from '../cli/types';
+import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
+import type { NotifyPort } from '../ports/notify';
+import { createImproveTick, startImproveTimer } from './timer';
+
+const HOUR_MS = 3_600_000;
+
+function report(overrides: { changes?: boolean; pullRequest?: string; alreadyProposed?: boolean; problems?: string[] } = {}): CommandResult<ImproveData> {
+  const changes = overrides.changes ?? true;
+  return {
+    command: 'improve propose',
+    exitCode: overrides.problems === undefined ? 0 : 1,
+    problems: (overrides.problems ?? []).map((message) => ({ message, fix: 'npm run factory -- config check' })),
+    data: {
+      window: { from: '2026-11-15T12:00:00.000Z', to: '2026-12-15T12:00:00.000Z', days: 30 },
+      dryRun: overrides.pullRequest === undefined,
+      database: '/srv/acme/data/factory-memory.db',
+      runsRead: 3,
+      notes: [],
+      ...(overrides.pullRequest === undefined ? {} : { pullRequest: overrides.pullRequest, alreadyProposed: overrides.alreadyProposed === true }),
+      proposal: {
+        repeated: [{ code: 'AGENT_TIMED_OUT', meaning: 'Run it again.', tickets: 3, runs: [] }],
+        rare: [],
+        changes: changes ? [{ field: 'agents.timeoutMs', label: 'agent time limit', plain: '15 minutes to 30 minutes', from: 900_000, to: 1_800_000, cause: 'AGENT_TIMED_OUT', why: 'Agents keep running out of time' }] : [],
+        localAdvice: [],
+        lessons: [],
+        problems: [],
+      },
+    },
+  };
+}
+
+function fakeNotify(): NotifyPort & { send: ReturnType<typeof vi.fn> } {
+  return { id: 'fake', send: vi.fn(() => Promise.resolve({ provider: 'fake', delivered: true })) };
+}
+
+describe('createImproveTick', () => {
+  it('should log a one-line summary and send one notice naming the commands when a change is proposed', async () => {
+    const notify = fakeNotify();
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve(report()), notify, logger });
+
+    await tick();
+
+    expect(info).toHaveBeenCalledWith({ runsRead: 3, repeated: ['AGENT_TIMED_OUT'], changes: ['agents.timeoutMs'] }, 'timed improvement report ran');
+    expect(notify.send.mock.calls).toEqual([
+      [
+        {
+          level: 'action_needed',
+          channel: 'factory-improve',
+          subject: 'Factory improvement proposed: agent time limit 15 minutes to 30 minutes',
+          body: [
+            'The improvement report for the last 30 days found a cause that repeated and a change for it:',
+            '- agent time limit (agents.timeoutMs): 15 minutes to 30 minutes, because AGENT_TIMED_OUT repeated on 3 tickets.',
+            '',
+            'Read the report: npm run factory -- improve propose',
+            'Open it as a pull request: npm run factory -- improve propose --open-pr',
+          ].join('\n'),
+          correlationId: expect.stringMatching(/^factory-improve:[0-9a-f]{12}$/) as unknown,
+        },
+      ],
+    ]);
+  });
+
+  it('should not send the notice again when the same proposal comes on the next tick', async () => {
+    const notify = fakeNotify();
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve(report()), notify, logger: makeMockLogger() });
+
+    await tick();
+    await tick();
+
+    expect(notify.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('should announce the proposal again when it went away and came back', async () => {
+    const notify = fakeNotify();
+    const results = [report(), report({ changes: false }), report()];
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve(results.shift() ?? report()), notify, logger: makeMockLogger() });
+
+    await tick();
+    await tick();
+    await tick();
+
+    expect(notify.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('should pass openPr and name the pull request in the notice when the setting opens one', async () => {
+    const notify = fakeNotify();
+    const run = vi.fn(() => Promise.resolve(report({ pullRequest: 'https://example.test/acme/widgets/pull/7' })));
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run, notify, logger: makeMockLogger() });
+
+    await tick();
+
+    expect(run).toHaveBeenCalledWith(true);
+    expect(notify.send).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('Opened pull request https://example.test/acme/widgets/pull/7 for review. It changes only the definition file and is never merged by the factory.') as unknown }));
+  });
+
+  it('should send no notice when the proposal is already waiting in an open pull request', async () => {
+    const notify = fakeNotify();
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(report({ pullRequest: '42', alreadyProposed: true })), notify, logger: makeMockLogger() });
+
+    await tick();
+
+    expect(notify.send).not.toHaveBeenCalled();
+  });
+
+  it('should log the problems at warn and send nothing when the report has problems', async () => {
+    const notify = fakeNotify();
+    const logger = makeMockLogger();
+    const warn = vi.spyOn(logger, 'warn');
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(report({ problems: ['--open-pr needs a code host to open the pull request on; VCS_PROVIDER is none'] })), notify, logger });
+
+    await tick();
+
+    expect(warn).toHaveBeenCalledWith(
+      { runsRead: 3, repeated: ['AGENT_TIMED_OUT'], changes: ['agents.timeoutMs'], problems: ['--open-pr needs a code host to open the pull request on; VCS_PROVIDER is none'] },
+      'timed improvement report found problems',
+    );
+    expect(notify.send).not.toHaveBeenCalled();
+  });
+
+  it('should skip a tick when the last run is still going', async () => {
+    let finish: (value: CommandResult<ImproveData>) => void = () => undefined;
+    const run = vi.fn(() => new Promise<CommandResult<ImproveData>>((resolve) => (finish = resolve)));
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run, notify: fakeNotify(), logger: makeMockLogger() });
+
+    const first = tick();
+    await tick();
+    finish(report({ changes: false }));
+    await first;
+
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('startImproveTimer', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('should run the report once per interval and not at start when hours is above 0', async () => {
+    vi.useFakeTimers();
+    const run = vi.fn(() => Promise.resolve(report({ changes: false })));
+    const timer = startImproveTimer({ hours: 6, openPr: false }, { run, notify: fakeNotify(), logger: makeMockLogger() });
+
+    const atStart = run.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(HOUR_MS * 12);
+
+    expect([atStart, run.mock.calls.length]).toEqual([0, 2]);
+    await timer.stop();
+  });
+
+  it('should start no timer when hours is 0', () => {
+    vi.useFakeTimers();
+
+    startImproveTimer({ hours: 0, openPr: false }, { run: vi.fn(), notify: fakeNotify(), logger: makeMockLogger() });
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('should log a failed run at warn when the report throws', async () => {
+    vi.useFakeTimers();
+    const logger = makeMockLogger();
+    const warn = vi.spyOn(logger, 'warn');
+    const timer = startImproveTimer({ hours: 1, openPr: false }, { run: () => Promise.reject(new Error('database is locked')), notify: fakeNotify(), logger });
+
+    await vi.advanceTimersByTimeAsync(HOUR_MS);
+
+    expect(warn).toHaveBeenCalledWith({ reason: 'database is locked' }, 'timed improvement report failed');
+    await timer.stop();
+  });
+
+  it('should wait for a run in progress and run no more when it is stopped', async () => {
+    vi.useFakeTimers();
+    let finish: (value: CommandResult<ImproveData>) => void = () => undefined;
+    const run = vi.fn(() => new Promise<CommandResult<ImproveData>>((resolve) => (finish = resolve)));
+    const timer = startImproveTimer({ hours: 1, openPr: false }, { run, notify: fakeNotify(), logger: makeMockLogger() });
+    await vi.advanceTimersByTimeAsync(HOUR_MS);
+
+    let stopped = false;
+    const stopping = timer.stop().then(() => (stopped = true));
+    await Promise.resolve();
+    const beforeFinish = stopped;
+    finish(report({ changes: false }));
+    await stopping;
+    await vi.advanceTimersByTimeAsync(HOUR_MS * 3);
+
+    expect([beforeFinish, stopped, run.mock.calls.length, vi.getTimerCount()]).toEqual([false, true, 1, 0]);
+  });
+});
