@@ -296,6 +296,18 @@ describe('loadConfig intake durability settings', () => {
     expect(config).toMatchObject({ JOB_LEDGER_ENABLED: false, DELIVERY_ID_TTL_MINUTES: 60, WEBHOOK_RATE_LIMIT_PER_MINUTE: 30, WEBHOOK_MAX_AGE_SECONDS: 300 });
   });
 
+  it('should purge the ledger every 6 hours when JOB_LEDGER_PURGE_HOURS is unset', () => {
+    expect(loadConfig(BASE).JOB_LEDGER_PURGE_HOURS).toBe(6);
+  });
+
+  it('should read 0 as startup only when JOB_LEDGER_PURGE_HOURS is 0', () => {
+    expect(loadConfig({ ...BASE, JOB_LEDGER_PURGE_HOURS: '0' }).JOB_LEDGER_PURGE_HOURS).toBe(0);
+  });
+
+  it('should reject a gap longer than a week when JOB_LEDGER_PURGE_HOURS is 169', () => {
+    expect(() => loadConfig({ ...BASE, JOB_LEDGER_PURGE_HOURS: '169' })).toThrow(/JOB_LEDGER_PURGE_HOURS/);
+  });
+
   it('should treat a blank ledger flag as on (the default) when JOB_LEDGER_ENABLED is empty', () => {
     expect(loadConfig({ ...BASE, JOB_LEDGER_ENABLED: '' }).JOB_LEDGER_ENABLED).toBe(true);
   });

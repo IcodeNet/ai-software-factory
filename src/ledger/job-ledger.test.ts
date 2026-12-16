@@ -354,6 +354,38 @@ describe('SqliteJobLedger steering notes', () => {
     expect(ledger.steersBetween('2026-10-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')).toMatchObject([{ key: 'ACME-2' }]);
   });
 
+  it('should keep an old note while its job row is still inside the window when the job finished after the note', () => {
+    const ledger = makeLedger();
+    const id = ledger.record('ACME-1', RECORD);
+    ledger.claim(id);
+    ledger.recordSteer('ticket-to-pr:ACME-1:a1', 'river.lead', 10);
+    clock = new Date('2026-10-28T09:00:00.000Z');
+    ledger.finish(id, 'done');
+    clock = new Date('2026-11-01T09:00:00.000Z');
+
+    expect([ledger.purgeFinished(7), ledger.purgeSteers(7)]).toEqual([0, 0]);
+  });
+
+  it('should keep an old note while its job is unfinished', () => {
+    const ledger = makeLedger();
+    ledger.record('ACME-1', RECORD);
+    ledger.recordSteer('ticket-to-pr:ACME-1:a1', 'river.lead', 10);
+    clock = new Date('2026-12-01T09:00:00.000Z');
+
+    expect(ledger.purgeSteers(7)).toBe(0);
+  });
+
+  it('should purge an old note in the same pass as its finished job', () => {
+    const ledger = makeLedger();
+    const id = ledger.record('ACME-1', RECORD);
+    ledger.claim(id);
+    ledger.recordSteer('ticket-to-pr:ACME-1:a1', 'river.lead', 10);
+    ledger.finish(id, 'done');
+    clock = new Date('2026-11-01T09:00:00.000Z');
+
+    expect([ledger.purgeFinished(7), ledger.purgeSteers(7)]).toEqual([1, 1]);
+  });
+
   it('should add the steering notes table and keep the jobs when it opens a database made before the table existed', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-steer-')), 'factory.db');
     const old = new Database(file);

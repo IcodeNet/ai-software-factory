@@ -55,5 +55,5 @@ sink.emit({ type: 'run.finished', runId, workflow: workflow.id, outcome: 'succee
 
 ## Open questions
 
-1. Should purge also run on a timer, not only at startup?
+1. Should purge also run on a timer, not only at startup? Answered for the job ledger and steering notes: they now purge every `JOB_LEDGER_PURGE_HOURS` (ADR 0050 amendment). Run events still purge at startup only.
 2. Does the monitor UI need a per-run stream (`/runs/:id/events`), or is filtering on the client enough?

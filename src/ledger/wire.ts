@@ -49,6 +49,7 @@ export interface IntakeDurabilitySettings {
   SQLITE_JOURNAL_MODE: JournalMode;
   JOB_LEDGER_ENABLED: boolean;
   JOB_LEDGER_RETENTION_DAYS: number;
+  JOB_LEDGER_PURGE_HOURS: number;
   DELIVERY_ID_TTL_MINUTES: number;
   WEBHOOK_RATE_LIMIT_PER_MINUTE: number;
   WEBHOOK_MAX_AGE_SECONDS: number;
@@ -61,15 +62,36 @@ export interface IntakeDurability {
   close: () => void;
 }
 
-/** Each part is off unless its setting is set. Old finished rows and expired delivery ids are purged once here. */
+const HOUR_MS = 3_600_000;
+
+/** Jobs first, so a steering note whose job row goes in this pass goes with it (ADR 0134 amendment). */
+function purgeLedger(ledger: SqliteJobLedger, retentionDays: number, logger: Logger): void {
+  const purged = ledger.purgeFinished(retentionDays);
+  if (purged > 0) logger.info({ purged, retentionDays }, 'purged finished jobs from the ledger');
+  const steers = ledger.purgeSteers(retentionDays);
+  if (steers > 0) logger.info({ purged: steers, retentionDays }, 'purged old steering notes from the ledger');
+}
+
+/**
+ * Each part is off unless its setting is set. Old finished rows and expired delivery ids are purged once here; the
+ * ledger purge also repeats every JOB_LEDGER_PURGE_HOURS on a timer that never holds the process open.
+ */
 export function wireIntakeDurability(settings: IntakeDurabilitySettings, logger: Logger): IntakeDurability {
   const journalMode = settings.SQLITE_JOURNAL_MODE;
   const ledger = settings.JOB_LEDGER_ENABLED ? new SqliteJobLedger(settings.SQLITE_DB_PATH, { journalMode }) : undefined;
+  let purgeTimer: NodeJS.Timeout | undefined;
   if (ledger) {
-    const purged = ledger.purgeFinished(settings.JOB_LEDGER_RETENTION_DAYS);
-    if (purged > 0) logger.info({ purged, retentionDays: settings.JOB_LEDGER_RETENTION_DAYS }, 'purged finished jobs from the ledger');
-    const steers = ledger.purgeSteers(settings.JOB_LEDGER_RETENTION_DAYS);
-    if (steers > 0) logger.info({ purged: steers, retentionDays: settings.JOB_LEDGER_RETENTION_DAYS }, 'purged old steering notes from the ledger');
+    purgeLedger(ledger, settings.JOB_LEDGER_RETENTION_DAYS, logger);
+    if (settings.JOB_LEDGER_PURGE_HOURS > 0) {
+      purgeTimer = setInterval(() => {
+        try {
+          purgeLedger(ledger, settings.JOB_LEDGER_RETENTION_DAYS, logger);
+        } catch (error) {
+          logger.warn({ reason: error instanceof Error ? error.message : 'unknown' }, 'timed ledger purge failed');
+        }
+      }, settings.JOB_LEDGER_PURGE_HOURS * HOUR_MS);
+      purgeTimer.unref();
+    }
   }
   const deliveryIds = settings.DELIVERY_ID_TTL_MINUTES > 0 ? new SqliteDeliveryIdStore(settings.SQLITE_DB_PATH, { ttlMinutes: settings.DELIVERY_ID_TTL_MINUTES, journalMode }) : undefined;
   deliveryIds?.purgeExpired();
@@ -77,6 +99,7 @@ export function wireIntakeDurability(settings: IntakeDurabilitySettings, logger:
     ...(ledger === undefined ? {} : { ledger }),
     intake: { ...(deliveryIds === undefined ? {} : { deliveryIds }), rateLimitPerMinute: settings.WEBHOOK_RATE_LIMIT_PER_MINUTE, maxAgeSeconds: settings.WEBHOOK_MAX_AGE_SECONDS },
     close: () => {
+      if (purgeTimer !== undefined) clearInterval(purgeTimer);
       ledger?.close();
       deliveryIds?.close();
     },
