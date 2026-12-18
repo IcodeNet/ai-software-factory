@@ -11,16 +11,16 @@ const dispatch = parseAeepDispatch({ key: sha(JSON.stringify(['aeep-dispatch-v1'
   payloadSha256: sha(JSON.stringify(order)), order, lease: { taskId: order.taskId, workerId: 'worker-1', fence: 1 } });
 
 function fixture() {
-  let now = 1000;
+  let now = 1000, elapsed = 0;
   const clock = () => now;
   const credential = randomBytes(32).toString('base64url');
   const config = { subject: 'controller-1', workerId: 'worker-1', expiresAt: 2000, credentialDigest: sha(credential) };
   const verifier = new PinnedControllerVerifier(config, clock);
   const grants = { reservation: vi.fn<ReceiptGrantSource['reservation']>().mockResolvedValue(true),
     read: vi.fn<ReceiptGrantSource['read']>().mockResolvedValue(false) };
-  const authority = new TrustedReceiptAuthority(verifier, grants, clock, 100);
+  const authority = new TrustedReceiptAuthority(verifier, grants, clock, 100, () => elapsed);
   const signal = new AbortController().signal;
-  return { credential, config, verifier, grants, authority, signal, setTime: (t: number) => { now = t; } };
+  return { credential, config, verifier, grants, authority, signal, setTime: (t: number) => { now = t; }, setElapsed: (t: number) => { elapsed = t; } };
 }
 
 describe('trusted inert receipt authority', () => {
@@ -65,8 +65,28 @@ describe('trusted inert receipt authority', () => {
     const controller = new AbortController();
     f.grants.reservation.mockImplementationOnce(async () => { controller.abort(); return true; });
     expect(await f.authority.permitsReservation(fresh, dispatch, controller.signal)).toBe(false);
+    const another = (await f.authority.authenticate(f.credential, f.signal))!;
     f.grants.reservation.mockRejectedValueOnce(new Error('offline'));
+    expect(await f.authority.permitsReservation(another, dispatch)).toBe(false);
+  });
+
+  it('latches expiry and clock rollback; a monotonic deadline cannot be extended by wall time', async () => {
+    const f = fixture();
+    const proof = (await f.authority.authenticate(f.credential, f.signal))!;
+    f.setElapsed(100);
+    expect(await f.authority.permitsReservation(proof, dispatch)).toBe(false);
+    f.setElapsed(50);
+    expect(await f.authority.permitsReservation(proof, dispatch)).toBe(false);
+    const fresh = (await f.authority.authenticate(f.credential, f.signal))!;
+    f.setTime(999);
     expect(await f.authority.permitsReservation(fresh, dispatch)).toBe(false);
+    f.setTime(1000);
+    expect(await f.authority.permitsReservation(fresh, dispatch)).toBe(false);
+    expect(f.grants.reservation).not.toHaveBeenCalled();
+    f.setTime(2000);
+    expect(await f.authority.authenticate(f.credential, f.signal)).toBeUndefined();
+    f.setTime(1500);
+    expect(await f.authority.authenticate(f.credential, f.signal)).toBeUndefined();
   });
 
   it('composes the real inert ledger; a denied current grant never reserves and a read grant is separate', async () => {

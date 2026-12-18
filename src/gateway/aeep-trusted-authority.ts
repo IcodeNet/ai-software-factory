@@ -22,13 +22,19 @@ const token = /^[A-Za-z0-9_-]{43,128}$/;
  * Production identity provisioning/rotation remains an owner-controlled integration. */
 export class PinnedControllerVerifier implements ControllerIdentityVerifier {
   private readonly config: Readonly<ControllerIdentity & { credentialDigest: string }>;
+  private lastObserved: number;
+  private disabled = false;
   constructor(config: ControllerIdentity & { credentialDigest: string }, private readonly clock = Date.now) {
-    if (!id(config.subject) || !id(config.workerId) || !Number.isSafeInteger(config.expiresAt) ||
-        config.expiresAt <= clock() || !digest.test(config.credentialDigest)) throw new Error('Invalid controller configuration');
+    this.lastObserved = clock();
+    if (!Number.isSafeInteger(this.lastObserved) || !id(config.subject) || !id(config.workerId) || !Number.isSafeInteger(config.expiresAt) ||
+        config.expiresAt <= this.lastObserved || !digest.test(config.credentialDigest)) throw new Error('Invalid controller configuration');
     this.config = Object.freeze({ ...config });
   }
   async verify(credential: string, signal?: AbortSignal): Promise<ControllerIdentity | undefined> {
-    if (signal?.aborted || !token.test(credential) || this.config.expiresAt <= this.clock()) return undefined;
+    const now = this.clock();
+    if (!Number.isSafeInteger(now) || now < this.lastObserved || now >= this.config.expiresAt) this.disabled = true;
+    if (this.disabled || signal?.aborted || !token.test(credential)) return undefined;
+    this.lastObserved = now;
     const presented = createHash('sha256').update(credential, 'utf8').digest('hex');
     if (!secretsMatch(presented, this.config.credentialDigest)) return undefined;
     return Object.freeze({ subject: this.config.subject, workerId: this.config.workerId, expiresAt: this.config.expiresAt });
@@ -38,31 +44,45 @@ export class PinnedControllerVerifier implements ControllerIdentityVerifier {
 // Proof is an opaque in-process capability, not a serializable JWT or input DTO.
 export type ControllerProof = Readonly<object>;
 export class TrustedReceiptAuthority implements AeepReceiptAuthority<ControllerProof> {
-  private readonly issued = new WeakMap<ControllerProof, ControllerIdentity>();
+  private readonly issued = new WeakMap<ControllerProof, { identity: ControllerIdentity; lastWall: number; lastElapsed: number; deadline: number }>();
   constructor(private readonly verifier: ControllerIdentityVerifier, private readonly grants: ReceiptGrantSource,
-    private readonly clock = Date.now, private readonly proofTtlMs = 5000) {
+    private readonly clock = Date.now, private readonly proofTtlMs = 5000,
+    private readonly elapsedClock = () => performance.now()) {
     if (!Number.isSafeInteger(proofTtlMs) || proofTtlMs < 1 || proofTtlMs > 30000) throw new Error('Invalid proof lifetime');
   }
 
   authenticate = async (credential: string, signal: AbortSignal): Promise<ControllerProof | undefined> => {
     if (signal.aborted || typeof credential !== 'string' || credential.length < 1 || credential.length > 8192) return undefined;
     const started = this.clock();
+    const startedElapsed = this.elapsedClock();
     try {
       const identity = await this.verifier.verify(credential, signal);
       const now = this.clock();
+      const elapsed = this.elapsedClock();
       if (signal.aborted || !identity || !id(identity.subject) || !id(identity.workerId) ||
-          !Number.isSafeInteger(identity.expiresAt) || !Number.isSafeInteger(now) || now < started ||
+          !Number.isSafeInteger(identity.expiresAt) || !Number.isSafeInteger(started) || !Number.isSafeInteger(now) || now < started ||
+          !Number.isFinite(startedElapsed) || !Number.isFinite(elapsed) || elapsed < startedElapsed || elapsed >= startedElapsed + this.proofTtlMs ||
           Math.min(identity.expiresAt, started + this.proofTtlMs) <= now) return undefined;
       const proof = Object.freeze({});
-      this.issued.set(proof, Object.freeze({ subject: identity.subject, workerId: identity.workerId,
-        expiresAt: Math.min(identity.expiresAt, started + this.proofTtlMs) }));
+      const boundIdentity = Object.freeze({ subject: identity.subject, workerId: identity.workerId,
+        expiresAt: Math.min(identity.expiresAt, started + this.proofTtlMs) });
+      this.issued.set(proof, { identity: boundIdentity, lastWall: now, lastElapsed: elapsed, deadline: startedElapsed + this.proofTtlMs });
       return proof;
     } catch { return undefined; }
   };
 
   private current(proof: ControllerProof, signal?: AbortSignal): ControllerIdentity | undefined {
-    const identity = this.issued.get(proof);
-    return !signal?.aborted && identity && this.clock() < identity.expiresAt ? identity : undefined;
+    const entry = this.issued.get(proof);
+    if (!entry) return undefined;
+    const wall = this.clock(), elapsed = this.elapsedClock();
+    if (signal?.aborted || !Number.isSafeInteger(wall) || !Number.isFinite(elapsed) || wall < entry.lastWall ||
+        elapsed < entry.lastElapsed || wall >= entry.identity.expiresAt || elapsed >= entry.deadline) {
+      this.issued.delete(proof);
+      return undefined;
+    }
+    entry.lastWall = wall;
+    entry.lastElapsed = elapsed;
+    return entry.identity;
   }
 
   async permitsReservation(proof: ControllerProof, dispatch: Dispatch, signal?: AbortSignal): Promise<boolean> {
