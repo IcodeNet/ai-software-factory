@@ -128,6 +128,11 @@ export class GitWorkspace {
     const target = 'refs/heads/aeep/' + dispatchKey;
     const base = 'refs/heads/' + this.settings.baseBranch;
     if (target === base) return 'denied';
+    const destination = async () => {
+      const fetch = (await this.git(['remote', 'get-url', '--all', 'origin'], workspacePath)).stdout.trim().split('\n');
+      const push = (await this.git(['remote', 'get-url', '--push', '--all', 'origin'], workspacePath)).stdout.trim().split('\n');
+      return fetch.length === 1 && push.length === 1 && fetch[0] && fetch[0] === push[0] ? fetch[0] : undefined;
+    };
     const remote = async () => {
       const result = await this.git(['ls-remote', '--heads', 'origin', base, target], workspacePath);
       const refs = new Map<string, string>();
@@ -145,15 +150,19 @@ export class GitWorkspace {
       const workDir = fs.realpathSync((await this.git(common, workspacePath)).stdout.trim());
       if (repoDir !== workDir || (await this.git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim() !== headSha) return 'denied';
       await this.git(['merge-base', '--is-ancestor', baseSha, headSha], workspacePath);
+      const approvedDestination = await destination();
+      if (!approvedDestination) return 'denied';
       const before = await remote();
       if (before.get(base) !== baseSha) return 'denied';
       if (before.has(target)) return 'occupied';
       if (signal?.aborted || await permits() !== true || signal?.aborted) return 'denied';
       // The exact empty expected old value is checked by Git's receiving resource.
       // No implicit tracking ref, mutable local branch name or force overwrite.
-      await this.git(['push', '--force-with-lease=' + target + ':', 'origin', headSha + ':' + target], workspacePath);
+      if (await destination() !== approvedDestination || signal?.aborted) return 'denied';
+      await this.git(['-c', 'remote.origin.mirror=false', '-c', 'push.pushOption=', 'push', '--no-follow-tags',
+        '--recurse-submodules=no', '--no-verify', '--no-signed', '--force-with-lease=' + target + ':', 'origin', headSha + ':' + target], workspacePath);
       const after = await remote();
-      if (after.get(target) !== headSha || after.get(base) !== baseSha || signal?.aborted ||
+      if (await destination() !== approvedDestination || after.get(target) !== headSha || after.get(base) !== baseSha || signal?.aborted ||
           await permits() !== true || signal?.aborted) return 'uncertain';
       return 'observed';
     } catch { return 'uncertain'; }
