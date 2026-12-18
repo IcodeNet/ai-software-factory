@@ -117,6 +117,48 @@ export class GitWorkspace {
     if (remote !== local) throw new Error(`push check failed: origin/${remoteBranch} is at ${remote || 'nothing'}, not the pushed commit ${local}`);
   }
 
+  /** AEEP one-shot publication primitive. No overwrite or automatic retry.
+   * Git enforces the absent target ref through an explicit lease; the caller must
+   * provide current authoritative job/fence permission. This does not atomically
+   * fence HQ/DB changes across a remote Git request. No existing workflow uses it. */
+  async publishAeepCreateOnly(workspacePath: string, dispatchKey: string, baseSha: string, headSha: string,
+    permits: () => Promise<boolean>, signal?: AbortSignal): Promise<'observed' | 'occupied' | 'denied' | 'uncertain'> {
+    if (!/^[a-f0-9]{64}$/.test(dispatchKey) || !/^[a-f0-9]{40}$/.test(baseSha) ||
+        !/^[a-f0-9]{40}$/.test(headSha) || headSha === baseSha || signal?.aborted) return 'denied';
+    const target = 'refs/heads/aeep/' + dispatchKey;
+    const base = 'refs/heads/' + this.settings.baseBranch;
+    if (target === base) return 'denied';
+    const remote = async () => {
+      const result = await this.git(['ls-remote', '--heads', 'origin', base, target], workspacePath);
+      const refs = new Map<string, string>();
+      for (const line of result.stdout.trim().split('\n').filter(Boolean)) {
+        const [sha, ref, extra] = line.split(/\s+/);
+        if (extra !== undefined || !/^[a-f0-9]{40}$/.test(sha) || (ref !== base && ref !== target) || refs.has(ref))
+          throw new Error('Invalid remote ref observation');
+        refs.set(ref, sha);
+      }
+      return refs;
+    };
+    try {
+      const common = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
+      const repoDir = fs.realpathSync((await this.git(common, this.settings.repoPath)).stdout.trim());
+      const workDir = fs.realpathSync((await this.git(common, workspacePath)).stdout.trim());
+      if (repoDir !== workDir || (await this.git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim() !== headSha) return 'denied';
+      await this.git(['merge-base', '--is-ancestor', baseSha, headSha], workspacePath);
+      const before = await remote();
+      if (before.get(base) !== baseSha) return 'denied';
+      if (before.has(target)) return 'occupied';
+      if (signal?.aborted || await permits() !== true || signal?.aborted) return 'denied';
+      // The exact empty expected old value is checked by Git's receiving resource.
+      // No implicit tracking ref, mutable local branch name or force overwrite.
+      await this.git(['push', '--force-with-lease=' + target + ':', 'origin', headSha + ':' + target], workspacePath);
+      const after = await remote();
+      if (after.get(target) !== headSha || after.get(base) !== baseSha || signal?.aborted ||
+          await permits() !== true || signal?.aborted) return 'uncertain';
+      return 'observed';
+    } catch { return 'uncertain'; }
+  }
+
   /** `worktree remove --force` already discards changes; when git refuses (a folder it does not know, a broken entry), the folder is deleted and the entry pruned. */
   async remove(workspacePath: string): Promise<void> {
     try {
