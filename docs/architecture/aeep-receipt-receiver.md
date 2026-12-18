@@ -6,7 +6,7 @@ The receiver consumes the existing durable receipt reservation capability, not a
 
 An explicit, unmounted Express router now defines the HTTP boundary; no existing gateway endpoint, identity implementation or external side effect is wired. The only persisted result is an inert quarantined receipt, not a runnable job. Before connecting any actual gateway/worker, separately implement an approved machine identity verifier, TLS/server request timeouts, current authoritative fence checks at all effect boundaries (including repeat/recovery and push), trusted job-to-PR binding and cancellation. The trusted authority implementation must be independently reviewed. A successful reservation alone never authorises execution or completion.
 
-This increment stacks on the durable reservation PR. Integrate the independent EIP assurance workflow and the underlying reservation before merging it; rebase/retarget and rerun exact-head CI and EIP, obtain independent review, and verify deployment remains disabled. No additional spending or live deployment.
+This increment builds on the durable reservation now merged in Factory #36 and independent EIP onboarding/manual-only release policy merged in #37. Retarget to main and verify exact current-head and main-base CI, EIP and independent engineering review before merging. Main merges do not dispatch an Azure release; the explicit manual release gate remains. No additional spending or live deployment.
 
 ## Explicit offline HTTP adapter
 
