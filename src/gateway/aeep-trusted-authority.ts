@@ -63,10 +63,12 @@ export class TrustedReceiptAuthority implements AeepReceiptAuthority<ControllerP
           !Number.isSafeInteger(identity.expiresAt) || !Number.isSafeInteger(started) || !Number.isSafeInteger(now) || now < started ||
           !Number.isFinite(startedElapsed) || !Number.isFinite(elapsed) || elapsed < startedElapsed || elapsed >= startedElapsed + this.proofTtlMs ||
           Math.min(identity.expiresAt, started + this.proofTtlMs) <= now) return undefined;
+      const deadline = startedElapsed + Math.min(this.proofTtlMs, identity.expiresAt - started);
+      if (elapsed >= deadline) return undefined;
       const proof = Object.freeze({});
       const boundIdentity = Object.freeze({ subject: identity.subject, workerId: identity.workerId,
         expiresAt: Math.min(identity.expiresAt, started + this.proofTtlMs) });
-      this.issued.set(proof, { identity: boundIdentity, lastWall: now, lastElapsed: elapsed, deadline: startedElapsed + this.proofTtlMs });
+      this.issued.set(proof, { identity: boundIdentity, lastWall: now, lastElapsed: elapsed, deadline });
       return proof;
     } catch { return undefined; }
   };

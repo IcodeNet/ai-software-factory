@@ -89,6 +89,18 @@ describe('trusted inert receipt authority', () => {
     expect(await f.authority.authenticate(f.credential, f.signal)).toBeUndefined();
   });
 
+  it('caps the monotonic deadline at the shorter underlying identity lifetime', async () => {
+    let wall = 1000, elapsed = 0;
+    const grants = { reservation: vi.fn<ReceiptGrantSource['reservation']>().mockResolvedValue(true),
+      read: vi.fn<ReceiptGrantSource['read']>().mockResolvedValue(false) };
+    const verifier = { verify: async () => ({ subject: 'controller-1', workerId: 'worker-1', expiresAt: 1010 }) };
+    const authority = new TrustedReceiptAuthority(verifier, grants, () => wall, 100, () => elapsed);
+    const proof = (await authority.authenticate('fixture', new AbortController().signal))!;
+    wall = 1005; elapsed = 20;
+    expect(await authority.permitsReservation(proof, dispatch)).toBe(false);
+    expect(grants.reservation).not.toHaveBeenCalled();
+  });
+
   it('composes the real inert ledger; a denied current grant never reserves and a read grant is separate', async () => {
     const f = fixture();
     const ledger = new SqliteJobLedger(':memory:', { newId: () => 'job-1' });
