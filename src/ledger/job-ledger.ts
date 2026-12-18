@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { redactText } from '../events/redact';
@@ -65,6 +65,22 @@ export interface RecoveryResult {
   abandoned: JobRow[];
 }
 
+export interface AeepDispatchIdentity {
+  taskId: string;
+  fence: number;
+  key: string;
+  payloadSha256: string;
+}
+
+export interface AeepDispatchReceipt {
+  dispatchKey: string;
+  payloadSha256: string;
+  jobId: string;
+  state: JobState;
+}
+
+export type AeepReservation = { kind: 'reserved' | 'existing'; receipt: AeepDispatchReceipt } | { kind: 'conflict' };
+
 export interface JobLedgerPort {
   /** Writes a `queued` row and returns its id. Throws when the write fails, so the caller can refuse the job. */
   record(key: string, input: JobRecordInput): string;
@@ -106,13 +122,17 @@ const SCHEMA = `
 `;
 
 /** Held rows with no newer row for the same key; the inner lookup uses `job_ledger_key`. Exported so a test can read its query plan. */
-export const LATEST_HELD_FROM = `FROM job_ledger held WHERE held.state = 'quarantined' AND NOT EXISTS (
+export const LATEST_HELD_FROM = `FROM job_ledger held WHERE held.state = 'quarantined' AND held.dispatch_key IS NULL AND NOT EXISTS (
   SELECT 1 FROM job_ledger later WHERE later.job_key = held.job_key AND (later.created_at > held.created_at OR (later.created_at = held.created_at AND later.id > held.id)))`;
 
 const LATER_COLUMNS: ReadonlyArray<[name: string, definition: string]> = [
   ['recoveries', 'INTEGER NOT NULL DEFAULT 0'],
   ['last_error', 'TEXT'],
   ['result', 'TEXT'],
+  ['dispatch_key', 'TEXT'],
+  ['dispatch_task_hash', 'TEXT'],
+  ['dispatch_payload_hash', 'TEXT'],
+  ['dispatch_fence', 'INTEGER'],
 ];
 
 const MAX_SUMMARY_CHARS = 200;
@@ -192,6 +212,7 @@ export class SqliteJobLedger implements JobLedgerPort {
     this.db.pragma('busy_timeout = 5000');
     this.db.exec(SCHEMA);
     this.addMissingColumns();
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_key ON job_ledger (dispatch_key) WHERE dispatch_key IS NOT NULL; CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_task ON job_ledger (dispatch_task_hash) WHERE dispatch_task_hash IS NOT NULL;');
     this.now = options.now ?? (() => new Date());
     this.newId = options.newId ?? (() => `job-${randomUUID()}`);
   }
@@ -212,6 +233,46 @@ export class SqliteJobLedger implements JobLedgerPort {
     return id;
   }
 
+  /** Internal reservation only. The authenticated fenced ingress must validate the order and its digest before calling this method. */
+  reserveAeepDispatch(input: AeepDispatchIdentity): AeepReservation {
+    if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128 ||
+        !Number.isSafeInteger(input.fence) || input.fence < 1 ||
+        typeof input.payloadSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(input.payloadSha256)) throw new Error('Invalid dispatch identity');
+    const hash = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
+    const expectedKey = hash(JSON.stringify(['aeep-dispatch-v1', input.taskId, input.fence]));
+    if (input.key !== expectedKey) throw new Error('Invalid dispatch key');
+    const taskHash = hash(JSON.stringify(['aeep-task-v1', input.taskId]));
+    return this.db.transaction((): AeepReservation => {
+      const row = this.db.prepare<[string], { id: string; dispatch_key: string; dispatch_payload_hash: string; dispatch_fence: number; state: JobState }>(
+        'SELECT id, dispatch_key, dispatch_payload_hash, dispatch_fence, state FROM job_ledger WHERE dispatch_task_hash = ?',
+      ).get(taskHash);
+      if (row !== undefined) {
+        if (row.dispatch_key !== input.key || row.dispatch_payload_hash !== input.payloadSha256 || row.dispatch_fence !== input.fence) return { kind: 'conflict' };
+        return { kind: 'existing', receipt: { dispatchKey: row.dispatch_key, payloadSha256: row.dispatch_payload_hash, jobId: row.id, state: row.state } };
+      }
+      const id = this.record(input.key, { source: 'aeep', summary: 'Reserved engineering dispatch', payload: { kind: 'aeep-reserved-v1' } });
+      this.db.prepare("UPDATE job_ledger SET state = 'quarantined', dispatch_key = ?, dispatch_task_hash = ?, dispatch_payload_hash = ?, dispatch_fence = ? WHERE id = ?")
+        .run(input.key, taskHash, input.payloadSha256, input.fence, id);
+      return { kind: 'reserved', receipt: { dispatchKey: input.key, payloadSha256: input.payloadSha256, jobId: id, state: 'quarantined' } };
+    }).immediate();
+  }
+
+  /** No ticket payload or internal error text is returned. */
+  lookupAeepDispatch(key: string): AeepDispatchReceipt | undefined {
+    return this.readAeepReceipt('dispatch_key', key);
+  }
+
+  statusAeepDispatch(jobId: string): AeepDispatchReceipt | undefined {
+    return this.readAeepReceipt('id', jobId);
+  }
+
+  private readAeepReceipt(column: 'dispatch_key' | 'id', value: string): AeepDispatchReceipt | undefined {
+    const row = this.db.prepare<[string], { id: string; dispatch_key: string; dispatch_payload_hash: string; state: JobState }>(
+      `SELECT id, dispatch_key, dispatch_payload_hash, state FROM job_ledger WHERE ${column} = ? AND dispatch_key IS NOT NULL`,
+    ).get(value);
+    return row === undefined ? undefined : { dispatchKey: row.dispatch_key, payloadSha256: row.dispatch_payload_hash, jobId: row.id, state: row.state };
+  }
+
   /**
    * Writes a row that is already finished, for a run made outside the gateway's queue (`factory resume`). It is never
    * `queued` or `running`, so the gateway's start-up recovery never picks it up and runs the ticket a second time.
@@ -226,12 +287,12 @@ export class SqliteJobLedger implements JobLedgerPort {
   }
 
   claim(id: string): boolean {
-    const result = this.db.prepare(`UPDATE job_ledger SET state = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued'`).run(this.now().toISOString(), id);
+    const result = this.db.prepare(`UPDATE job_ledger SET state = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued' AND dispatch_key IS NULL`).run(this.now().toISOString(), id);
     return result.changes === 1;
   }
 
   finish(id: string, state: FinalJobState, error?: string, result?: string): void {
-    this.db.prepare('UPDATE job_ledger SET state = ?, last_error = ?, result = ?, updated_at = ? WHERE id = ?').run(state, error === undefined ? null : redactJobError(error), result === undefined ? null : redactJobError(result), this.now().toISOString(), id);
+    this.db.prepare('UPDATE job_ledger SET state = ?, last_error = ?, result = ?, updated_at = ? WHERE id = ? AND dispatch_key IS NULL').run(state, error === undefined ? null : redactJobError(error), result === undefined ? null : redactJobError(result), this.now().toISOString(), id);
   }
 
   /**
@@ -241,7 +302,7 @@ export class SqliteJobLedger implements JobLedgerPort {
   recover(): RecoveryResult {
     return this.db.transaction((): RecoveryResult => {
       const at = this.now().toISOString();
-      const rows = this.db.prepare<[], Row>(`SELECT * FROM job_ledger WHERE state IN ('queued', 'running') ORDER BY created_at, id`).all();
+      const rows = this.db.prepare<[], Row>(`SELECT * FROM job_ledger WHERE dispatch_key IS NULL AND state IN ('queued', 'running') ORDER BY created_at, id`).all();
       const requeue = this.db.prepare(`UPDATE job_ledger SET state = 'queued', recoveries = recoveries + ?, updated_at = ? WHERE id = ?`);
       const park = this.db.prepare(`UPDATE job_ledger SET state = 'quarantined', last_error = ?, updated_at = ? WHERE id = ?`);
       const result: RecoveryResult = { requeued: [], abandoned: [] };
@@ -290,7 +351,7 @@ export class SqliteJobLedger implements JobLedgerPort {
       .prepare<[string, string], Omit<Row, 'payload'> & { is_ticket: number }>(
         `SELECT id, job_key, source, summary, state, attempts, recoveries, created_at, updated_at, last_error, result,
            (json_extract(payload, '$.kind') = 'work-item' OR json_extract(payload, '$.event.kind') = 'ticket') AS is_ticket
-         FROM job_ledger WHERE created_at >= ? AND created_at <= ? ORDER BY created_at, id`,
+         FROM job_ledger WHERE dispatch_key IS NULL AND created_at >= ? AND created_at <= ? ORDER BY created_at, id`,
       )
       .all(fromIso, toIso)
       .map((row) => ({ ...toJobSummary(row), ticket: row.is_ticket === 1 }));
@@ -330,10 +391,11 @@ export class SqliteJobLedger implements JobLedgerPort {
     if (!(Number.isInteger(days) && days > 0)) throw new RangeError('retention days must be a positive whole number');
     const cutoff = new Date(this.now().getTime() - days * DAY_MS).toISOString();
     const placeholders = FINISHED.map(() => '?').join(', ');
-    return this.db.prepare(`DELETE FROM job_ledger WHERE state IN (${placeholders}) AND updated_at < ?`).run(...FINISHED, cutoff).changes;
+    return this.db.prepare(`DELETE FROM job_ledger WHERE dispatch_key IS NULL AND state IN (${placeholders}) AND updated_at < ?`).run(...FINISHED, cutoff).changes;
   }
 
   close(): void {
     this.db.close();
   }
 }
+
