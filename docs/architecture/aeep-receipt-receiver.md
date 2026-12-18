@@ -1,0 +1,9 @@
+# AEEP inert receipt receiver
+
+The receiver implements the version-one AEEP work-order wire contract at the Factory boundary. It reconstructs the canonical order, normalises the base SHA, validates task/worker/fence and independently computes the stable dispatch key and payload digest. It rejects mismatches before storage. Its compatibility is pinned by a roundtrip with the AEEP contract and regression tests; worker identifiers are capped at 256 characters at the receiving boundary.
+
+The receiver consumes the existing durable receipt reservation capability, not a second store or queue. A mandatory trusted authority port must authenticate the controller using transport proof outside the request body and verify current policy, repository, task lease and fence, PAUSE and capacity/budget grants; receipt reads require scoped authority. Aborted or unavailable authority never reserves a job. Invalid, denied and unavailable responses disclose no input or internal error text. Missing read evidence is unresolved, not permission to resend.
+
+No HTTP endpoint, identity implementation or external side effect is wired. The only persisted result is an inert quarantined receipt, not a runnable job. Before connecting any actual gateway/worker, separately implement an approved transport with bounded body limits and explicit machine identity, current authoritative fence checks at all effect boundaries (including repeat/recovery and push), trusted job-to-PR binding and cancellation. The trusted authority implementation must be independently reviewed. A successful reservation alone never authorises execution or completion.
+
+This increment stacks on the durable reservation PR. Integrate the independent EIP assurance workflow and the underlying reservation before merging it; rebase/retarget and rerun exact-head CI and EIP, obtain independent review, and verify deployment remains disabled. No additional spending or live deployment.
