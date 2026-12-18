@@ -352,7 +352,7 @@ az deployment group what-if -g rg-aifactory -f infra/main.bicep -p infra/main.bi
 az deployment group create  -g rg-aifactory -f infra/main.bicep -p infra/main.bicepparam -p gatewayImageTag=gateway:v1
 ```
 
-After that, `.github/workflows/deploy.yml` builds, pushes and rolls out each commit on `main`. It logs in with GitHub OIDC (a short-lived federated token), so no Azure secret is stored in GitHub.
+After that, a separately authorised manual run of `.github/workflows/deploy.yml` on `main` builds, pushes and rolls out the selected commit. Merging or pushing to `main` does not deploy. It logs in with GitHub OIDC (a short-lived federated token), so no Azure secret is stored in GitHub.
 
 ## Project layout
 
