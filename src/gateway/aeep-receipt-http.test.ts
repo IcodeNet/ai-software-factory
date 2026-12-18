@@ -23,7 +23,7 @@ function fixture(timeoutMs = 5000) {
     permitsReservation: vi.fn(async (proof: string, x: Dispatch) => proof === 'controller' && x.lease.fence === 1),
     permitsRead: vi.fn(async (proof: string, x: ReceiptSelector) => proof === 'controller' && x.value.length > 0),
   };
-  const authenticate = vi.fn(async (token: string, _signal: AbortSignal) => token === 'fixture-controller' ? 'controller' : undefined);
+  const authenticate = vi.fn(async (token: string, _signal: AbortSignal): Promise<string | undefined> => token === 'fixture-controller' ? 'controller' : undefined);
   const app = express();
   app.use('/aeep/v1', createAeepReceiptRouter({ receiver: new AeepReceiptReceiver(ledger, authority), authenticate, timeoutMs }));
   return { app, ledger, authority, authenticate };
