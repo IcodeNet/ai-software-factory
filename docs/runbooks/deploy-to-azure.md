@@ -46,7 +46,7 @@ None of these steps have been run against a real subscription: **unverified**. T
 
 ## Every later release
 
-Push to `main`. `deploy.yml` then:
+After CI, independent review and any required release approval, select the `deploy` workflow in GitHub Actions and explicitly run it on `main`. Merging or pushing to `main` does not trigger a deployment. `deploy.yml` then:
 
 - tests the code,
 - builds and pushes `gateway:<sha>`,
