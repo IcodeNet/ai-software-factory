@@ -389,7 +389,7 @@ These are the exact words the code returns. Each entry names the file that defin
 
 **Bicep.** Azure's language for describing cloud resources as code. In this project: `infra/main.bicep` and `infra/main.bicepparam`. See [runbooks/deploy-to-azure.md](runbooks/deploy-to-azure.md).
 
-**CI (continuous integration).** Checks that run on every push. In this project: `.github/workflows/ci.yml` runs the tests and the golden replay; `.github/workflows/deploy.yml` deploys `main` to Azure.
+**CI (continuous integration).** Checks that run on every push. In this project: `.github/workflows/ci.yml` runs the tests and the golden replay; `.github/workflows/deploy.yml` deploys `main` to Azure only when deliberately dispatched.
 
 **CODEOWNERS.** A file that maps paths to the people or teams that own them. In this project: the `codeowners` owner resolver reads `.github/CODEOWNERS`, `CODEOWNERS` or `docs/CODEOWNERS` (`src/owner/codeowners.ts`).
 
