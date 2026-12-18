@@ -36,6 +36,35 @@ describe('AEEP receipt receiver (offline, inert)', () => {
     expect(() => parseAeepDispatch({ ...input, order: { ...input.order, item: { ...input.order.item, origin: 'https://user:pass@example.test' } } })).toThrow();
   });
 
+  it('matches the pinned AEEP wire vector including Unicode, origin and base SHA normalization', () => {
+    // Produced by AEEP work-order.ts at merged main e96082b4837e7757127c709c6e46dc788c4f99a3.
+    const wire = {
+      "key": "a9ca1298d361cf68cd37ddc6d54e7ba600449419ce5764db86bacec15ab3c457",
+      "payloadSha256": "cecea6155ef6e3e92eba0ce4fce081d81b0d86b672422288ea0fdc81d405c1d1",
+      "order": {
+        "schemaVersion": 1,
+        "taskId": "fixture-α",
+        "repository": "example/widgets",
+        "baseSha": "abababababababababababababababababababab",
+        "workflow": "ticket-to-pr",
+        "item": {
+          "id": "W-7",
+          "title": "Résumé – λ",
+          "description": "Line 1\nLine 2",
+          "acceptanceCriteria": "✓ done",
+          "origin": "https://example.test/tickets/W-7"
+        }
+      },
+      "lease": {
+        "taskId": "fixture-α",
+        "workerId": "worker-1",
+        "fence": 7
+      }
+    };
+    expect(parseAeepDispatch({ ...wire, order: { ...wire.order, baseSha: wire.order.baseSha.toUpperCase() } })).toEqual(wire);
+    expect(() => parseAeepDispatch({ ...wire, order: { ...wire.order, item: { ...wire.order.item, title: 'changed' } } })).toThrow();
+  });
+
   it('requires trusted controller authority and current fence before ledger mutation', async () => {
     const { ledger, receiver } = fixture();
     expect(await receiver.reserve('other', request())).toEqual({ kind: 'denied' });
