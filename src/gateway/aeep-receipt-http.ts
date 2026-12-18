@@ -39,10 +39,16 @@ export function createAeepReceiptRouter<Proof>(deps: AeepReceiptRouterDeps<Proof
       const controller = new AbortController();
       const close = () => controller.abort();
       res.once('close', close);
+      // A response can already have closed before the listener was attached.
+      if (res.destroyed || req.aborted) { controller.abort(); res.removeListener('close', close); return; }
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
       try {
         const deadline = new Promise<Reply>((resolve) => {
-          timer = setTimeout(() => { controller.abort(); resolve({ kind: 'unavailable' }); }, timeoutMs);
+          onAbort = () => resolve({ kind: 'unavailable' });
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          if (controller.signal.aborted) onAbort();
+          timer = setTimeout(close, timeoutMs);
         });
         const work = (async (): Promise<Reply> => {
           try {
@@ -56,6 +62,7 @@ export function createAeepReceiptRouter<Proof>(deps: AeepReceiptRouterDeps<Proof
         if (!res.destroyed && !res.headersSent) res.status(status[result.kind]).json(result);
       } finally {
         if (timer !== undefined) clearTimeout(timer);
+        if (onAbort) controller.signal.removeEventListener('abort', onAbort);
         res.removeListener('close', close);
         controller.abort();
       }

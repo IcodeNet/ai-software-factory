@@ -1,6 +1,8 @@
 import express from 'express';
 import request from 'supertest';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SqliteJobLedger } from '../ledger/job-ledger';
 import { AeepReceiptReceiver, type AeepReceiptAuthority, type Dispatch, type ReceiptSelector } from './aeep-receipt';
@@ -61,6 +63,39 @@ describe('explicit inert AEEP receipt HTTP router', () => {
     resolve('controller'); await new Promise<void>(r => setImmediate(r));
     expect(ledger.list({ limit: 10 }).counts.quarantined).toBe(0);
   });
+  it('cancels a disconnected HTTP request before delayed authority can reserve', async () => {
+    const { app, ledger, authority } = fixture();
+    let allow!: (value: boolean) => void;
+    let markStarted!: () => void;
+    let markAborted!: () => void;
+    const started = new Promise<void>(r => { markStarted = r; });
+    const aborted = new Promise<void>(r => { markAborted = r; });
+    vi.mocked(authority.permitsReservation).mockImplementationOnce((_proof, _dispatch, signal) => {
+      signal?.addEventListener('abort', markAborted, { once: true });
+      return new Promise<boolean>(r => { allow = r; markStarted(); });
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('test server unavailable');
+    const data = JSON.stringify(dispatch);
+    const client = httpRequest({ hostname: '127.0.0.1', port: address.port, path: '/aeep/v1/reserve', method: 'POST',
+      headers: { Authorization: bearer, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } });
+    client.on('error', () => {}); // expected local connection reset
+    try {
+      client.end(data);
+      await started;
+      client.destroy();
+      await aborted;
+      allow(true);
+      await new Promise<void>(r => setImmediate(r));
+      expect(ledger.list({ limit: 10 }).counts.quarantined).toBe(0);
+    } finally {
+      client.destroy();
+      await new Promise<void>(r => server.close(() => r()));
+    }
+  });
+
   it('aborts a late authority approval and returns generic parser/unavailable errors', async () => {
     const { app, ledger, authority } = fixture(10);
     let resolve!: (value: boolean) => void;
