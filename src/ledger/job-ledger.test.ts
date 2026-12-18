@@ -298,7 +298,7 @@ describe('SqliteJobLedger job_key index', () => {
     makeLedger(file);
     const reader = new Database(file, { readonly: true });
 
-    expect(reader.prepare(INDEX_NAMES).all()).toEqual([{ name: 'job_ledger_key' }, { name: 'job_ledger_state' }]);
+    expect(reader.prepare(INDEX_NAMES).all()).toEqual([{ name: 'job_ledger_dispatch_key' }, { name: 'job_ledger_dispatch_task' }, { name: 'job_ledger_key' }, { name: 'job_ledger_state' }]);
     reader.close();
   });
 
@@ -312,7 +312,7 @@ describe('SqliteJobLedger job_key index', () => {
     const ledger = makeLedger(file);
     const reader = new Database(file, { readonly: true });
 
-    expect(reader.prepare(INDEX_NAMES).all()).toEqual([{ name: 'job_ledger_key' }, { name: 'job_ledger_state' }]);
+    expect(reader.prepare(INDEX_NAMES).all()).toEqual([{ name: 'job_ledger_dispatch_key' }, { name: 'job_ledger_dispatch_task' }, { name: 'job_ledger_key' }, { name: 'job_ledger_state' }]);
     expect(ledger.latestHeld(10)).toMatchObject({ total: 1, jobs: [{ id: 'job-old', key: 'PROJ-9' }] });
     reader.close();
   });
@@ -437,6 +437,13 @@ describe('AEEP durable receipt reservation', () => {
     const normal = ledger.record('PROJ-1', RECORD);
     expect(ledger.claim(normal)).toBe(true);
     expect(ledger.statusAeepDispatch(normal)).toBeUndefined();
+  });
+
+  it('should exclude inert dispatch reservations from delivery window metrics', () => {
+    const ledger = makeLedger();
+    ledger.reserveAeepDispatch(identity());
+    const normal = ledger.record('PROJ-1', RECORD);
+    expect(ledger.createdBetween('2026-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z').map((job) => job.id)).toEqual([normal]);
   });
 
   it('should preserve the same binding across independent connections and restart', () => {

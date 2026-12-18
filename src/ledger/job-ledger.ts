@@ -351,7 +351,7 @@ export class SqliteJobLedger implements JobLedgerPort {
       .prepare<[string, string], Omit<Row, 'payload'> & { is_ticket: number }>(
         `SELECT id, job_key, source, summary, state, attempts, recoveries, created_at, updated_at, last_error, result,
            (json_extract(payload, '$.kind') = 'work-item' OR json_extract(payload, '$.event.kind') = 'ticket') AS is_ticket
-         FROM job_ledger WHERE created_at >= ? AND created_at <= ? ORDER BY created_at, id`,
+         FROM job_ledger WHERE dispatch_key IS NULL AND created_at >= ? AND created_at <= ? ORDER BY created_at, id`,
       )
       .all(fromIso, toIso)
       .map((row) => ({ ...toJobSummary(row), ticket: row.is_ticket === 1 }));
