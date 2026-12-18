@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -398,5 +399,60 @@ describe('SqliteJobLedger steering notes', () => {
 
     expect(ledger.steersBetween('2026-10-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')).toMatchObject([{ key: 'PROJ-9', noteChars: 5 }]);
     expect(ledger.latestHeld(10).total).toBe(1);
+  });
+});
+
+
+describe('AEEP durable receipt reservation', () => {
+  const identity = (fence = 1, payloadSha256 = 'a'.repeat(64)) => ({
+    taskId: 'example-task', fence, payloadSha256,
+    key: createHash('sha256').update(JSON.stringify(['aeep-dispatch-v1', 'example-task', fence])).digest('hex'),
+  });
+
+  it('should bind one stable receipt and reject a conflicting digest or later generation', () => {
+    const ledger = makeLedger();
+    const expected = { dispatchKey: identity().key, payloadSha256: 'a'.repeat(64), jobId: 'job-1', state: 'quarantined' };
+    expect(ledger.reserveAeepDispatch(identity())).toEqual({ kind: 'reserved', receipt: expected });
+    expect(ledger.reserveAeepDispatch(identity())).toEqual({ kind: 'existing', receipt: expected });
+    expect(ledger.reserveAeepDispatch(identity(1, 'b'.repeat(64)))).toEqual({ kind: 'conflict' });
+    expect(ledger.reserveAeepDispatch(identity(2))).toEqual({ kind: 'conflict' });
+    expect(ledger.lookupAeepDispatch(identity().key)).toEqual(expected);
+    expect(ledger.statusAeepDispatch('job-1')).toEqual(expected);
+    expect(ledger.statusAeepDispatch('absent')).toBeUndefined();
+    expect(ledger.list({ limit: 10 }).counts.quarantined).toBe(1);
+    expect(() => ledger.reserveAeepDispatch({ ...identity(), key: 'f'.repeat(64) })).toThrow('Invalid dispatch key');
+  });
+
+  it('should prevent the generic execution and recovery paths from processing reservations', () => {
+    const ledger = makeLedger();
+    ledger.reserveAeepDispatch(identity());
+    expect(ledger.claim('job-1')).toBe(false);
+    ledger.finish('job-1', 'done', undefined, 'unexpected');
+    expect(ledger.get('job-1')).toMatchObject({ state: 'quarantined', attempts: 0, payload: { kind: 'aeep-reserved-v1' } });
+    expect(ledger.recover()).toEqual({ requeued: [], abandoned: [] });
+    expect(ledger.latestHeld(10)).toEqual({ total: 0, jobs: [] });
+    clock = new Date('2027-01-01T00:00:00.000Z');
+    expect(ledger.purgeFinished(1)).toBe(0);
+    expect(ledger.statusAeepDispatch('job-1')).toMatchObject({ state: 'quarantined' });
+    const normal = ledger.record('PROJ-1', RECORD);
+    expect(ledger.claim(normal)).toBe(true);
+    expect(ledger.statusAeepDispatch(normal)).toBeUndefined();
+  });
+
+  it('should preserve the same binding across independent connections and restart', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-aeep-'));
+    const dbPath = path.join(dir, 'ledger.db');
+    const first = new SqliteJobLedger(dbPath, { newId: () => 'job-a' });
+    const second = new SqliteJobLedger(dbPath, { newId: () => 'job-b' });
+    try {
+      expect(first.reserveAeepDispatch(identity())).toMatchObject({ kind: 'reserved', receipt: { jobId: 'job-a' } });
+      expect(second.reserveAeepDispatch(identity())).toMatchObject({ kind: 'existing', receipt: { jobId: 'job-a' } });
+      expect(second.reserveAeepDispatch(identity(2))).toEqual({ kind: 'conflict' });
+    } finally { second.close(); first.close(); }
+    const reopened = new SqliteJobLedger(dbPath);
+    try {
+      expect(reopened.statusAeepDispatch('job-a')).toMatchObject({ jobId: 'job-a', state: 'quarantined' });
+      expect(reopened.recover()).toEqual({ requeued: [], abandoned: [] });
+    } finally { reopened.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

@@ -76,6 +76,9 @@ const TEXT_COLUMNS: Record<string, Redacted | Safe> = {
   'gates.state': { safe: 'enum' },
   'gates.step_id': { safe: 'step id from workflow code' },
   'gates.workflow_id': { safe: 'workflow id from code' },
+  'job_ledger.dispatch_key': { safe: 'validated hash of task identity and fence' },
+  'job_ledger.dispatch_task_hash': { safe: 'hash of task identity, never raw task ID' },
+  'job_ledger.dispatch_payload_hash': { safe: 'validated SHA-256 digest, never raw payload' },
   'job_ledger.created_at': { safe: 'timestamp' },
   'job_ledger.id': { safe: 'generated id' },
   'job_ledger.job_key': { safe: 'ticket or event id, checked against an id pattern' },
@@ -176,3 +179,4 @@ describe('redaction coverage', () => {
     expect(fs.readFileSync(path.resolve(__dirname, '..', '..', writer), 'utf8')).toContain(call);
   });
 });
+
