@@ -138,7 +138,8 @@ export class GitWorkspace {
       const refs = new Map<string, string>();
       for (const line of result.stdout.trim().split('\n').filter(Boolean)) {
         const [sha, ref, extra] = line.split(/\s+/);
-        if (extra !== undefined || !/^[a-f0-9]{40}$/.test(sha) || (ref !== base && ref !== target) || refs.has(ref))
+        if (typeof sha !== 'string' || typeof ref !== 'string' || extra !== undefined ||
+            !/^[a-f0-9]{40}$/.test(sha) || (ref !== base && ref !== target) || refs.has(ref))
           throw new Error('Invalid remote ref observation');
         refs.set(ref, sha);
       }
