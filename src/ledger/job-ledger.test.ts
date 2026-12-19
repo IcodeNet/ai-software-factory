@@ -508,3 +508,49 @@ describe('AEEP exact PR binding', () => {
     } finally { reopened.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe('AEEP durable one-shot PR attempt', () => {
+  const identity = { taskId: 'attempt-task', fence: 1, payloadSha256: 'a'.repeat(64),
+    key: createHash('sha256').update(JSON.stringify(['aeep-dispatch-v1', 'attempt-task', 1])).digest('hex') };
+  const input = { dispatchKey: identity.key, payloadSha256: identity.payloadSha256, jobId: 'job-1',
+    repository: 'example/widgets', baseSha: 'b'.repeat(40), headSha: 'c'.repeat(40) };
+
+  it('should reserve only once and reject changed identity or conflicting observed commit', () => {
+    const ledger = makeLedger();
+    expect(ledger.reserveAeepPrAttempt(input)).toBe('missing');
+    ledger.reserveAeepDispatch(identity);
+    expect(ledger.reserveAeepPrAttempt(input)).toBe('reserved');
+    expect(ledger.reserveAeepPrAttempt(input)).toBe('uncertain');
+    expect(ledger.reserveAeepPrAttempt({ ...input, headSha: 'd'.repeat(40) })).toBe('conflict');
+    expect(ledger.bindAeepPullRequest({ ...input, headSha: 'd'.repeat(40), pullRequestNumber: 12 })).toBe('conflict');
+    expect(ledger.bindAeepPullRequest({ ...input, pullRequestNumber: 12 })).toBe('bound');
+    expect(ledger.reserveAeepPrAttempt(input)).toBe('already-bound');
+    expect(ledger.claim('job-1')).toBe(false);
+  });
+
+  it('should refuse another creation after a crash or across another connection', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-pr-attempt-'));
+    const dbPath = path.join(dir, 'ledger.db');
+    const first = new SqliteJobLedger(dbPath, { newId: () => 'job-1' });
+    const second = new SqliteJobLedger(dbPath);
+    try {
+      first.reserveAeepDispatch(identity);
+      expect(first.reserveAeepPrAttempt(input)).toBe('reserved');
+      expect(second.reserveAeepPrAttempt(input)).toBe('uncertain');
+    } finally { second.close(); first.close(); }
+    const reopened = new SqliteJobLedger(dbPath);
+    try {
+      expect(reopened.reserveAeepPrAttempt(input)).toBe('uncertain');
+      expect(reopened.recover()).toEqual({ requeued: [], abandoned: [] });
+      expect(reopened.bindAeepPullRequest({ ...input, pullRequestNumber: 12 })).toBe('bound');
+      expect(reopened.reserveAeepPrAttempt(input)).toBe('already-bound');
+    } finally { reopened.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('should refuse a new attempt when an exact prior observation was bound without a marker', () => {
+    const ledger = makeLedger();
+    ledger.reserveAeepDispatch(identity);
+    expect(ledger.bindAeepPullRequest({ ...input, pullRequestNumber: 12 })).toBe('bound');
+    expect(ledger.reserveAeepPrAttempt(input)).toBe('already-bound');
+  });
+});
