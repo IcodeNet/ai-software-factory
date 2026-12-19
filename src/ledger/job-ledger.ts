@@ -81,6 +81,19 @@ export interface AeepDispatchReceipt {
 
 export type AeepReservation = { kind: 'reserved' | 'existing'; receipt: AeepDispatchReceipt } | { kind: 'conflict' };
 
+/** Only a trusted, independently observed PR may be bound. No execution or completion authority. */
+export interface AeepPrObservation {
+  dispatchKey: string;
+  payloadSha256: string;
+  jobId: string;
+  repository: string;
+  baseSha: string;
+  headSha: string;
+  pullRequestNumber: number;
+}
+
+export type AeepPrBindingResult = 'bound' | 'existing' | 'conflict' | 'missing';
+
 export interface JobLedgerPort {
   /** Writes a `queued` row and returns its id. Throws when the write fails, so the caller can refuse the job. */
   record(key: string, input: JobRecordInput): string;
@@ -133,6 +146,8 @@ const LATER_COLUMNS: ReadonlyArray<[name: string, definition: string]> = [
   ['dispatch_task_hash', 'TEXT'],
   ['dispatch_payload_hash', 'TEXT'],
   ['dispatch_fence', 'INTEGER'],
+  ['dispatch_pr_identity_hash', 'TEXT'],
+  ['dispatch_pr_binding_hash', 'TEXT'],
 ];
 
 const MAX_SUMMARY_CHARS = 200;
@@ -212,7 +227,7 @@ export class SqliteJobLedger implements JobLedgerPort {
     this.db.pragma('busy_timeout = 5000');
     this.db.exec(SCHEMA);
     this.addMissingColumns();
-    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_key ON job_ledger (dispatch_key) WHERE dispatch_key IS NOT NULL; CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_task ON job_ledger (dispatch_task_hash) WHERE dispatch_task_hash IS NOT NULL;');
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_key ON job_ledger (dispatch_key) WHERE dispatch_key IS NOT NULL; CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_task ON job_ledger (dispatch_task_hash) WHERE dispatch_task_hash IS NOT NULL; CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_pr ON job_ledger (dispatch_pr_identity_hash) WHERE dispatch_pr_identity_hash IS NOT NULL;');
     this.now = options.now ?? (() => new Date());
     this.newId = options.newId ?? (() => `job-${randomUUID()}`);
   }
@@ -254,6 +269,32 @@ export class SqliteJobLedger implements JobLedgerPort {
       this.db.prepare("UPDATE job_ledger SET state = 'quarantined', dispatch_key = ?, dispatch_task_hash = ?, dispatch_payload_hash = ?, dispatch_fence = ? WHERE id = ?")
         .run(input.key, taskHash, input.payloadSha256, input.fence, id);
       return { kind: 'reserved', receipt: { dispatchKey: input.key, payloadSha256: input.payloadSha256, jobId: id, state: 'quarantined' } };
+    }).immediate();
+  }
+
+  /** Internal observation storage only. The trusted caller must independently verify the exact remote PR.
+   * The same PR cannot be attached to a second dispatch, and a binding is never overwritten. */
+  bindAeepPullRequest(input: AeepPrObservation): AeepPrBindingResult {
+    if (!/^[a-f0-9]{64}$/.test(input.dispatchKey) || !/^[a-f0-9]{64}$/.test(input.payloadSha256) ||
+        typeof input.jobId !== 'string' || !input.jobId.trim() || input.jobId.length > 256 ||
+        typeof input.repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(input.repository) || input.repository.length > 256 ||
+        !/^[a-f0-9]{40}$/.test(input.baseSha) || !/^[a-f0-9]{40}$/.test(input.headSha) || input.baseSha === input.headSha ||
+        !Number.isSafeInteger(input.pullRequestNumber) || input.pullRequestNumber < 1)
+      throw new Error('Invalid PR observation');
+    const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const prIdentity = hash(['aeep-pr-identity-v1', input.repository.toLowerCase(), input.pullRequestNumber]);
+    const binding = hash(['aeep-pr-binding-v1', input.dispatchKey, input.payloadSha256, input.jobId, prIdentity, input.baseSha, input.headSha]);
+    return this.db.transaction((): AeepPrBindingResult => {
+      const row = this.db.prepare<[string, string, string], { dispatch_pr_identity_hash: string | null; dispatch_pr_binding_hash: string | null }>(
+        "SELECT dispatch_pr_identity_hash, dispatch_pr_binding_hash FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined'",
+      ).get(input.jobId, input.dispatchKey, input.payloadSha256);
+      if (!row) return 'missing';
+      if (row.dispatch_pr_identity_hash !== null || row.dispatch_pr_binding_hash !== null)
+        return row.dispatch_pr_identity_hash === prIdentity && row.dispatch_pr_binding_hash === binding ? 'existing' : 'conflict';
+      if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_identity_hash = ?').get(prIdentity)) return 'conflict';
+      const changed = this.db.prepare('UPDATE job_ledger SET dispatch_pr_identity_hash = ?, dispatch_pr_binding_hash = ? WHERE id = ? AND dispatch_pr_identity_hash IS NULL AND dispatch_pr_binding_hash IS NULL')
+        .run(prIdentity, binding, input.jobId).changes;
+      return changed === 1 ? 'bound' : 'conflict';
     }).immediate();
   }
 
