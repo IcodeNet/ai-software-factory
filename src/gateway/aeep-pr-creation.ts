@@ -31,10 +31,10 @@ export class AeepPrCreation {
       };
       const permitted = async () => !signal?.aborted && bound() &&
         await this.authority.permitsCreation(dispatch, intent, signal) === true && !signal?.aborted && bound();
-      if (!await permitted()) return 'denied';
+      if (!await permitted() || signal?.aborted) return 'denied';
       const reservation = this.ledger.reserveAeepPrAttempt(intent);
       if (reservation === 'conflict' || reservation === 'already-bound') return reservation;
-      if (reservation !== 'reserved' || !await permitted() || !this.ledger.isAeepPrAttemptPending(intent)) return 'unresolved';
+      if (reservation !== 'reserved' || !await permitted() || signal?.aborted || !this.ledger.isAeepPrAttemptPending(intent)) return 'unresolved';
       await this.receiver.createOnce(dispatch, intent, signal);
       // Even a clean return is not proof of provider state. Never retry; reconcile by independent read.
       return 'unresolved';

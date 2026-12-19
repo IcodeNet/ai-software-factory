@@ -67,3 +67,33 @@ describe('AEEP one-shot PR effect orchestration', () => {
     } finally { ledger.close(); }
   });
 });
+
+it('does not reserve after cancellation arrives between initial grant and reservation', async () => {
+  const { ledger, permitsCreation, createOnce, creation } = fixture();
+  try {
+    const controller = new AbortController();
+    permitsCreation.mockImplementationOnce(() => {
+      queueMicrotask(() => queueMicrotask(() => controller.abort()));
+      return Promise.resolve(true);
+    });
+    expect(await creation.attempt(dispatch, 'job-1', commit, controller.signal)).toBe('denied');
+    expect(createOnce).not.toHaveBeenCalled();
+    expect(await creation.attempt(dispatch, 'job-1', commit)).toBe('unresolved');
+    expect(createOnce).toHaveBeenCalledTimes(1);
+  } finally { ledger.close(); }
+});
+
+it('does not invoke the effect after cancellation arrives between final grant and invocation', async () => {
+  const { ledger, permitsCreation, createOnce, creation } = fixture();
+  try {
+    const controller = new AbortController();
+    permitsCreation.mockResolvedValueOnce(true).mockImplementationOnce(() => {
+      queueMicrotask(() => queueMicrotask(() => controller.abort()));
+      return Promise.resolve(true);
+    });
+    expect(await creation.attempt(dispatch, 'job-1', commit, controller.signal)).toBe('unresolved');
+    expect(createOnce).not.toHaveBeenCalled();
+    expect(await creation.attempt(dispatch, 'job-1', commit)).toBe('unresolved');
+    expect(createOnce).not.toHaveBeenCalled();
+  } finally { ledger.close(); }
+});
