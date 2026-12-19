@@ -52,7 +52,7 @@ Quoting every word means user text can never be read as FTS5 syntax.
 ## Pragmas
 
 - `journal_mode`: `WAL` by default. `DELETE` when `SQLITE_JOURNAL_MODE=DELETE`, which the Bicep sets for Azure Files. SMB shares do not support the shared memory WAL needs.
-- `synchronous = NORMAL`, `busy_timeout = 5000`.
+- Memory lesson store: `synchronous = NORMAL`. Job ledger: `synchronous = EXTRA` (FULL durability plus rollback-journal directory sync in DELETE mode); `busy_timeout = 5000` for both. The ledger verifies the actual selected journal and synchronous settings on its own connection and fails closed if unavailable.
 
 
 ### AEEP dispatch reservation (Factory issue #35)
@@ -68,3 +68,5 @@ A nullable `dispatch_pr_attempt_hash` is a one-shot pre-effect marker on the res
 The unmounted `AeepPrCreation` orchestrator reserves before effect invocation, rechecks authority after the durable marker, and permits no automatic repeat even if the request throws or the authority expires before invocation. Its receiver port requires independent atomic current resource-side enforcement; a generic provider CLI or preflight check does not satisfy that contract. A clean effect return is still unresolved until the independent read-only PR observer verifies and binds the exact receipt. No real receiver is configured or invoked in production.
 
 Immediately after the final awaited authority check, the orchestrator reobserves that the exact attempt is still pending and no PR binding exists; if independent reconciliation bound it during the await, it refuses the receiver call. This local observation does not close a cross-process or external-provider race, which the required receiving-side create-once/fencing boundary must enforce.
+
+The job ledger commits the attempt, dispatch and binding with `synchronous=EXTRA`, not the lesson store's `NORMAL` mode. WAL receives the FULL commit sync; DELETE receives the additional directory sync. This assumes a local durable filesystem and storage stack that honours sync. In-memory databases exist only for fixtures and cannot provide durability. No test simulates actual storage power loss; production volume and resource-side create-once acceptance remain required.

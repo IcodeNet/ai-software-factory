@@ -228,9 +228,21 @@ export class SqliteJobLedger implements JobLedgerPort {
   constructor(dbPath: string, options: JobLedgerOptions = {}) {
     if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
     this.db = new Database(dbPath);
-    this.db.pragma(`journal_mode = ${options.journalMode ?? 'WAL'}`);
-    this.db.pragma('synchronous = NORMAL');
-    this.db.pragma('busy_timeout = 5000');
+    const requestedJournal = options.journalMode ?? 'WAL';
+    try {
+      const actualJournal = this.db.pragma(`journal_mode = ${requestedJournal}`, { simple: true });
+      if (actualJournal !== requestedJournal.toLowerCase() && !(dbPath === ':memory:' && actualJournal === 'memory'))
+        throw new Error('Job ledger journal mode unavailable');
+      // The effect marker must survive power loss before an external operation can be attempted.
+      // EXTRA includes FULL sync and also syncs the rollback journal directory on DELETE commits.
+      this.db.pragma('synchronous = EXTRA');
+      if (this.db.pragma('synchronous', { simple: true }) !== 3)
+        throw new Error('Job ledger durable sync unavailable');
+      this.db.pragma('busy_timeout = 5000');
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
     this.db.exec(SCHEMA);
     this.addMissingColumns();
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_key ON job_ledger (dispatch_key) WHERE dispatch_key IS NOT NULL; CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_task ON job_ledger (dispatch_task_hash) WHERE dispatch_task_hash IS NOT NULL; CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_pr ON job_ledger (dispatch_pr_identity_hash) WHERE dispatch_pr_identity_hash IS NOT NULL;');

@@ -510,6 +510,16 @@ describe('AEEP exact PR binding', () => {
 });
 
 describe('AEEP durable one-shot PR attempt', () => {
+  it.each(['WAL', 'DELETE'] as const)('should keep durable sync on the actual %s ledger connection', (journalMode) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-pr-durability-'));
+    const dbPath = path.join(dir, 'ledger.db');
+    const ledger = new SqliteJobLedger(dbPath, { journalMode });
+    try {
+      expect(ledger['db'].pragma('journal_mode', { simple: true })).toBe(journalMode.toLowerCase());
+      expect(ledger['db'].pragma('synchronous', { simple: true })).toBe(3);
+    } finally { ledger.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   const identity = { taskId: 'attempt-task', fence: 1, payloadSha256: 'a'.repeat(64),
     key: createHash('sha256').update(JSON.stringify(['aeep-dispatch-v1', 'attempt-task', 1])).digest('hex') };
   const input = { dispatchKey: identity.key, payloadSha256: identity.payloadSha256, jobId: 'job-1',
