@@ -111,6 +111,92 @@ describe('GitWorkspace', () => {
     await workspace.remove(workspacePath);
   });
 
+  it('publishes an exact AEEP commit only into an absent generation ref, never overwriting it', async () => {
+    const workspacePath = path.join(clone, '.worktrees', 'aeep-once');
+    await workspace.create(workspacePath, 'aeep-local/once');
+    const base = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    fs.writeFileSync(path.join(workspacePath, 'once.txt'), 'first');
+    await workspace.commitAll(workspacePath, 'first');
+    const first = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    const key = '8'.repeat(64);
+    expect(await workspace.publishAeepCreateOnly(workspacePath, key, base, first, async () => false)).toBe('denied');
+    expect((await git(['ls-remote', '--heads', 'origin', 'refs/heads/aeep/' + key], clone)).stdout).toBe('');
+    expect(await workspace.publishAeepCreateOnly(workspacePath, key, base, first, async () => true)).toBe('observed');
+    fs.writeFileSync(path.join(workspacePath, 'once.txt'), 'second');
+    await workspace.commitAll(workspacePath, 'second');
+    const second = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    expect(await workspace.publishAeepCreateOnly(workspacePath, key, base, second, async () => true)).toBe('occupied');
+    expect((await git(['ls-remote', '--heads', 'origin', 'refs/heads/aeep/' + key], clone)).stdout).toContain(first);
+    expect(await workspace.publishAeepCreateOnly(workspacePath, '9'.repeat(64), base, first, async () => true)).toBe('denied');
+    await workspace.remove(workspacePath);
+  });
+
+  it('treats revoked authority after an accepted AEEP publication as uncertain, never retries', async () => {
+    const workspacePath = path.join(clone, '.worktrees', 'aeep-uncertain');
+    await workspace.create(workspacePath, 'aeep-local/uncertain');
+    const base = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    fs.writeFileSync(path.join(workspacePath, 'uncertain.txt'), 'first');
+    await workspace.commitAll(workspacePath, 'first');
+    const head = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    let calls = 0;
+    const key = 'a'.repeat(64);
+    expect(await workspace.publishAeepCreateOnly(workspacePath, key, base, head, async () => ++calls === 1)).toBe('uncertain');
+    expect(calls).toBe(2);
+    expect(await workspace.publishAeepCreateOnly(workspacePath, key, base, head, async () => { throw new Error('must not retry'); })).toBe('occupied');
+    await workspace.remove(workspacePath);
+  });
+
+  it('rejects a target ref created concurrently after preflight; the receiving ref is not overwritten', async () => {
+    const workspacePath = path.join(clone, '.worktrees', 'aeep-race');
+    await workspace.create(workspacePath, 'aeep-local/race');
+    const base = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    fs.writeFileSync(path.join(workspacePath, 'race.txt'), 'candidate');
+    await workspace.commitAll(workspacePath, 'candidate');
+    const head = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    const key = 'b'.repeat(64), ref = 'refs/heads/aeep/' + key;
+    expect(await workspace.publishAeepCreateOnly(workspacePath, key, base, head, async () => {
+      await git(['update-ref', ref, base], path.join(root, 'origin.git'));
+      return true;
+    })).toBe('uncertain');
+    const remote = (await git(['ls-remote', '--heads', 'origin', ref], clone)).stdout;
+    expect(remote).toContain(base);
+    expect(remote).not.toContain(head);
+    await workspace.remove(workspacePath);
+  });
+
+  it('does not follow tags, invoke a local pre-push hook, or publish to a different configured push URL', async () => {
+    const workspacePath = path.join(clone, '.worktrees', 'aeep-config');
+    await workspace.create(workspacePath, 'aeep-local/config');
+    const base = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    fs.writeFileSync(path.join(workspacePath, 'config.txt'), 'candidate');
+    await workspace.commitAll(workspacePath, 'candidate');
+    const head = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    const key = 'c'.repeat(64), ref = 'refs/heads/aeep/' + key;
+    const other = path.join(root, 'other.git');
+    const hook = path.join(clone, '.git', 'hooks', 'pre-push');
+    const marker = path.join(root, 'hook-ran');
+    try {
+      await git(['init', '--bare', '-b', 'main', other], root);
+      await git(['config', 'remote.origin.pushurl', other], clone);
+      expect(await workspace.publishAeepCreateOnly(workspacePath, key, base, head, async () => true)).toBe('denied');
+      expect((await git(['show-ref'], other).catch(() => ({ stdout: '' }))).stdout).toBe('');
+      await git(['config', '--unset', 'remote.origin.pushurl'], clone);
+      await git(['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'tag', '-a', 'aeep-unapproved-tag', '-m', 'not authorised', head], workspacePath);
+      await git(['config', 'push.followTags', 'true'], clone);
+      fs.writeFileSync(hook, '#!/bin/sh\ntouch "' + marker + '"\nexit 1\n', { mode: 0o755 });
+      expect(await workspace.publishAeepCreateOnly(workspacePath, key, base, head, async () => true)).toBe('observed');
+      expect((await git(['ls-remote', '--tags', 'origin'], clone)).stdout).not.toContain('aeep-unapproved-tag');
+      expect(fs.existsSync(marker)).toBe(false);
+      expect((await git(['ls-remote', '--heads', 'origin', ref], clone)).stdout).toContain(head);
+    } finally {
+      await git(['config', '--unset-all', 'remote.origin.pushurl'], clone).catch(() => undefined);
+      await git(['config', '--unset', 'push.followTags'], clone).catch(() => undefined);
+      await git(['tag', '-d', 'aeep-unapproved-tag'], clone).catch(() => undefined);
+      fs.rmSync(hook, { force: true });
+      await workspace.remove(workspacePath);
+    }
+  });
+
   it('should clone the repository when the repo path is empty and a URL is given', async () => {
     const target = path.join(root, 'fresh', 'target');
     const fresh = new GitWorkspace({ repoPath: target, baseBranch: 'main', provider: 'none' }, runCommand);
