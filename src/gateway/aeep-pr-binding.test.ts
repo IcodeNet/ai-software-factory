@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { AeepPrBinding, type ObservedPullRequest } from './aeep-pr-binding';
+import { GithubAeepPrObserver } from './aeep-github-pr-observer';
 import { parseAeepDispatch } from './aeep-receipt';
 import { SqliteJobLedger } from '../ledger/job-ledger';
 
@@ -63,4 +64,21 @@ describe('AEEP read-only exact PR reconciliation', () => {
       expect(await binding.reconcile(dispatch, 'job-1', commit)).toBe('bound');
     } finally { ledger.close(); }
   });
+});
+
+it('binds only the exact authenticated provider observation to an inert receipt', async () => {
+  const { ledger, permitsRead } = fixture();
+  try {
+    let candidate = 'c'.repeat(40);
+    const provider = new GithubAeepPrObserver({ repository: order.repository, headRef: remote.headRef,
+      token: 'fixture-only', fetchImpl: async () => new Response(JSON.stringify([{ number: remote.number, state: 'open',
+        head: { repo: { full_name: order.repository }, ref: remote.headRef.slice('refs/heads/'.length), sha: candidate },
+        base: { repo: { full_name: order.repository }, sha: order.baseSha } }])) });
+    const binding = new AeepPrBinding(ledger, { permitsRead }, provider);
+    expect(await binding.reconcile(dispatch, 'job-1', commit)).toBe('unresolved');
+    candidate = commit;
+    expect(await binding.reconcile(dispatch, 'job-1', commit)).toBe('bound');
+    expect(await binding.reconcile(dispatch, 'job-1', commit)).toBe('existing');
+    expect(ledger.statusAeepDispatch('job-1')).toMatchObject({ state: 'quarantined' });
+  } finally { ledger.close(); }
 });
