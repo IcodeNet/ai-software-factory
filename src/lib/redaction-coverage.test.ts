@@ -78,6 +78,7 @@ const TEXT_COLUMNS: Record<string, Redacted | Safe> = {
   'gates.workflow_id': { safe: 'workflow id from code' },
   'job_ledger.dispatch_key': { safe: 'validated hash of task identity and fence' },
   'job_ledger.dispatch_task_hash': { safe: 'hash of task identity, never raw task ID' },
+  'job_ledger.dispatch_pr_attempt_hash': { safe: 'hash of exact one-shot dispatch/job/repository/commit tuple' },
   'job_ledger.dispatch_pr_identity_hash': { safe: 'hash of canonical repository and PR number' },
   'job_ledger.dispatch_pr_binding_hash': { safe: 'hash of exact dispatch/job/PR/commit tuple' },
   'job_ledger.dispatch_payload_hash': { safe: 'validated SHA-256 digest, never raw payload' },

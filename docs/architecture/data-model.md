@@ -52,7 +52,7 @@ Quoting every word means user text can never be read as FTS5 syntax.
 ## Pragmas
 
 - `journal_mode`: `WAL` by default. `DELETE` when `SQLITE_JOURNAL_MODE=DELETE`, which the Bicep sets for Azure Files. SMB shares do not support the shared memory WAL needs.
-- `synchronous = NORMAL`, `busy_timeout = 5000`.
+- Memory lesson store: `synchronous = NORMAL`. Job ledger: `synchronous = EXTRA` (FULL durability plus rollback-journal directory sync in DELETE mode); `busy_timeout = 5000` for both. The ledger verifies the actual selected journal and synchronous settings on its own connection and fails closed if unavailable.
 
 
 ### AEEP dispatch reservation (Factory issue #35)
@@ -62,3 +62,11 @@ The existing job ledger can reserve an immutable dispatch identity with an immed
 The quarantined state also prevents automatic execution by a pre-change gateway binary. Do not downgrade against a database containing reservations: older retention logic may delete reserved identities. No production migration is authorised by this change.
 
 The AEEP job-to-PR binding adds nullable `dispatch_pr_identity_hash` and `dispatch_pr_binding_hash` to the same ledger and a unique partial index on the PR identity. Only exact previously reserved jobs may receive an immutable independently observed PR tuple; an exact re-observation is idempotent and a conflicting tuple is refused. No raw repository or PR content is stored and reservations remain quarantined. See [the receipt receiver and binding boundary](aeep-receipt-receiver.md).
+
+A nullable `dispatch_pr_attempt_hash` is a one-shot pre-effect marker on the reservation, added before any future authorised PR creation. An immediate SQLite transaction permits exactly one reservation for the precise dispatch, job, repository and base/head tuple. A repeated marker is uncertain (including a crash before any remote call), not a permission to retry; an existing binding blocks another attempt. Reconciliation refuses an observed commit that conflicts with the original attempt. The marker contains only a versioned digest, is retained with the inert receipt and never activates a generic worker. No actual provider mutation or current effect-authority grant is supplied by this ledger method; a trusted resource-side boundary must enforce approval before any real mutation. Missing PR observations remain unresolved and a human-governed reconciliation path is required for uncertain outcomes.
+
+The unmounted `AeepPrCreation` orchestrator reserves before effect invocation, rechecks authority after the durable marker, and permits no automatic repeat even if the request throws or the authority expires before invocation. Its receiver port requires independent atomic current resource-side enforcement; a generic provider CLI or preflight check does not satisfy that contract. A clean effect return is still unresolved until the independent read-only PR observer verifies and binds the exact receipt. No real receiver is configured or invoked in production.
+
+Immediately after the final awaited authority check, the orchestrator reobserves that the exact attempt is still pending and no PR binding exists; if independent reconciliation bound it during the await, it refuses the receiver call. This local observation does not close a cross-process or external-provider race, which the required receiving-side create-once/fencing boundary must enforce.
+
+The job ledger commits the attempt, dispatch and binding with `synchronous=EXTRA`, not the lesson store's `NORMAL` mode. WAL receives the FULL commit sync; DELETE receives the additional directory sync. This assumes a local durable filesystem and storage stack that honours sync. In-memory databases exist only for fixtures and cannot provide durability. No test simulates actual storage power loss; production volume and resource-side create-once acceptance remain required.

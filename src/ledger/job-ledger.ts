@@ -81,16 +81,21 @@ export interface AeepDispatchReceipt {
 
 export type AeepReservation = { kind: 'reserved' | 'existing'; receipt: AeepDispatchReceipt } | { kind: 'conflict' };
 
-/** Only a trusted, independently observed PR may be bound. No execution or completion authority. */
-export interface AeepPrObservation {
+/** Exact intended PR tuple. This identity is neither effect nor completion authority. */
+export interface AeepPrIntent {
   dispatchKey: string;
   payloadSha256: string;
   jobId: string;
   repository: string;
   baseSha: string;
   headSha: string;
+}
+
+export interface AeepPrObservation extends AeepPrIntent {
   pullRequestNumber: number;
 }
+
+export type AeepPrAttemptResult = 'reserved' | 'uncertain' | 'already-bound' | 'conflict' | 'missing';
 
 export type AeepPrBindingResult = 'bound' | 'existing' | 'conflict' | 'missing';
 
@@ -146,6 +151,7 @@ const LATER_COLUMNS: ReadonlyArray<[name: string, definition: string]> = [
   ['dispatch_task_hash', 'TEXT'],
   ['dispatch_payload_hash', 'TEXT'],
   ['dispatch_fence', 'INTEGER'],
+  ['dispatch_pr_attempt_hash', 'TEXT'],
   ['dispatch_pr_identity_hash', 'TEXT'],
   ['dispatch_pr_binding_hash', 'TEXT'],
 ];
@@ -222,9 +228,21 @@ export class SqliteJobLedger implements JobLedgerPort {
   constructor(dbPath: string, options: JobLedgerOptions = {}) {
     if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
     this.db = new Database(dbPath);
-    this.db.pragma(`journal_mode = ${options.journalMode ?? 'WAL'}`);
-    this.db.pragma('synchronous = NORMAL');
-    this.db.pragma('busy_timeout = 5000');
+    const requestedJournal = options.journalMode ?? 'WAL';
+    try {
+      const actualJournal = this.db.pragma(`journal_mode = ${requestedJournal}`, { simple: true });
+      if (actualJournal !== requestedJournal.toLowerCase() && !(dbPath === ':memory:' && actualJournal === 'memory'))
+        throw new Error('Job ledger journal mode unavailable');
+      // The effect marker must survive power loss before an external operation can be attempted.
+      // EXTRA includes FULL sync and also syncs the rollback journal directory on DELETE commits.
+      this.db.pragma('synchronous = EXTRA');
+      if (this.db.pragma('synchronous', { simple: true }) !== 3)
+        throw new Error('Job ledger durable sync unavailable');
+      this.db.pragma('busy_timeout = 5000');
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
     this.db.exec(SCHEMA);
     this.addMissingColumns();
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_key ON job_ledger (dispatch_key) WHERE dispatch_key IS NOT NULL; CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_task ON job_ledger (dispatch_task_hash) WHERE dispatch_task_hash IS NOT NULL; CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_pr ON job_ledger (dispatch_pr_identity_hash) WHERE dispatch_pr_identity_hash IS NOT NULL;');
@@ -272,23 +290,58 @@ export class SqliteJobLedger implements JobLedgerPort {
     }).immediate();
   }
 
+  /** A durable one-shot marker, recorded BEFORE a trusted worker attempts PR creation.
+   * Re-reading a marker is uncertain, not permission to submit again. The caller must enforce
+   * current resource-side mutation authority separately; this method does not grant it. */
+  reserveAeepPrAttempt(input: AeepPrIntent): AeepPrAttemptResult {
+    const attemptHash = this.aeepPrAttemptHash(input);
+    return this.db.transaction((): AeepPrAttemptResult => {
+      const row = this.db.prepare<[string, string, string], { dispatch_pr_attempt_hash: string | null; dispatch_pr_binding_hash: string | null }>(
+        "SELECT dispatch_pr_attempt_hash, dispatch_pr_binding_hash FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined'",
+      ).get(input.jobId, input.dispatchKey, input.payloadSha256);
+      if (!row) return 'missing';
+      if (row.dispatch_pr_attempt_hash !== null && row.dispatch_pr_attempt_hash !== attemptHash) return 'conflict';
+      if (row.dispatch_pr_binding_hash !== null) return 'already-bound';
+      if (row.dispatch_pr_attempt_hash !== null) return 'uncertain';
+      const changed = this.db.prepare('UPDATE job_ledger SET dispatch_pr_attempt_hash = ? WHERE id = ? AND dispatch_pr_attempt_hash IS NULL AND dispatch_pr_binding_hash IS NULL')
+        .run(attemptHash, input.jobId).changes;
+      return changed === 1 ? 'reserved' : 'uncertain';
+    }).immediate();
+  }
+
+  /** Current local observation only; the receiver still needs its own resource-side atomic fence. */
+  isAeepPrAttemptPending(input: AeepPrIntent): boolean {
+    const attemptHash = this.aeepPrAttemptHash(input);
+    return this.db.prepare("SELECT 1 FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined' AND dispatch_pr_attempt_hash = ? AND dispatch_pr_binding_hash IS NULL")
+      .get(input.jobId, input.dispatchKey, input.payloadSha256, attemptHash) !== undefined;
+  }
+
+  private aeepPrAttemptHash(input: AeepPrIntent): string {
+    if (!/^[a-f0-9]{64}$/.test(input.dispatchKey) || !/^[a-f0-9]{64}$/.test(input.payloadSha256) ||
+        typeof input.jobId !== 'string' || !input.jobId.trim() || input.jobId.length > 256 ||
+        typeof input.repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(input.repository) || input.repository.length > 200 ||
+        input.repository.split('/').some(s => s === '.' || s === '..') ||
+        !/^[a-f0-9]{40}$/.test(input.baseSha) || !/^[a-f0-9]{40}$/.test(input.headSha) || input.baseSha === input.headSha)
+      throw new Error('Invalid PR attempt identity');
+    return createHash('sha256').update(JSON.stringify(['aeep-pr-attempt-v1', input.dispatchKey,
+      input.payloadSha256, input.jobId, input.repository.toLowerCase(), input.baseSha, input.headSha])).digest('hex');
+  }
+
   /** Internal observation storage only. The trusted caller must independently verify the exact remote PR.
    * The same PR cannot be attached to a second dispatch, and a binding is never overwritten. */
   bindAeepPullRequest(input: AeepPrObservation): AeepPrBindingResult {
-    if (!/^[a-f0-9]{64}$/.test(input.dispatchKey) || !/^[a-f0-9]{64}$/.test(input.payloadSha256) ||
-        typeof input.jobId !== 'string' || !input.jobId.trim() || input.jobId.length > 256 ||
-        typeof input.repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(input.repository) || input.repository.length > 256 ||
-        !/^[a-f0-9]{40}$/.test(input.baseSha) || !/^[a-f0-9]{40}$/.test(input.headSha) || input.baseSha === input.headSha ||
-        !Number.isSafeInteger(input.pullRequestNumber) || input.pullRequestNumber < 1)
+    const attemptHash = this.aeepPrAttemptHash(input);
+    if (!Number.isSafeInteger(input.pullRequestNumber) || input.pullRequestNumber < 1)
       throw new Error('Invalid PR observation');
     const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
     const prIdentity = hash(['aeep-pr-identity-v1', input.repository.toLowerCase(), input.pullRequestNumber]);
     const binding = hash(['aeep-pr-binding-v1', input.dispatchKey, input.payloadSha256, input.jobId, prIdentity, input.baseSha, input.headSha]);
     return this.db.transaction((): AeepPrBindingResult => {
-      const row = this.db.prepare<[string, string, string], { dispatch_pr_identity_hash: string | null; dispatch_pr_binding_hash: string | null }>(
-        "SELECT dispatch_pr_identity_hash, dispatch_pr_binding_hash FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined'",
+      const row = this.db.prepare<[string, string, string], { dispatch_pr_attempt_hash: string | null; dispatch_pr_identity_hash: string | null; dispatch_pr_binding_hash: string | null }>(
+        "SELECT dispatch_pr_attempt_hash, dispatch_pr_identity_hash, dispatch_pr_binding_hash FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined'",
       ).get(input.jobId, input.dispatchKey, input.payloadSha256);
       if (!row) return 'missing';
+      if (row.dispatch_pr_attempt_hash !== null && row.dispatch_pr_attempt_hash !== attemptHash) return 'conflict';
       if (row.dispatch_pr_identity_hash !== null || row.dispatch_pr_binding_hash !== null)
         return row.dispatch_pr_identity_hash === prIdentity && row.dispatch_pr_binding_hash === binding ? 'existing' : 'conflict';
       if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_identity_hash = ?').get(prIdentity)) return 'conflict';
