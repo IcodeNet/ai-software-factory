@@ -74,3 +74,35 @@ it('returns on cancellation and retains admission until a non-cooperative provid
     expect(runner).toHaveBeenCalledTimes(2);
   } finally { settle(result()); ledger.close(); }
 });
+
+it('does not persist if cancellation arrives after final read authority resolves', async () => {
+  const runner = vi.fn<CommandRunner>().mockResolvedValue(result());
+  const { ledger, host, permitsRead } = fixture(runner);
+  try {
+    const controller = new AbortController();
+    permitsRead.mockResolvedValueOnce(true).mockImplementationOnce(() => {
+      queueMicrotask(() => queueMicrotask(() => controller.abort()));
+      return Promise.resolve(true);
+    });
+    expect(await host.reconcile(controller.signal)).toBe('unresolved');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(await host.reconcile()).toBe('bound');
+  } finally { ledger.close(); }
+});
+
+it('returns unresolved after the host deadline even if a provider read does not settle', async () => {
+  let settle: (value: RunResult) => void = () => undefined;
+  const runner = vi.fn<CommandRunner>().mockImplementationOnce(() => new Promise<RunResult>(resolve => { settle = resolve; }))
+    .mockResolvedValue(result());
+  const { ledger, host } = fixture(runner, 30);
+  const keepAlive = setTimeout(() => undefined, 1000);
+  try {
+    expect(await host.reconcile()).toBe('unresolved');
+    expect(await host.reconcile()).toBe('unresolved');
+    // Admission remains occupied, even when the provider ignores timeout.
+    expect(runner).toHaveBeenCalledTimes(1);
+    settle(result());
+    await new Promise(resolve => setImmediate(resolve));
+    expect(await host.reconcile()).toBe('bound');
+  } finally { clearTimeout(keepAlive); settle(result()); ledger.close(); }
+});
