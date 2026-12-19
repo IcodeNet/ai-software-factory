@@ -43,6 +43,20 @@ describe('AEEP one-shot PR effect orchestration', () => {
     } finally { ledger.close(); }
   });
 
+  it('should not invoke the receiver when reconciliation binds the PR during the final authority check', async () => {
+    const { ledger, permitsCreation, createOnce, creation } = fixture();
+    try {
+      permitsCreation.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+        expect(ledger.bindAeepPullRequest({ dispatchKey: dispatch.key, payloadSha256: dispatch.payloadSha256,
+          jobId: 'job-1', repository: order.repository, baseSha: order.baseSha, headSha: commit, pullRequestNumber: 12 })).toBe('bound');
+        return true;
+      });
+      expect(await creation.attempt(dispatch, 'job-1', commit)).toBe('unresolved');
+      expect(await creation.attempt(dispatch, 'job-1', commit)).toBe('already-bound');
+      expect(createOnce).not.toHaveBeenCalled();
+    } finally { ledger.close(); }
+  });
+
   it('should leave a failed request unresolved and never retry it', async () => {
     const { ledger, createOnce, creation } = fixture();
     try {

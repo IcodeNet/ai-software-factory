@@ -13,7 +13,7 @@ export interface AeepPrEffectReceiver {
 
 /** A one-shot orchestration boundary. Any reserved attempt is uncertain until the separate read-only observer binds it. */
 export class AeepPrCreation {
-  constructor(private readonly ledger: Pick<SqliteJobLedger, 'lookupAeepDispatch' | 'reserveAeepPrAttempt'>,
+  constructor(private readonly ledger: Pick<SqliteJobLedger, 'lookupAeepDispatch' | 'reserveAeepPrAttempt' | 'isAeepPrAttemptPending'>,
     private readonly authority: AeepPrEffectAuthority, private readonly receiver: AeepPrEffectReceiver) {}
 
   async attempt(input: unknown, jobId: string, headSha: string, signal?: AbortSignal):
@@ -34,7 +34,7 @@ export class AeepPrCreation {
       if (!await permitted()) return 'denied';
       const reservation = this.ledger.reserveAeepPrAttempt(intent);
       if (reservation === 'conflict' || reservation === 'already-bound') return reservation;
-      if (reservation !== 'reserved' || !await permitted()) return 'unresolved';
+      if (reservation !== 'reserved' || !await permitted() || !this.ledger.isAeepPrAttemptPending(intent)) return 'unresolved';
       await this.receiver.createOnce(dispatch, intent, signal);
       // Even a clean return is not proof of provider state. Never retry; reconcile by independent read.
       return 'unresolved';

@@ -297,6 +297,13 @@ export class SqliteJobLedger implements JobLedgerPort {
     }).immediate();
   }
 
+  /** Current local observation only; the receiver still needs its own resource-side atomic fence. */
+  isAeepPrAttemptPending(input: AeepPrIntent): boolean {
+    const attemptHash = this.aeepPrAttemptHash(input);
+    return this.db.prepare("SELECT 1 FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined' AND dispatch_pr_attempt_hash = ? AND dispatch_pr_binding_hash IS NULL")
+      .get(input.jobId, input.dispatchKey, input.payloadSha256, attemptHash) !== undefined;
+  }
+
   private aeepPrAttemptHash(input: AeepPrIntent): string {
     if (!/^[a-f0-9]{64}$/.test(input.dispatchKey) || !/^[a-f0-9]{64}$/.test(input.payloadSha256) ||
         typeof input.jobId !== 'string' || !input.jobId.trim() || input.jobId.length > 256 ||
