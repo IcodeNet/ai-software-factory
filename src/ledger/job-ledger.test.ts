@@ -298,7 +298,7 @@ describe('SqliteJobLedger job_key index', () => {
     makeLedger(file);
     const reader = new Database(file, { readonly: true });
 
-    expect(reader.prepare(INDEX_NAMES).all()).toEqual([{ name: 'job_ledger_dispatch_key' }, { name: 'job_ledger_dispatch_task' }, { name: 'job_ledger_key' }, { name: 'job_ledger_state' }]);
+    expect(reader.prepare(INDEX_NAMES).all()).toEqual([{ name: 'job_ledger_dispatch_key' }, { name: 'job_ledger_dispatch_pr' }, { name: 'job_ledger_dispatch_task' }, { name: 'job_ledger_key' }, { name: 'job_ledger_state' }]);
     reader.close();
   });
 
@@ -312,7 +312,7 @@ describe('SqliteJobLedger job_key index', () => {
     const ledger = makeLedger(file);
     const reader = new Database(file, { readonly: true });
 
-    expect(reader.prepare(INDEX_NAMES).all()).toEqual([{ name: 'job_ledger_dispatch_key' }, { name: 'job_ledger_dispatch_task' }, { name: 'job_ledger_key' }, { name: 'job_ledger_state' }]);
+    expect(reader.prepare(INDEX_NAMES).all()).toEqual([{ name: 'job_ledger_dispatch_key' }, { name: 'job_ledger_dispatch_pr' }, { name: 'job_ledger_dispatch_task' }, { name: 'job_ledger_key' }, { name: 'job_ledger_state' }]);
     expect(ledger.latestHeld(10)).toMatchObject({ total: 1, jobs: [{ id: 'job-old', key: 'PROJ-9' }] });
     reader.close();
   });
@@ -460,6 +460,51 @@ describe('AEEP durable receipt reservation', () => {
     try {
       expect(reopened.statusAeepDispatch('job-a')).toMatchObject({ jobId: 'job-a', state: 'quarantined' });
       expect(reopened.recover()).toEqual({ requeued: [], abandoned: [] });
+    } finally { reopened.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('AEEP exact PR binding', () => {
+  const identity = (taskId: string) => ({ taskId, fence: 1, payloadSha256: 'a'.repeat(64),
+    key: createHash('sha256').update(JSON.stringify(['aeep-dispatch-v1', taskId, 1])).digest('hex') });
+  const observation = (taskId: string, jobId: string) => ({ dispatchKey: identity(taskId).key,
+    payloadSha256: 'a'.repeat(64), jobId, repository: 'example/widgets', baseSha: 'b'.repeat(40),
+    headSha: 'c'.repeat(40), pullRequestNumber: 12 });
+
+  it('should bind exactly once and deny mismatched receipts, changed commits and duplicate PR ownership', () => {
+    const ledger = makeLedger();
+    const first = observation('first', 'job-1');
+    expect(ledger.bindAeepPullRequest(first)).toBe('missing');
+    ledger.reserveAeepDispatch(identity('first'));
+    ledger.reserveAeepDispatch(identity('second'));
+    expect(ledger.bindAeepPullRequest({ ...first, payloadSha256: 'd'.repeat(64) })).toBe('missing');
+    expect(() => ledger.bindAeepPullRequest({ ...first, pullRequestNumber: 0 })).toThrow('Invalid PR observation');
+    expect(ledger.bindAeepPullRequest(first)).toBe('bound');
+    expect(ledger.bindAeepPullRequest(first)).toBe('existing');
+    expect(ledger.bindAeepPullRequest({ ...first, headSha: 'd'.repeat(40) })).toBe('conflict');
+    expect(ledger.bindAeepPullRequest({ ...first, pullRequestNumber: 13 })).toBe('conflict');
+    expect(ledger.bindAeepPullRequest({ ...observation('second', 'job-2'), repository: 'EXAMPLE/Widgets' })).toBe('conflict');
+    expect(ledger.claim('job-1')).toBe(false);
+    expect(ledger.statusAeepDispatch('job-1')).toMatchObject({ state: 'quarantined' });
+    expect(ledger.recover()).toEqual({ requeued: [], abandoned: [] });
+  });
+
+  it('should preserve the binding across independent connections and restart', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-pr-binding-'));
+    const dbPath = path.join(dir, 'ledger.db');
+    const first = new SqliteJobLedger(dbPath, { newId: () => 'job-a' });
+    const second = new SqliteJobLedger(dbPath);
+    const input = observation('first', 'job-a');
+    try {
+      first.reserveAeepDispatch(identity('first'));
+      expect(first.bindAeepPullRequest(input)).toBe('bound');
+      expect(second.bindAeepPullRequest(input)).toBe('existing');
+      expect(second.bindAeepPullRequest({ ...input, pullRequestNumber: 13 })).toBe('conflict');
+    } finally { second.close(); first.close(); }
+    const reopened = new SqliteJobLedger(dbPath);
+    try {
+      expect(reopened.bindAeepPullRequest(input)).toBe('existing');
+      expect(reopened.purgeFinished(1)).toBe(0);
     } finally { reopened.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });
