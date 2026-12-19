@@ -47,7 +47,7 @@ export class AeepPrBinding {
           !Number.isSafeInteger(remote.number) || remote.number < 1) return 'unresolved';
       const observation: AeepPrObservation = { dispatchKey: dispatch.key, payloadSha256: dispatch.payloadSha256,
         jobId, repository, baseSha: dispatch.order.baseSha, headSha, pullRequestNumber: remote.number };
-      if (!await permitted()) return 'denied';
+      if (!await permitted() || signal?.aborted) return 'denied';
       return this.ledger.bindAeepPullRequest(observation);
     } catch { return 'unresolved'; }
   }
