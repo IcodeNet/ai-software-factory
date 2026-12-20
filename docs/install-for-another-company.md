@@ -280,7 +280,6 @@ npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && npm ru
 | `401 invalid or missing read token` in the console's Monitor tab | The gateway and the console have different `EVENTS_READ_TOKEN` values. Use the line the page shows in both shells. |
 | A ticket ends held with `BASELINE_RED` | Your own checks already fail on the untouched branch, so no agent started. Fix the repository, or `VERIFY_COMMANDS`. |
 | A branch named `quarantine/<ticket>` | The factory could not finish and kept its work. See [quarantined-branch-triage.md](runbooks/quarantined-branch-triage.md). |
-| `npm test` fails the two `startup-chaos` read-only-folder tests as root | They expect a read-only folder to refuse writes, which a root user can write to anyway. Run the tests as a normal user. |
 | `readyz` stays not ready | The target repository is not available. Check `REPO_PATH` or `REPO_URL` and the `repository` line of `doctor`. |
 
 ## 11. What was run to write this page
