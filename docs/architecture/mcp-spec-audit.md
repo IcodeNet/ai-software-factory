@@ -96,7 +96,7 @@ Built since the first version of this page: the rate limit and the two annotatio
 
 Still to do:
 
-1. **Move to an SDK release that implements `2026-07-28`** (closes M2, M3, M5, M8, m5, the unknown-tool rule and the `listChanged` note in one step). Needs its own decision on whether to keep serving `2025-11-25` clients, since a legacy client cannot reach a server that has dropped `initialize`. That decision would be an ADR, so it is not started here.
+1. **Move to an SDK release that implements `2026-07-28`** (closes M2, M3, M5, M8, m5, the unknown-tool rule and the `listChanged` note in one step). Needs its own decision on whether to keep serving `2025-11-25` clients, since a legacy client cannot reach a server that has dropped `initialize`. That decision is proposed in [ADR 0142](../decisions/0142-mcp-protocol-revision-2026-07-28.md), so the move is not started here.
 2. Cap the size of a returned gateway body. This also needs a decision on the cap and on what a truncated answer says, so it belongs with the ADR above or its own.
 3. Pass `traceparent` through to the gateway (m2), after the tracing export work.
 
