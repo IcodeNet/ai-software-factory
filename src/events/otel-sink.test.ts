@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeMockRunEventInput } from './__mocks__/makeMockRunEventInput.mock';
 import { parseOtlpHeaders } from './otel-headers';
-import { createOtelSink, MAX_RESPONSE_BYTES, MAX_SHUTDOWN_MS, otelSinkFromConfig, tracesUrl, type OtelSinkOptions } from './otel-sink';
+import { createOtelSink, isLocalOrPrivateHost, MAX_RESPONSE_BYTES, MAX_SHUTDOWN_MS, otelSinkFromConfig, tracesUrl, type OtelSinkOptions } from './otel-sink';
 import { fanOutSink } from './sink';
 import type { RunEventInput } from '../ports/run-event';
 
@@ -771,3 +771,135 @@ describe('a partly refused batch', () => {
   });
 });
 
+
+describe('plain http warning', () => {
+  const SECRET = 'sk-very-secret-value-123';
+  const WITH_KEY = { 'x-api-key': SECRET };
+  const built = (endpoint: string, headers?: Record<string, string>) => {
+    const log = logger();
+    const sink = createOtelSink({ endpoint, ...(headers === undefined ? {} : { headers }), logger: log, fetch: fakeFetch().fetchFn, flushIntervalMs: 3_600_000 });
+    return { sink, log };
+  };
+
+  it.each([
+    ['a public hostname', 'http://collector.example:4318/team', 'collector.example'],
+    ['a public IPv4 address', 'http://8.8.8.8:4318', '8.8.8.8'],
+    ['a public IPv6 address', 'http://[2001:db8::1]:4318', '[2001:db8::1]'],
+    ['an uppercase scheme and host', 'HTTP://Collector.Example:4318', 'collector.example'],
+    ['172.15 just below the private range', 'http://172.15.0.1', '172.15.0.1'],
+    ['172.32 just above the private range', 'http://172.32.0.1', '172.32.0.1'],
+    ['a name that only ends like localhost', 'http://notlocalhost:4318', 'notlocalhost'],
+    ['a name that starts with a private IP', 'http://10.0.0.1.example.com', '10.0.0.1.example.com'],
+    ['an IPv6 address next to unique-local', 'http://[fe00::1]', '[fe00::1]'],
+    ['an IPv6 address next to link-local', 'http://[fec0::1]', '[fec0::1]'],
+    ['an IPv4-mapped public address', 'http://[::ffff:808:808]', '[::ffff:808:808]'],
+  ])('should warn once, naming scheme and host only, for %s with headers', async (_label, endpoint, host) => {
+    const { sink, log } = built(endpoint, WITH_KEY);
+
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn.mock.calls[0]?.[0]).toEqual({ scheme: 'http', host });
+    await sink.close();
+  });
+
+  it.each([
+    ['localhost', 'http://localhost:4318'],
+    ['an uppercase LOCALHOST', 'http://LOCALHOST:4318'],
+    ['a subdomain of localhost', 'http://otel.localhost:4318'],
+    ['a trailing-dot localhost', 'http://localhost.:4318'],
+    ['loopback 127.0.0.1', 'http://127.0.0.1:4318'],
+    ['loopback 127.255.255.254', 'http://127.255.255.254:4318'],
+    ['IPv6 loopback', 'http://[::1]:4318'],
+    ['IPv6 loopback written out', 'http://[0:0:0:0:0:0:0:1]:4318'],
+    ['IPv4-mapped loopback', 'http://[::ffff:127.0.0.1]:4318'],
+    ['10.0.0.0/8', 'http://10.1.2.3:4318'],
+    ['172.16.0.0/12 low edge', 'http://172.16.0.1'],
+    ['172.16.0.0/12 high edge', 'http://172.31.255.255'],
+    ['192.168.0.0/16', 'http://192.168.1.10:4318'],
+    ['IPv6 unique-local fc00::/7 (fc)', 'http://[fc00::1]:4318'],
+    ['IPv6 unique-local fc00::/7 (fd)', 'http://[fd12:3456::1]:4318'],
+    ['IPv4 link-local', 'http://169.254.169.254'],
+    ['IPv6 link-local fe80::/10', 'http://[fe80::1]:4318'],
+    ['IPv6 link-local febf', 'http://[febf::1]:4318'],
+    ['an IPv4 address written in hex', 'http://0x7f.0.0.1:4318'],
+  ])('should not warn for %s', async (_label, endpoint) => {
+    const { sink, log } = built(endpoint, WITH_KEY);
+
+    expect(log.warn).not.toHaveBeenCalled();
+    await sink.close();
+  });
+
+  it.each([
+    ['https to a public host', 'https://collector.example'],
+    ['an uppercase HTTPS scheme', 'HTTPS://collector.example'],
+  ])('should not warn for %s', async (_label, endpoint) => {
+    const { sink, log } = built(endpoint, WITH_KEY);
+
+    expect(log.warn).not.toHaveBeenCalled();
+    await sink.close();
+  });
+
+  it('should not warn when no headers are set, or the headers are empty', async () => {
+    for (const headers of [undefined, {}]) {
+      const { sink, log } = built('http://collector.example:4318', headers);
+      expect(log.warn).not.toHaveBeenCalled();
+      await sink.close();
+    }
+  });
+
+  it('should still start, send to the endpoint and not refuse', async () => {
+    const { fetchFn, calls } = fakeFetch();
+    const log = logger();
+    const sink = createOtelSink({ endpoint: 'http://collector.example:4318', headers: WITH_KEY, logger: log, fetch: fetchFn, flushIntervalMs: 3_600_000 });
+
+    sink.emit(runStarted());
+    sink.emit(runFinished());
+    await sink.flush();
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('http://collector.example:4318/v1/traces');
+    await sink.close();
+  });
+
+  it('should never log a header name or value, the path or a query, and should log nothing more on later exports', async () => {
+    const { fetchFn } = fakeFetch(() => new Response('nope', { status: 500 }));
+    const log = logger();
+    const sink = createOtelSink({ endpoint: 'http://collector.example:4318/secret-path', headers: WITH_KEY, logger: log, fetch: fetchFn, flushIntervalMs: 3_600_000 });
+    const afterStart = log.warn.mock.calls.length;
+
+    sink.emit(runStarted('a'));
+    sink.emit(runFinished('a'));
+    await sink.flush();
+    sink.emit(runStarted('b'));
+    sink.emit(runFinished('b'));
+    await sink.flush();
+    await sink.close();
+
+    expect(afterStart).toBe(1);
+    const lines = JSON.stringify([...log.warn.mock.calls, ...log.debug.mock.calls]);
+    expect(lines).not.toContain(SECRET);
+    expect(lines).not.toContain('x-api-key');
+    expect(lines).not.toContain('secret-path');
+    const plain = log.warn.mock.calls.filter(([, message]) => message.includes('plain http'));
+    expect(plain).toHaveLength(1);
+  });
+
+  it('should warn once when built from the settings', async () => {
+    const log = logger();
+    const config = { OTEL_EXPORT_ENABLED: true, OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.example:4318', OTEL_EXPORTER_OTLP_HEADERS: `x-api-key=${SECRET}`, OTEL_EXPORTER_OTLP_TIMEOUT: 10_000 };
+
+    const sink = otelSinkFromConfig(config, log, fakeFetch().fetchFn);
+    await sink?.close();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain(SECRET);
+  });
+});
+
+describe('isLocalOrPrivateHost', () => {
+  it.each(['localhost', 'a.b.localhost', '127.0.0.1', '10.0.0.1', '172.16.5.5', '192.168.0.1', '169.254.0.1', '[::1]', '::1', '[fc00::1]', '[fdff::1]', '[fe80::1]', '[feb0::1]'])('should treat %s as local', (host) => {
+    expect(isLocalOrPrivateHost(host)).toBe(true);
+  });
+
+  it.each(['example.com', 'localhost.example.com', '8.8.8.8', '172.32.0.1', '192.169.0.1', '169.253.0.1', '11.0.0.1', '[2001:db8::1]', '[fe00::1]', '[fec0::1]', '[fb00::1]', '[fe::1]', '0.0.0.0'])('should not treat %s as local', (host) => {
+    expect(isLocalOrPrivateHost(host)).toBe(false);
+  });
+});

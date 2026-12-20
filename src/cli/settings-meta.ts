@@ -90,7 +90,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
   MCP_TOOL_CALLS_PER_MINUTE: { group: 'events', type: 'integer', description: 'Tool calls the read-only factory MCP server answers, all tools together: a burst of up to this many, then this many a minute on average. Blank means 60. Over it, a tool returns an error that says when to retry.' },
   OTEL_EXPORT_ENABLED: { group: 'events', type: 'boolean', description: 'False (default) sends nothing. Only the word true sends run events as OpenTelemetry traces to OTEL_EXPORTER_OTLP_ENDPOINT; it does nothing while that is blank. Any other value is rejected at startup.' },
   OTEL_EXPORTER_OTLP_ENDPOINT: { group: 'events', type: 'url', description: 'Base address of an OpenTelemetry collector (OTLP over HTTP); v1/traces is added to its path (no query or fragment allowed). Read only when OTEL_EXPORT_ENABLED is true.' },
-  OTEL_EXPORTER_OTLP_HEADERS: { group: 'events', type: 'string', secret: true, description: 'Extra request headers for the collector, as name=value pairs separated by commas, for example an access key. Never logged.' },
+  OTEL_EXPORTER_OTLP_HEADERS: { group: 'events', type: 'string', secret: true, description: 'Extra request headers for the collector, as name=value pairs separated by commas, for example an access key. Never logged. Plain http to a host that is not local or on a private network logs one start-up warning.' },
   OTEL_EXPORTER_OTLP_TIMEOUT: { group: 'events', type: 'integer', description: 'Milliseconds one export request may take (100 to 60000); a request that takes longer is abandoned and its spans are dropped.' },
   TICKET_TEMPLATE_DIR: { group: 'templates', type: 'path', description: 'Folder of ticket templates intake checks against.' },
 
