@@ -39,6 +39,13 @@ describe('mcpCommand', () => {
     expect(result.data.toolCallsPerMinute).toBe(7);
   });
 
+  it('should not echo the invalid MCP_TOOL_CALLS_PER_MINUTE value in the error', async () => {
+    const pasted = 'ghp_notANumberPastedByMistake';
+    const error = await mcpCommand(makeMockCliContext({ env: { MCP_TOOL_CALLS_PER_MINUTE: pasted } }), {}, () => Promise.resolve()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(UsageError);
+    expect(String((error as Error).message)).not.toContain(pasted);
+  });
+
   it.each(['0', '-1', '2.5', 'many'])('should refuse to start when MCP_TOOL_CALLS_PER_MINUTE is %s', async (value) => {
     await expect(mcpCommand(makeMockCliContext({ env: { MCP_TOOL_CALLS_PER_MINUTE: value } }), {}, () => Promise.resolve())).rejects.toThrow(UsageError);
   });

@@ -36,7 +36,7 @@ export async function mcpCommand(context: CliContext, options: { fetchImpl?: typ
   if (!isLoopbackUrl(gatewayUrl)) throw new UsageError(`GATEWAY_URL must point at this machine (127.0.0.1 or localhost), so the read token never leaves it; got "${gatewayUrl}"`, `export GATEWAY_URL=${DEFAULT_GATEWAY_URL}   # this shell session only`);
   const rawLimit = contextEnv(context).MCP_TOOL_CALLS_PER_MINUTE?.trim();
   const limit = rawLimit === undefined || rawLimit === '' ? { success: true as const, data: DEFAULT_TOOL_CALLS_PER_MINUTE } : toolCallsSchema.safeParse(rawLimit);
-  if (!limit.success) throw new UsageError(`MCP_TOOL_CALLS_PER_MINUTE must be a whole number of at least 1; got "${rawLimit}"`, `export MCP_TOOL_CALLS_PER_MINUTE=${DEFAULT_TOOL_CALLS_PER_MINUTE}   # this shell session only`);
+  if (!limit.success) throw new UsageError(`MCP_TOOL_CALLS_PER_MINUTE must be a whole number of at least 1 (the value is not shown, in case a secret was pasted by mistake)`, `export MCP_TOOL_CALLS_PER_MINUTE=${DEFAULT_TOOL_CALLS_PER_MINUTE}   # this shell session only`);
   await connect(createFactoryMcpServer({ context, gatewayUrl, toolCallsPerMinute: limit.data, ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }) }, packageVersion()));
   return { command: 'mcp', exitCode: 0, data: { gatewayUrl, toolCallsPerMinute: limit.data }, problems: [] };
 }
