@@ -11,12 +11,16 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const TSX = path.join(ROOT, 'node_modules/.bin/tsx');
+// Root ignores folder permissions, so a read-only folder refuses nothing; the cases below that do not need
+// permissions cover the same code paths for every user.
+const RUNNING_AS_ROOT = process.getuid?.() === 0;
 let work: string;
 
 beforeAll(() => {
   work = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'startup-chaos-'));
   fs.mkdirSync(path.join(work, 'readonly'), { mode: 0o555 });
   fs.writeFileSync(path.join(work, 'afile'), 'x');
+  fs.mkdirSync(path.join(work, 'adir'));
 });
 
 afterAll(() => {
@@ -50,17 +54,26 @@ function startWithDatabase(dbPath: string): { code: number | null; stderr: strin
 
 describe('when the database path is refused by the disk', () => {
   it.each([
-    ['sits in a read-only folder', () => path.join(work, 'readonly', 'm.db'), 'could not start: SQLITE_CANTOPEN: the database file cannot be opened. Check that its folder exists and is writable (SQLITE_DB_PATH).'],
+    ['is a folder, not a file', () => path.join(work, 'adir'), 'could not start: SQLITE_CANTOPEN: the database file cannot be opened. Check that its folder exists and is writable (SQLITE_DB_PATH).'],
     ['has a file where a folder should be', () => path.join(work, 'afile', 'm.db'), 'could not start: EEXIST: a file already exists where a folder is needed. Remove or move that file, or choose another path.'],
-    ['sits under a read-only parent', () => path.join(work, 'readonly', 'sub', 'm.db'), 'could not start: EACCES: permission denied. Give the user running the factory write access to that folder, or choose another folder.'],
+    ['sits below a file that is used as a folder', () => path.join(work, 'afile', 'sub', 'm.db'), 'could not start: ENOTDIR: part of the path is a file, not a folder. Check the path in the setting.'],
   ])('should exit 1 with one plain line when the database path %s', { timeout: 30_000 }, (_name, dbPath, line) => {
     const run = startWithDatabase(dbPath());
 
     expect([run.code, run.stderr.split('\n').at(-1)]).toEqual([1, line]);
   });
 
+  it.skipIf(RUNNING_AS_ROOT).each([
+    ['sits in a read-only folder', () => path.join(work, 'readonly', 'm.db'), 'could not start: SQLITE_CANTOPEN: the database file cannot be opened. Check that its folder exists and is writable (SQLITE_DB_PATH).'],
+    ['sits under a read-only parent', () => path.join(work, 'readonly', 'sub', 'm.db'), 'could not start: EACCES: permission denied. Give the user running the factory write access to that folder, or choose another folder.'],
+  ])('should exit 1 with one plain line when the database path %s (skipped as root: root ignores folder permissions)', { timeout: 30_000 }, (_name, dbPath, line) => {
+    const run = startWithDatabase(dbPath());
+
+    expect([run.code, run.stderr.split('\n').at(-1)]).toEqual([1, line]);
+  });
+
   it('should print no stack trace when the database path is refused', { timeout: 30_000 }, () => {
-    const run = startWithDatabase(path.join(work, 'readonly', 'sub', 'm.db'));
+    const run = startWithDatabase(path.join(work, 'afile', 'sub', 'm.db'));
 
     expect(/    at |SqliteError/.test(run.stderr)).toBe(false);
   });
