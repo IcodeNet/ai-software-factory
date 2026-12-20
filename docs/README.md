@@ -6,6 +6,7 @@ Living docs for the AI Software Factory. Each page states only what the code doe
 
 ### Start here
 
+- [install-for-another-company.md](install-for-another-company.md): **install it in your own company:** who it is for, prerequisites, local install and first run, the GitHub setup, Docker, and the Azure deploy with each step marked verified or not verified.
 - [software-factory/README.md](software-factory/README.md): **the software factory in six parts:** what a software factory is, how this one is built, what it offers, how to install and monitor it, and the benefits for CTOs, leads, developers, ops, security and finance.
 - [guide/README.md](guide/README.md): **the plain guide.** Every feature in plain English, step by step, one page each.
 - [what-this-repo-is.md](what-this-repo-is.md): what the factory is, what the gateway does, the SingleActionEndpoints, the journey of one ticket, the building blocks, and how to work with the repo, in plain English.
