@@ -13,7 +13,6 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const TSX = path.join(ROOT, 'node_modules/.bin/tsx');
 // Root ignores folder permissions, so a read-only folder refuses nothing; the cases below that do not need
 // permissions cover the same code paths for every user.
-// The two read-only cases below are not run as root, because root ignores folder permissions.
 const RUNNING_AS_ROOT = process.getuid?.() === 0;
 let work: string;
 
@@ -29,7 +28,7 @@ afterAll(() => {
   fs.rmSync(work, { recursive: true, force: true });
 });
 
-function startWithDatabase(dbPath: string): { code: number | null; stderr: string } {
+function startWithDatabase(dbPath: string): { code: number | null; stderr: string; stdout: string } {
   const result = spawnSync(TSX, [path.join(ROOT, 'src/gateway/index.ts')], {
     cwd: work,
     timeout: 20_000,
@@ -50,7 +49,7 @@ function startWithDatabase(dbPath: string): { code: number | null; stderr: strin
       SQLITE_DB_PATH: dbPath,
     },
   });
-  return { code: result.status, stderr: result.stderr.trim() };
+  return { code: result.status, stderr: result.stderr.trim(), stdout: result.stdout.trim() };
 }
 
 describe('when the database path is refused by the disk', () => {
@@ -76,12 +75,16 @@ describe('when the database path is refused by the disk', () => {
   it('should print no stack trace when the database path is refused', { timeout: 30_000 }, () => {
     const run = startWithDatabase(path.join(work, 'afile', 'sub', 'm.db'));
 
+    expect(run.code).toBe(1);
     expect(/    at |SqliteError/.test(run.stderr)).toBe(false);
+    expect(/    at |SqliteError/.test(run.stdout)).toBe(false);
   });
 
   it.skipIf(RUNNING_AS_ROOT)('should print no stack trace when the database path is under a read-only parent', { timeout: 30_000 }, () => {
     const run = startWithDatabase(path.join(work, 'readonly', 'sub', 'm.db'));
 
+    expect(run.code).toBe(1);
     expect(/    at |SqliteError/.test(run.stderr)).toBe(false);
+    expect(/    at |SqliteError/.test(run.stdout)).toBe(false);
   });
 });

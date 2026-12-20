@@ -98,6 +98,7 @@ The docs-sync hook points here when source changes without a doc change. Update 
 
 - Work on `main` with plain commits and a plain `git push`. Never `--amend` or `--force-with-lease` on `main`: it holds a merged pull request, so its history cannot be rewritten.
 - After a push, wait for the `ci` run on that commit and read its result.
+- **Development branches.** Do not start human work on an `aeep/` branch. Once the AEEP repair job runs, a draft pull request by a person from that prefix is closed as `foreign-author`. Use another prefix, such as `feature/` or `fix/`.
 - Do not commit `.env`, `factory.env`, `node_modules`, `dist`, or database files.
 - `docs/references/` holds full copies of outside articles for private reference. Delete those PDFs before the repository goes public.
 - Apply any setting for the current session only (an environment variable or an inline flag), not to a permanent config.
