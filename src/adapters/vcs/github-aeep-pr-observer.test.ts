@@ -15,13 +15,13 @@ const pr = { number: 12, state: 'open', user: { id: 9001, type: 'Bot' }, base: {
 const response = (value: unknown) => ({ exitCode: 0, stdout: JSON.stringify(value), stderr: '' });
 
 describe('Pinned provider PR observer', () => {
-  it('should read all PR states using the exact provider, repository, branch and isolated credentials', async () => {
+  it('should read open pull requests on the approved base using the exact provider, repository, branch and isolated credentials', async () => {
     const runner = vi.fn<CommandRunner>().mockResolvedValue(response([pr]));
     const observer = createGitHubAeepPrObserver(settings, runner, { PATH: '/bin', HOME: '/trusted', GH_TOKEN: 'ambient' });
     expect(await observer.observe(settings.repository, ref)).toEqual({ repository: 'example/widgets', headRepository: 'example/widgets',
       headRef: ref, baseSha: 'b'.repeat(40), headSha: 'c'.repeat(40), number: 12 });
     expect(runner).toHaveBeenCalledWith('gh', ['api', '--hostname', 'github.com', '--method', 'GET',
-      'repos/example/widgets/pulls?state=all&per_page=10&head=example%3Aaeep%2F' + 'a'.repeat(64)],
+      'repos/example/widgets/pulls?state=open&base=main&per_page=10&head=example%3Aaeep%2F' + 'a'.repeat(64)],
       { cwd: '/trusted', timeoutMs: 1000, env: { PATH: '/bin', HOME: '/trusted', GH_TOKEN: 'fixture-only',
         GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } });
   });
@@ -88,6 +88,41 @@ describe('Pinned provider PR observer', () => {
     const foreign = { ...pr, number: 13, user: { id: 4242, type: 'User' } };
     const runner = vi.fn<CommandRunner>().mockResolvedValue(response([closedDuplicate, pr, foreign]));
     expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toMatchObject({ number: 12 });
+  });
+
+  it('should fail closed when the page is full, even if the genuine pull request is on it', async () => {
+    const others = Array.from({ length: 9 }, (_v, i) => ({ ...pr, number: 100 + i, user: { id: 4242, type: 'User' } }));
+    const runner = vi.fn<CommandRunner>().mockResolvedValue(response([...others, pr]));
+    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBeUndefined();
+    runner.mockResolvedValueOnce(response([...others.slice(1), pr]));
+    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toMatchObject({ number: 12 });
+  });
+
+  it('should fail closed when the response is not a list', async () => {
+    const runner = vi.fn<CommandRunner>().mockResolvedValue(response({ message: 'Not Found' }));
+    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBeUndefined();
+  });
+
+  it.each([
+    ['a null head repository (deleted fork)', { head: { ...pr.head, repo: null } }],
+    ['a missing base', { base: undefined }],
+    ['a short head commit', { head: { ...pr.head, sha: 'abc' } }],
+  ])('should ignore a foreign pull request with %s and still bind the genuine one', async (_name, broken) => {
+    const foreign = { ...pr, number: 13, user: { id: 4242, type: 'User' }, ...broken };
+    const closed = { ...pr, number: 14, state: 'closed', ...broken };
+    const runner = vi.fn<CommandRunner>().mockResolvedValue(response([foreign, closed, 'junk', null, pr]));
+    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toMatchObject({ number: 12 });
+  });
+
+  it.each([
+    ['a null head repository', { head: { ...pr.head, repo: null } }],
+    ['a missing head', { head: undefined }],
+    ['a short base commit', { base: { ...pr.base, sha: 'abc' } }],
+  ])('should never bind a gateway pull request with %s', async (_name, broken) => {
+    const runner = vi.fn<CommandRunner>().mockResolvedValue(response([{ ...pr, ...broken }]));
+    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBeUndefined();
+    runner.mockResolvedValueOnce(response([{ ...pr, ...broken }, { ...pr, number: 15 }]));
+    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBeUndefined();
   });
 
   it('should not bind a pull request that is closed', async () => {
