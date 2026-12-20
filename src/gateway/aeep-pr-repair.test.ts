@@ -33,16 +33,43 @@ describe('AEEP repair plan: foreign authors', () => {
     expect(plan(ledgerOf(), [foreign(1)])).toEqual([{ kind: 'close', number: 1, reason: 'foreign-author', expectedHeadSha: 'c'.repeat(40), requireDraft: true, key: keyA }]);
   });
 
-  it('should close all 10 foreign pull requests on one head and leave the bound genuine one', () => {
+  it('should close all 10 foreign pull requests on a revoked head and close none on a bound one', () => {
     const foreigners = Array.from({ length: 10 }, (_, i) => foreign(100 + i));
+    const revoked = plan(ledgerOf({ key: keyA, state: 'revoked' }), foreigners);
+    expect(revoked.filter(a => a.kind === 'close' && a.reason === 'foreign-author')).toHaveLength(10);
     const actions = plan(ledgerOf({ key: keyA, state: 'bound', boundPullRequestNumber: 5 }), [pr({ number: 5 }), ...foreigners]);
-    expect(actions.filter(a => a.kind === 'close' && a.reason === 'foreign-author')).toHaveLength(10);
+    expect(actions.filter(a => a.kind === 'close')).toEqual([]);
+    expect(actions.filter(a => a.kind === 'flag' && a.reason === 'foreign-author-key-active')).toHaveLength(10);
     expect(actions.find(a => a.number === 5)).toEqual({ kind: 'leave', number: 5, reason: 'bound-genuine' });
   });
 
-  it('should treat a forged login with the wrong id as foreign, and close an unbound one', () => {
+  it('should treat a forged login with the wrong id as foreign, and flag it when its key is bound to another number', () => {
     const forged = pr({ number: 3, author: { id: 1, type: 'Bot', login: 'widgets-gateway[bot]' } });
-    expect(plan(ledgerOf({ key: keyA, state: 'bound', boundPullRequestNumber: 99 }), [forged])[0]).toMatchObject({ kind: 'close', reason: 'foreign-author' });
+    expect(plan(ledgerOf({ key: keyA, state: 'bound', boundPullRequestNumber: 99 }), [forged])).toEqual([{ kind: 'flag', number: 3, reason: 'foreign-author-key-active' }]);
+    expect(plan(ledgerOf({ key: keyA, state: 'revoked' }), [forged])[0]).toMatchObject({ kind: 'close', reason: 'foreign-author' });
+  });
+
+  // A wrong `gatewayAuthorId` makes a genuine in-flight draft look foreign; it must never be closed for that.
+  it('should flag, not close, a foreign-looking draft whose key is started, unresolved or bound', () => {
+    const states: AeepRepairJobView[] = [
+      { key: keyA, state: 'started', sinceMs: now - 1000 },
+      { key: keyA, state: 'started', sinceMs: now - AEEP_PR_UNRESOLVED_WINDOW_MS - 1 },
+      { key: keyA, state: 'unresolved', sinceMs: now - AEEP_PR_UNRESOLVED_WINDOW_MS - 1 },
+      { key: keyA, state: 'bound', boundPullRequestNumber: 99 },
+    ];
+    for (const job of states) {
+      expect(plan(ledgerOf(job), [foreign(4)])).toEqual([{ kind: 'flag', number: 4, reason: 'foreign-author-key-active' }]);
+    }
+    const wrongId = { ...policy, gatewayAuthorId: 1 };
+    expect(plan(ledgerOf({ key: keyA, state: 'started', sinceMs: now - 1000 }), [pr({ number: 4 })], wrongId))
+      .toEqual([{ kind: 'flag', number: 4, reason: 'foreign-author-key-active' }]);
+  });
+
+  it('should still close a foreign draft whose key is unknown, revoked or cancelled', () => {
+    for (const l of [ledgerOf(), ledgerOf({ key: keyB, state: 'started', sinceMs: now - 1000 }),
+      ledgerOf({ key: keyA, state: 'revoked' }), ledgerOf({ key: keyA, state: 'cancelled' })]) {
+      expect(plan(l, [foreign(4)])[0]).toMatchObject({ kind: 'close', number: 4, reason: 'foreign-author', key: keyA });
+    }
   });
 
   it('should treat the right id with type User as foreign', () => {
@@ -70,13 +97,18 @@ describe('AEEP repair plan: a bound pull request is never closed', () => {
   it('should flag a bound pull request that looks foreign because the configured bot id is wrong', () => {
     const wrongId = { ...policy, gatewayAuthorId: 1 };
     const l = ledgerOf({ key: keyA, state: 'bound', boundPullRequestNumber: 5 });
-    expect(plan(l, [pr({ number: 5 })], wrongId)).toEqual([{ kind: 'flag', number: 5, reason: 'bound-elsewhere' }]);
+    expect(plan(l, [pr({ number: 5 })], wrongId)).toEqual([{ kind: 'flag', number: 5, reason: 'foreign-author-key-active' }]);
+  });
+
+  it('should flag as bound-elsewhere a foreign pull request on a revoked key when another key binds its number', () => {
+    const l = ledgerOf({ key: keyA, state: 'revoked' }, { key: keyB, state: 'bound', boundPullRequestNumber: 5 });
+    expect(plan(l, [foreign(5)])).toEqual([{ kind: 'flag', number: 5, reason: 'bound-elsewhere' }]);
   });
 
   it('should flag a bound pull request whose author is genuinely not the bot', () => {
     const l = ledgerOf({ key: keyA, state: 'bound', boundPullRequestNumber: 5 });
     const person = pr({ number: 5, author: { id: 9, type: 'User', login: 'someone' } });
-    expect(plan(l, [person])).toEqual([{ kind: 'flag', number: 5, reason: 'bound-elsewhere' }]);
+    expect(plan(l, [person])).toEqual([{ kind: 'flag', number: 5, reason: 'foreign-author-key-active' }]);
   });
 
   it('should flag, not close, a bound pull request whose head names a different revoked key', () => {
@@ -298,7 +330,7 @@ function deps(over: Partial<AeepRepairJobDeps> & { sink: AeepRepairSink }, prs: 
 describe('AEEP repair run', () => {
   it('should close foreign and duplicate pull requests through the sink', async () => {
     const { sink, close } = fakeSink();
-    const d = deps({ sink }, [pr({ number: 5 }), pr({ number: 6 }), foreign(7)], async () => ledgerOf({ key: keyA, state: 'bound', boundPullRequestNumber: 5 }));
+    const d = deps({ sink }, [pr({ number: 5 }), pr({ number: 6 }), foreign(7, keyB)], async () => ledgerOf({ key: keyA, state: 'bound', boundPullRequestNumber: 5 }));
     const r = await runAeepPrRepair(d);
     expect(r.closed).toEqual([6, 7]);
     expect(close).toHaveBeenCalledTimes(2);
@@ -370,6 +402,40 @@ describe('AEEP repair run', () => {
   });
 });
 
+describe('AEEP repair run: abort checks', () => {
+  it('should stop before any close when the abort arrives during the fresh ledger read', async () => {
+    const { sink, close } = fakeSink();
+    const signal = { aborted: false };
+    let reads = 0;
+    const ledger = async () => { if (++reads === 2) signal.aborted = true; return ledgerOf({ key: keyA, state: 'revoked' }); };
+    const r = await runAeepPrRepair(deps({ sink }, [pr({ number: 7 })], ledger), signal);
+    expect(reads).toBe(2);
+    expect(r.plan.actions[0]).toMatchObject({ kind: 'close', number: 7 });
+    expect(close).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ closed: [], skipped: [], failed: [] });
+  });
+
+  it('should take no flag or close once aborted at the top of the loop', async () => {
+    const { sink, close, flag } = fakeSink();
+    const signal = { aborted: false };
+    // The first flag aborts the run; the second flag and the close that follow must not be made.
+    flag.mockImplementation(async () => { signal.aborted = true; });
+    const prs = [pr({ number: 1, draft: false }), pr({ number: 2, draft: false }), pr({ number: 3 })];
+    const r = await runAeepPrRepair(deps({ sink }, prs, async () => ledgerOf({ key: keyA, state: 'revoked' })), signal);
+    expect(flag).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    expect(r.flagged).toEqual([1]);
+  });
+
+  it('should take no action at all when already aborted before the loop', async () => {
+    const { sink, close, flag } = fakeSink();
+    const r = await runAeepPrRepair(deps({ sink }, [pr({ number: 1, draft: false }), pr({ number: 3 })], async () => ledgerOf({ key: keyA, state: 'revoked' })), { aborted: true });
+    expect(close).not.toHaveBeenCalled();
+    expect(flag).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ closed: [], flagged: [], skipped: [], failed: [] });
+  });
+});
+
 describe('AEEP repair run: close-time ledger re-check', () => {
   it('should refuse and make no provider call when the observer binds the pull request after planning', async () => {
     const { sink, close } = fakeSink();
@@ -415,6 +481,16 @@ describe('AEEP repair run: close-time ledger re-check', () => {
     }
   });
 
+  it('should refuse when the key was absent at plan time and now holds two differing entries', async () => {
+    const { sink, close } = fakeSink();
+    let reads = 0;
+    const ledger = async () => ++reads === 1 ? ledgerOf() : ledgerOf({ key: keyA, state: 'revoked' }, { key: keyA, state: 'cancelled' });
+    const r = await runAeepPrRepair(deps({ sink }, [foreign(1)], ledger));
+    expect(r.plan.actions[0]).toMatchObject({ kind: 'close', number: 1, key: keyA, keyState: undefined });
+    expect(r.skipped).toEqual([1]);
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it('should close when the ledger is unchanged at close time', async () => {
     const { sink, close } = fakeSink();
     const r = await runAeepPrRepair(deps({ sink }, [pr({ number: 7 })], async () => ledgerOf({ key: keyA, state: 'revoked' })));
@@ -431,6 +507,10 @@ describe('AEEP repair run: close-time ledger re-check', () => {
     expect(ledgerStillAllowsClose(action, ledgerOf({ key: keyA, state: 'started', sinceMs: 5 }))).toBe(false);
     expect(ledgerStillAllowsClose(action, ledgerOf({ key: keyA, state: 'cancelled' }))).toBe(false);
     expect(ledgerStillAllowsClose(action, ledgerOf())).toBe(false);
+    // Key absent at plan time: still allowed while absent, refused when two differing entries appear.
+    const absent = { ...action, keyState: undefined, keyBoundTo: undefined };
+    expect(ledgerStillAllowsClose(absent, ledgerOf())).toBe(true);
+    expect(ledgerStillAllowsClose(absent, ledgerOf({ key: keyA, state: 'revoked' }, { key: keyA, state: 'cancelled' }))).toBe(false);
   });
 });
 
