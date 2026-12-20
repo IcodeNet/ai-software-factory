@@ -1,7 +1,7 @@
 /**
  * Offline decision core of the AEEP detect-and-repair job. It reads a ledger view and a list of open pull requests and
  * returns a plan. It makes no network call, holds no credential and is not mounted in production. The scheduler, the
- * ledger read and every GitHub call sit behind the interfaces below, and only fakes implement them.
+ * ledger read and every provider call sit behind the interfaces below, and only fakes implement them.
  */
 
 /** How often the repair job runs. The repository owner chose 15 minutes on 20 December 2026; ADR 0139, Decision 3. */
