@@ -32,6 +32,35 @@ describe('mcpCommand', () => {
     expect(written).toEqual(['factory mcp: the MCP library reported an error outside a request (Error): could not parse a message holding [redacted]\n']);
   });
 
+  it('should leave the address out of the refusal when GATEWAY_URL does not parse', async () => {
+    const context = makeMockCliContext({ env: { GATEWAY_URL: `acme-user:${MOCK_SECRET_VALUE}@factory.acme-widgets.example` } });
+
+    const error = await mcpCommand(context, {}, () => ({ close: () => Promise.resolve() })).catch((e: unknown) => e);
+
+    expect((error as Error).message).toBe('GATEWAY_URL must point at this machine (127.0.0.1 or localhost), so the read token never leaves it; got an address that is not a valid URL (not shown)');
+  });
+
+  it('should not throw from onerror when the library passes something that is not an error or stderr fails', async () => {
+    const mock = makeMockServe();
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => {
+      throw new Error('stderr closed');
+    });
+    await mcpCommand(makeMockCliContext({ env: { EVENTS_READ_TOKEN: MOCK_SECRET_VALUE } }), {}, mock.serve);
+    const onerror = mock.optionsSeen[0]?.onerror as ((error: unknown) => void) | undefined;
+
+    const thrown = [undefined, null, { message: 7 }, new Error('m')].map((error) => {
+      try {
+        onerror?.(error);
+        return 'no throw';
+      } catch {
+        return 'threw';
+      }
+    });
+    spy.mockRestore();
+
+    expect(thrown).toEqual(['no throw', 'no throw', 'no throw', 'no throw']);
+  });
+
   it('should serve the tools and print nothing on stdout when started', async () => {
     const mock = makeMockServe();
     const result = await mcpCommand(makeMockCliContext(), {}, mock.serve);
