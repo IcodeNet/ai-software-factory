@@ -129,9 +129,12 @@ export class AeepPrGateway {
   private async runCalls(dispatch: Dispatch, intent: AeepPrIntent, startedAt: number, signal?: AbortSignal): Promise<AeepGatewayResult> {
     const { taskId, fence } = dispatch.lease;
     let callsMade = 0;
+    // The ending write reads the clock on its own, so a clock that breaks after "started" still ends the row, with the last good time.
+    let lastGoodMs = startedAt;
     const finish = (reason: AeepGatewayReason, end: Parameters<AeepGatewayLedger['endAeepPrEffect']>[2]): AeepGatewayResult => {
+      try { const now = this.clock.nowMs(); if (Number.isFinite(now)) lastGoodMs = now; } catch { /* keep the last good time */ }
       // Best effort: an outage here must not turn into success, and the started marker already stands.
-      try { this.ledger.endAeepPrEffect(intent.dispatchKey, this.clock.nowMs(), end); } catch { /* the marker stays */ }
+      try { this.ledger.endAeepPrEffect(intent.dispatchKey, lastGoodMs, end); } catch { /* the marker stays */ }
       return { outcome: 'unresolved', reason, callsMade };
     };
     // One deadline for the whole effect, counted from "started" (Decision 3, "Bounded window").
@@ -144,7 +147,9 @@ export class AeepPrGateway {
     const expired = () => deadline.signal.aborted || this.clock.nowMs() >= startedAt + this.limitMs;
     try {
       signal?.addEventListener('abort', onCancel, { once: true });
-      cancelTimer = this.clock.after(Math.max(0, startedAt + this.limitMs - this.clock.nowMs()), () => deadline.abort());
+      const cancel: unknown = this.clock.after(Math.max(0, startedAt + this.limitMs - this.clock.nowMs()), () => deadline.abort());
+      // A clock that returns no cancel function must not make the attempt reject; the clock comparison still enforces the limit.
+      if (typeof cancel === 'function') cancelTimer = cancel as () => void;
       for (const step of this.effect.steps) {
         if (expired()) return aborted();
         // Authority first, raced against the same deadline so a check that never settles cannot hang the attempt.
@@ -157,6 +162,8 @@ export class AeepPrGateway {
         let status: ReturnType<SqliteJobLedger['readAeepFence']>;
         try { status = this.ledger.readAeepFence(taskId, fence); } catch { return finish('call-failed', 'failed'); }
         if (status !== 'ok') return finish(callsMade === 0 ? 'revoked-before-call' : 'revoked-between-calls', 'revoked');
+        // A stall inside the fence read must not let a call start after the limit; this check is synchronous, so nothing runs before the call.
+        if (expired()) return aborted();
         callsMade += 1;
         // Called directly, not through a promise chain, so nothing runs between the fence read and the call.
         let sent: Promise<void>;
@@ -172,7 +179,7 @@ export class AeepPrGateway {
       // includes a clock that throws when the timer is set.
       return finish('call-failed', 'failed');
     } finally {
-      cancelTimer();
+      try { cancelTimer(); } catch { /* a broken cancel function must not escape */ }
       signal?.removeEventListener('abort', onCancel);
     }
   }

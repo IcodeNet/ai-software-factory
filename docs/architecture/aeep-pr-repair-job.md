@@ -35,7 +35,7 @@ Only open pull requests on `aeep/` heads are considered (the prefix is lower cas
 | --- | --- |
 | Author is not the gateway bot account, a draft, and its head key is not in the ledger or is revoked or cancelled | close (`foreign-author`), on any base or repository. This is a decision: only the gateway may use `aeep/` heads, so a fork branch named `aeep/...` onto another base is closed too |
 | Author is not the gateway bot account, not a draft | flag (`not-a-draft`), as for the gateway |
-| Author is not the gateway bot account, a draft, and its head key is in the ledger in any other state (`started`, `unresolved` or `bound`) | flag (`foreign-author-key-active`). The bot id setting may be wrong and this may be a genuine in-flight pull request |
+| Author is not the gateway bot account, a draft, and its head key is in the ledger in any other state | flag (`foreign-author-key-active`). The bot id setting may be wrong and this may be a genuine in-flight pull request |
 | Gateway pull request, key bound to a different pull request | close (`duplicate-of-bound`) |
 | Gateway pull request, key revoked or cancelled | close (`revoked-or-cancelled`) |
 | Gateway pull request, key unresolved for 10 minutes or more, and a reconcile succeeded in this run | close (`unresolved-after-window`). Two gateway pull requests on one such key are both closed, as the observer binds only when exactly one exists |
@@ -58,7 +58,7 @@ Only open pull requests on `aeep/` heads are considered (the prefix is lower cas
 | --- | --- |
 | `not-a-draft` | Someone marked it ready. Check whether it is the genuine pull request; close it by hand if it is a stray |
 | `bound-elsewhere`, `bound-but-revoked` | The ledger says this is a real pull request. Check the ledger and the bot id setting; nothing was closed |
-| `foreign-author-key-active` | A pull request by another author carries a key the ledger still treats as live. First check the gateway bot id setting: if it is wrong, fix it, and nothing was closed. If the id is right, the pull request is a stray: close it by hand, or revoke the key so the next run closes it |
+| `foreign-author-key-active` | A pull request by another author carries a key the ledger still treats as live. First check the gateway bot id setting: if it is wrong, fix it, and nothing was closed. If the id is right, the pull request is a stray: close it by hand, or revoke the key so the next run closes it. A bound pull request opened under a wrong bot id is reported as this flag, not as `bound-elsewhere` |
 | `reconcile-not-confirmed` | The observer did not run successfully. Fix it; the next run closes the stray if it is still unbound |
 | `started-past-window` | The gateway never recorded an answer. Look at the gateway log, then close or bind by hand |
 | `unresolved-time-unknown`, `invalid-head-sha`, `malformed-pull-request`, `inconsistent-listing` | The data is not trustworthy. Check the ledger and the listing |

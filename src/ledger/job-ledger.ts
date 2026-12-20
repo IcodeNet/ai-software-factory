@@ -105,7 +105,7 @@ export interface AeepPrObservation extends AeepPrIntent {
   pullRequestNumber: number;
 }
 
-export type AeepPrAttemptResult = 'reserved' | 'uncertain' | 'already-bound' | 'conflict' | 'missing';
+export type AeepPrAttemptResult = 'reserved' | 'uncertain' | 'already-bound' | 'conflict' | 'missing' | 'fenced';
 
 export type AeepPrBindingResult = 'bound' | 'existing' | 'conflict' | 'missing';
 
@@ -341,14 +341,17 @@ export class SqliteJobLedger implements JobLedgerPort {
 
   /** A durable one-shot marker, recorded BEFORE a trusted worker attempts PR creation.
    * Re-reading a marker is uncertain, not permission to submit again. The caller must enforce
-   * current resource-side mutation authority separately; this method does not grant it. */
+   * current resource-side mutation authority separately; this method does not grant it. It refuses a generation
+   * that is stale or revoked, as `fenced`, in the same transaction, so it is safe to call directly. */
   reserveAeepPrAttempt(input: AeepPrIntent): AeepPrAttemptResult {
     const attemptHash = this.aeepPrAttemptHash(input);
     return this.db.transaction((): AeepPrAttemptResult => {
-      const row = this.db.prepare<[string, string, string], { dispatch_pr_attempt_hash: string | null; dispatch_pr_binding_hash: string | null }>(
-        "SELECT dispatch_pr_attempt_hash, dispatch_pr_binding_hash FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined'",
+      const row = this.db.prepare<[string, string, string], { dispatch_pr_attempt_hash: string | null; dispatch_pr_binding_hash: string | null; dispatch_task_hash: string | null; dispatch_fence: number | null }>(
+        "SELECT dispatch_pr_attempt_hash, dispatch_pr_binding_hash, dispatch_task_hash, dispatch_fence FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined'",
       ).get(input.jobId, input.dispatchKey, input.payloadSha256);
       if (!row) return 'missing';
+      // Same transaction as the write, so no marker can appear for a generation that a revocation already covers.
+      if (row.dispatch_task_hash === null || row.dispatch_fence === null || this.fenceStatus(row.dispatch_task_hash, row.dispatch_fence) !== 'ok') return 'fenced';
       if (row.dispatch_pr_attempt_hash !== null && row.dispatch_pr_attempt_hash !== attemptHash) return 'conflict';
       if (row.dispatch_pr_binding_hash !== null) return 'already-bound';
       if (row.dispatch_pr_attempt_hash !== null) return 'uncertain';
@@ -452,7 +455,7 @@ export class SqliteJobLedger implements JobLedgerPort {
   }
 
   /** The acknowledged revocation write: one immediate transaction that raises the fence, spends the nonce and
-   * reads whether an effect for generation N's key may have started. The raise is applied on every authenticated
+   * reads whether an effect for the task at or below generation N may have started. The raise is applied on every authenticated
    * message, because it is monotonic and so repeating it is harmless; the nonce only sets the `replayed` flag. A
    * nonce reused for another task or generation therefore still revokes. The caller must have authenticated the
    * message already. */
