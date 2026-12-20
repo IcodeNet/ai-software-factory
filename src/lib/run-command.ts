@@ -24,6 +24,20 @@ function describeSpawnFailure(command: string, cwd: string, error: { code?: unkn
   return error.message;
 }
 
+/**
+ * A git hook exports variables that pick the repository (GIT_DIR and friends). Left in place they send every git command in
+ * another folder back to the hook's repository, so the factory's own workspaces and clones break when it runs under a hook.
+ */
+const GIT_REPOSITORY_VARIABLES = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'GIT_NAMESPACE'];
+
+function environmentFor(command: string, env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+  const base = env ?? process.env;
+  if (command !== 'git') return base;
+  const clean = { ...base };
+  for (const name of GIT_REPOSITORY_VARIABLES) delete clean[name];
+  return clean;
+}
+
 /** Uses execFile with an argument array, never a shell, so ticket text cannot inject commands. */
 export const runCommand: CommandRunner = (command, args, options) =>
   new Promise((resolve) => {
@@ -32,7 +46,7 @@ export const runCommand: CommandRunner = (command, args, options) =>
       args,
       {
         cwd: options.cwd,
-        env: options.env ?? process.env,
+        env: environmentFor(command, options.env),
         timeout: options.timeoutMs ?? 120_000,
         maxBuffer: 20 * 1024 * 1024,
       },
