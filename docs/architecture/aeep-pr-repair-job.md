@@ -18,7 +18,8 @@ Nothing here runs in production yet. `src/gateway/aeep-pr-repair.ts` has no netw
 
 - `AEEP_PR_REPAIR_INTERVAL_MS` is 15 minutes, the interval the repository owner chose (ADR 0139, Decision 3).
 - `AEEP_PR_UNRESOLVED_WINDOW_MS` is 10 minutes, the owner's limit for an unanswered request. A stray pull request lives for at most this window plus one run: about 25 minutes. This holds while one run can close every eligible stray. Under a backlog of more than 25 eligible drafts the bound becomes 25 minutes plus 15 minutes for each extra batch of 25, and the overflow is flagged to a person at once.
-- `AEEP_PR_REPAIR_MAX_CLOSES_PER_RUN` is 25. This is a safety limit set in code, not an owner decision: a plan that closes more is probably a bad read, so the rest are flagged for a person.
+- `AEEP_PR_REPAIR_MAX_CLOSES_PER_RUN` is 25. This is a safety limit set in code, not an owner decision: a plan that closes more is probably a bad read, so the rest are flagged for a person. Stray branch deletes share this limit: closes are planned first and a delete uses what is left, so a run never makes more than 25 changes at the code host.
+- `AEEP_STRAY_BRANCH_WINDOW_MS` is 25 minutes, the in-flight window plus one run. A key must be this old before its branch is removed. A design default in code, not an owner decision.
 - `AEEP_PR_REPAIR_RUN_TIMEOUT_MS` is 10 minutes, less than the interval. A run that has not settled by then counts as failed, is told to stop, and the next tick may start.
 
 `sinceMs` and the job's `nowMs` must be read from one clock (the ledger's), so that clock skew cannot make a pull request look older than it is.
@@ -80,6 +81,46 @@ Only open pull requests on `aeep/` heads are considered (the prefix is lower cas
 - A failed listing ends the run with no action and is logged by the wiring. A failed close does not stop the other closes, and is logged.
 - A run still going when the next tick fires makes that tick a no-op. A run that exceeds the run timeout counts as failed and stops taking actions; a close already in flight is still guarded by the re-check above.
 
+## Stray branches with no pull request
+
+If the fence is revoked after the gateway pushes `aeep/<key>` and before it opens the pull request, the branch stays, and the listing of open pull requests never shows it. After the pull request step, the job lists the branches under `aeep/` and plans each one (`planAeepStrayBranches`). It deletes a branch only when every row below holds. The first row that does not hold decides.
+
+| Guard | If it fails |
+| --- | --- |
+| The name is exactly `aeep/` and a 64-character lower-case key, and is not the base branch | flag `unrecognised-branch`, or `protected-branch` for the base branch |
+| No open pull request listed in this run has it as its head, whoever opened it | leave (`has-open-pull-request`) |
+| The ledger is readable, knows the key, and holds one entry for it | flag `ledger-unavailable`, `unknown-key` or `ledger-ambiguous` |
+| The key is not bound to a pull request | leave (`bound-genuine`) |
+| The key is not `started` inside the window | leave (`in-flight-window`); flag `started-past-window` after it |
+| The key is revoked, cancelled or `unresolved`, with a usable start time | flag `unresolved-time-unknown` |
+| The key is at least 25 minutes old, on the ledger clock | leave (`within-stray-window`) |
+| This run's reconcile step succeeded, and for an `unresolved` key the observer completed a read for it | flag `reconcile-not-confirmed` |
+| The head is a full commit id | flag `invalid-head-sha` |
+| The head is the commit the order approved, or the code host's push record shows only pushes by the gateway account, the last leaving the branch at this head | flag `head-evidence-missing` (no proof yet) or `head-not-pushed-by-gateway` |
+| The run has delete budget left (shared with closes, 25) | flag `delete-cap-exceeded` |
+
+The push record is the code host's activity list for the ref, which names the account that made each push. It is not the commit author, which anyone can write. The job reads it only for a branch that has passed every other guard, at most 25 a run, and skips it when the order's approved head already matches. The id and type are compared, never a login.
+
+Just before each delete the job reads the ledger again and skips the delete if the key changed or is now bound. The adapter then checks again, in this order, that the name is a gateway branch, the branch is not the repository's default branch, is not protected, still points at the listed commit and has no open pull request, and only then sends one `DELETE` on the ref. GitHub has no "delete only if unchanged", so a push or a new pull request in the last gap before the delete is not caught. The gateway checks its fence before every call, so a revoked key opens no new pull request.
+
+A flagged branch has no pull request to comment on, so a person is told by a warning in the gateway log on every run, with the plain-English meaning of each reason, until the branch is dealt with. A durable notice (for example an issue) is not built. A branch whose pull request the job closed in this run is left until the next run, because it was open when the list was read.
+
+| Branch flag | What a person does |
+| --- | --- |
+| `unrecognised-branch`, `unknown-key`, `ledger-ambiguous` | The branch does not match what the gateway writes. Check where it came from, and delete it by hand if it is a leftover |
+| `protected-branch` | The branch is the base branch. Nothing was touched; check the setting |
+| `started-past-window` | The gateway never recorded an answer. Look at the gateway log, then delete or bind by hand |
+| `reconcile-not-confirmed`, `ledger-unavailable`, `unresolved-time-unknown`, `invalid-head-sha` | The data or the check was not trustworthy this run. The next run tries again |
+| `head-evidence-missing`, `head-not-pushed-by-gateway` | The job cannot show the gateway made this head, so someone else may have used the branch. Look before deleting |
+| `delete-cap-exceeded` | More changes were planned than the 25-a-run limit. The next run continues |
+
+## Housekeeping
+
+At the start of each run, before the reconcile step, the job prunes two ledger tables with the injected clock, at most 500 rows each, oldest first. A failed prune is ignored and does not stop the run.
+
+- **Spent revocation nonces** (`aeep_revocation_nonce`) are deleted once the ledger first saw them more than twice the message-age limit ago (10 minutes). Twice, because a message is accepted while its issue time is within the limit of the gateway clock, so it may first be accepted one limit before its issue time and replayed one limit after it. A nonce inside that window is never deleted, so a replay in it still reads as a replay. See [the gateway page](aeep-pr-gateway.md#revocation).
+- **Settled close claims** (`aeep_close_claim`) in a final state (`completed`, `released` or `voided`) are deleted seven days after they settled (a `voided` one counts from when it was claimed). A `held`, `closing` or `unconfirmed` claim is never deleted: the first two may be in use, and `unconfirmed` blocks a second close of that pull request until a person deals with it. A final claim can be claimed again anyway, so deleting one changes no decision.
+
 ## The GitHub side and the schedule
 
 - **Schedule.** The Factory has no general scheduler: each background job owns a timer. The only 15-minute one is the shared check in `src/scan/wire.ts` (`CHECK_EVERY_MS`). The repair job rides it: `wireAeepRepair` (`src/gateway/aeep-pr-repair-wiring.ts`) registers the job on a tick adapter, and `wireScans` calls it through `parts.everyTick`. It runs whether or not scans are on, and is not skipped while a ticket is busy. The adapter refuses an interval that is not the tick's, so no second timer exists. A test pins `CHECK_EVERY_MS` to `AEEP_PR_REPAIR_INTERVAL_MS`.
@@ -92,4 +133,4 @@ Only open pull requests on `aeep/` heads are considered (the prefix is lower cas
 
 ## Not built yet
 
-`src/gateway/index.ts` now composes the job behind the switch (`src/gateway/aeep-pr-composition.ts`). It passes one `gatewayAuthorId` (`AEEP_GATEWAY_AUTHOR_ID`) to the observer, the repair adapter and the repair policy, checks at start-up that the repair credential acts as that account (if not, the job is not registered and a clear error is logged; an unreadable account is read again, up to 3 attempts in all, waiting 5 and then 30 seconds, while creation and repair stay blocked, and a mismatch is never retried; if every read fails the log says the gateway must be restarted, or the credential fixed), and builds the pending source from the ledger, taking only `unresolved` dispatches and leaving out any still `started`. A missing piece fails closed. The production gateway passes no host yet, so the job does not run there: the real credential, the real authority checks and the store of orders are still owed. A stray `aeep/<key>` branch left with no pull request (see the gateway page) is not removed by this job, which lists only open pull requests.
+`src/gateway/index.ts` now composes the job behind the switch (`src/gateway/aeep-pr-composition.ts`). It passes one `gatewayAuthorId` (`AEEP_GATEWAY_AUTHOR_ID`) to the observer, the repair adapter and the repair policy, checks at start-up that the repair credential acts as that account (if not, the job is not registered and a clear error is logged; an unreadable account is read again, up to 3 attempts in all, waiting 5 and then 30 seconds, while creation and repair stay blocked, and a mismatch is never retried; if every read fails the log says the gateway must be restarted, or the credential fixed), and builds the pending source from the ledger, taking only `unresolved` dispatches and leaving out any still `started`. A missing piece fails closed. The production gateway passes no host yet, so the job does not run there: the real credential, the real authority checks and the store of orders are still owed. A stray `aeep/<key>` branch with no pull request is removed as described above, but only against fakes: it has not been run against a real code host, and the code host's activity list as the record of who pushed a branch is not yet checked live. A flagged branch is logged each run; a durable notice is owed.

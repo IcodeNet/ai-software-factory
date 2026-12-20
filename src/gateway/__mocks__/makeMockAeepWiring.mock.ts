@@ -24,7 +24,9 @@ const fail = { exitCode: 1, stdout: '', stderr: 'error' };
 export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; loseAckOn?: 'pull' } = {}) {
   const calls: Array<{ method: string; endpoint: string; fields: string[] }> = [];
   const comments: Array<{ body: string; user: { id: number; type: string } }> = [];
-  const state = { refs: new Map<string, string>(), pull: undefined as undefined | Record<string, unknown>, baseSha: opts.baseSha ?? BASE_SHA };
+  const state = { refs: new Map<string, string>(), pull: undefined as undefined | Record<string, unknown>, baseSha: opts.baseSha ?? BASE_SHA,
+    // For the branch calls: who pushed each ref (by full ref name; the gateway bot unless set), protected branches and the default branch.
+    pushers: new Map<string, Array<{ id: number; type: string } | null>>(), protectedBranches: new Set<string>(), defaultBranch: 'main' };
   const side = (ref: string, sha: string) => ({ ref, sha, repo: { id: 123, full_name: REPO } });
   const runner = vi.fn<CommandRunner>(async (_cmd, args) => {
     const at = args.indexOf('--method');
@@ -33,6 +35,31 @@ export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; 
     const fields = args.slice(at + 3);
     calls.push({ method, endpoint, fields });
     const field = (name: string) => fields.find(f => f.startsWith(name + '='))?.slice(name.length + 1) ?? '';
+    const branchPrefix = `repos/${REPO}/git/matching-refs/heads/`;
+    if (method === 'GET' && endpoint === `repos/${REPO}`) return ok({ default_branch: state.defaultBranch });
+    if (method === 'GET' && endpoint.startsWith(branchPrefix)) {
+      const prefix = 'refs/heads/' + (endpoint.slice(branchPrefix.length).split('?')[0] ?? '');
+      return ok([...state.refs].filter(([ref]) => ref.startsWith(prefix)).map(([ref, sha]) => ({ ref, object: { sha, type: 'commit' } })));
+    }
+    if (method === 'GET' && endpoint.startsWith(`repos/${REPO}/branches/`)) {
+      const name = endpoint.slice(`repos/${REPO}/branches/`.length);
+      const sha = state.refs.get('refs/heads/' + name);
+      return sha === undefined ? fail : ok({ name, protected: state.protectedBranches.has(name), commit: { sha } });
+    }
+    if (method === 'GET' && endpoint.startsWith(`repos/${REPO}/activity?ref=`)) {
+      const ref = endpoint.slice(`repos/${REPO}/activity?ref=`.length).split('&')[0] ?? '';
+      const sha = state.refs.get(ref) ?? '';
+      return ok((state.pushers.get(ref) ?? [{ id: BOT_ID, type: 'Bot' }]).map(actor => ({ activity_type: 'branch_creation', after: sha, actor })));
+    }
+    if (method === 'DELETE' && endpoint.startsWith(`repos/${REPO}/git/refs/heads/`)) {
+      const ref = 'refs/heads/' + endpoint.slice(`repos/${REPO}/git/refs/heads/`.length);
+      return state.refs.delete(ref) ? { exitCode: 0, stdout: '', stderr: '' } : fail;
+    }
+    if (method === 'GET' && endpoint.includes('/pulls?') && endpoint.includes('&head=')) {
+      const head = decodeURIComponent(endpoint.split('&head=')[1]?.split('&')[0] ?? '').split(':').slice(1).join(':');
+      const open = state.pull !== undefined && state.pull.state === 'open' && (state.pull.head as { ref: string }).ref === head;
+      return ok(open ? [state.pull] : []);
+    }
     if (method === 'GET' && endpoint.includes('/git/ref/heads/')) return ok({ ref: 'refs/heads/main', object: { sha: state.baseSha } });
     if (method === 'POST' && endpoint.endsWith('/git/refs')) {
       if (opts.failOn === 'ref' || state.refs.has(field('ref'))) return fail;

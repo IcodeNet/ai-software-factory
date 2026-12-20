@@ -184,11 +184,12 @@ const SCHEMA = `
     highest_fence INTEGER NOT NULL,
     revoked_through INTEGER NOT NULL DEFAULT 0
   );
-  -- Spent nonces are kept for now; pruning those older than the message-age limit is owed.
+  -- Spent nonces are pruned by pruneAeepRevocationNonces once no message that carries one can still be accepted.
   CREATE TABLE IF NOT EXISTS aeep_revocation_nonce (
     nonce_hash TEXT PRIMARY KEY,
     seen_at_ms INTEGER NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS aeep_revocation_nonce_seen ON aeep_revocation_nonce (seen_at_ms);
   CREATE TABLE IF NOT EXISTS aeep_effect (
     dispatch_key TEXT PRIMARY KEY,
     task_hash TEXT NOT NULL,
@@ -655,6 +656,44 @@ export class SqliteJobLedger implements JobLedgerPort {
 
   /** The close was asked for and the answer was lost, so it may have happened. No new claim is granted for this pull request. */
   markAeepCloseUnconfirmed(claim: AeepCloseClaimHandle, nowMs: number): boolean { return this.settleAeepCloseClaim(claim, 'unconfirmed', nowMs); }
+
+  /**
+   * Deletes spent revocation nonces first seen more than `retainMs` before `nowMs`, oldest first, at most `limit` per call.
+   * A nonce first seen at or after `nowMs - retainMs` is never deleted, so a replay inside the retention window still
+   * reads as a replay. The caller picks `retainMs`; it must cover the longest time a message carrying the nonce can still
+   * be accepted (twice the message-age limit: a message may be accepted up to one limit before its issue time and replayed
+   * up to one limit after it). `nowMs` is the injected clock. Returns how many rows it deleted.
+   */
+  pruneAeepRevocationNonces(nowMs: number, retainMs: number, limit: number): number {
+    SqliteJobLedger.checkPrune(nowMs, retainMs, limit);
+    return this.db.prepare(`DELETE FROM aeep_revocation_nonce WHERE nonce_hash IN (
+      SELECT nonce_hash FROM aeep_revocation_nonce WHERE seen_at_ms < ? ORDER BY seen_at_ms LIMIT ?)`).run(nowMs - retainMs, limit).changes;
+  }
+
+  /**
+   * Deletes close claims in a final state (`completed`, `released` or `voided`) settled more than `retainMs` before `nowMs`
+   * (a `voided` row has no settle time, so its claim time counts), oldest first, at most `limit` per call. A `held`,
+   * `closing` or `unconfirmed` claim is never deleted: `held` and `closing` may still be in use, and `unconfirmed` (and a
+   * `closing` one past its lease) blocks a second close of that pull request until a person deals with it. A claim is
+   * re-claimable once final, so deleting one changes no decision; it only restarts the key's generation counter, which
+   * is safe because a holder cannot outlive the lease, far shorter than any retention the caller passes.
+   */
+  pruneAeepCloseClaims(nowMs: number, retainMs: number, limit: number): number {
+    SqliteJobLedger.checkPrune(nowMs, retainMs, limit);
+    return this.db.prepare(`DELETE FROM aeep_close_claim WHERE rowid IN (
+      SELECT rowid FROM aeep_close_claim WHERE state IN ('completed', 'released', 'voided') AND COALESCE(settled_at_ms, claimed_at_ms) < ?
+      ORDER BY COALESCE(settled_at_ms, claimed_at_ms) LIMIT ?)`).run(nowMs - retainMs, limit).changes;
+  }
+
+  private static checkPrune(nowMs: number, retainMs: number, limit: number): void {
+    if (!Number.isFinite(nowMs) || !Number.isFinite(retainMs) || retainMs < 1 || !Number.isSafeInteger(limit) || limit < 1)
+      throw new Error('Invalid prune request');
+  }
+
+  /** Test and inspection count of the spent nonces. */
+  countAeepRevocationNonces(): number {
+    return (this.db.prepare<[], { n: number }>('SELECT COUNT(*) AS n FROM aeep_revocation_nonce').get() as { n: number }).n;
+  }
 
   /** Test and inspection read of one claim row. */
   readAeepCloseClaim(key: string, pullRequestNumber: number): { generation: number; state: AeepCloseClaimState; claimedAtMs: number; settledAtMs?: number } | undefined {

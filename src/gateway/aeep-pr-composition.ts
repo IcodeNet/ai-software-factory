@@ -160,7 +160,8 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
     if (stopped) { finish(); return; }
     if (read.kind === 'match') {
       try {
-        job = wireAeepRepair({ enabled: true, ledger, pullRequests: repair.source, sink: repair.sink, reconcileSource,
+        job = wireAeepRepair({ enabled: true, ledger, pullRequests: repair.source, sink: repair.sink, reconcileSource, branches: repair.branches,
+          approvedHeadSha: async key => (await orders.find(key))?.headSha,
           policy: { repository: provider.repository, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, gatewayAuthorId: authorId },
           nowMs, tickEveryMs: options.tickEveryMs, logger });
         logger.info({ authorId }, 'AEEP repair credential matches the gateway author, so the repair job is registered');

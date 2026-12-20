@@ -1,9 +1,11 @@
-import { AEEP_PR_REPAIR_INTERVAL_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AEEP_PR_UNRESOLVED_WINDOW_MS, startAeepPrRepairJob, type AeepCloseClaims, type AeepRepairJobDeps, type AeepRepairLedgerReader,
+import { AEEP_CLOSE_CLAIM_RETENTION_MS, AEEP_HOUSEKEEPING_MAX_PRUNE_PER_RUN, AEEP_PR_REPAIR_INTERVAL_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AEEP_PR_UNRESOLVED_WINDOW_MS, startAeepPrRepairJob, type AeepCloseClaims, type AeepRepairHousekeeping, type AeepRepairJobDeps, type AeepRepairLedgerReader,
   type AeepRepairLedgerSnapshot, type AeepRepairPolicy, type AeepRepairPullRequestSource, type AeepRepairReconciler,
-  type AeepRepairScheduler, type AeepRepairSink } from './aeep-pr-repair';
+  type AeepRepairScheduler, type AeepRepairSink, AEEP_BRANCH_FLAG_MEANINGS } from './aeep-pr-repair';
 import type { SqliteJobLedger } from '../ledger/job-ledger';
 import type { AeepPrReconcileResult } from './aeep-pr-binding';
 import { parseAeepDispatch } from './aeep-receipt';
+import { AEEP_REVOCATION_NONCE_RETENTION_MS } from './aeep-pr-gateway';
+import type { RemoteBranchPort } from '../ports/vcs';
 
 /**
  * Rides the factory's one existing periodic tick (the 15-minute check in `src/scan/wire.ts`) instead of starting a
@@ -54,6 +56,18 @@ export function createLedgerCloseClaims(ledger: AeepCloseClaimLedger, nowMs: () 
   };
 }
 
+/**
+ * Old-record cleanup over the ledger. Spent revocation nonces are kept for `AEEP_REVOCATION_NONCE_RETENTION_MS` (twice the
+ * message-age limit, so a replay inside the window is always still recognised) and settled close claims for
+ * `AEEP_CLOSE_CLAIM_RETENTION_MS`. Each call deletes at most `AEEP_HOUSEKEEPING_MAX_PRUNE_PER_RUN` rows, oldest first.
+ */
+export function createLedgerHousekeeping(ledger: Pick<SqliteJobLedger, 'pruneAeepRevocationNonces' | 'pruneAeepCloseClaims'>): AeepRepairHousekeeping {
+  return {
+    pruneRevocationNonces: nowMs => ledger.pruneAeepRevocationNonces(nowMs, AEEP_REVOCATION_NONCE_RETENTION_MS, AEEP_HOUSEKEEPING_MAX_PRUNE_PER_RUN),
+    pruneCloseClaims: nowMs => ledger.pruneAeepCloseClaims(nowMs, AEEP_CLOSE_CLAIM_RETENTION_MS, AEEP_HOUSEKEEPING_MAX_PRUNE_PER_RUN),
+  };
+}
+
 /** One dispatch the observer should look at again: the order, its job and the head commit the order approved. The
  * ledger keeps only hashes of these, so the embedding host that holds the orders supplies them. */
 export interface AeepReconcileTarget { dispatch: unknown; jobId: string; headSha: string }
@@ -94,7 +108,11 @@ export function createAeepRepairReconciler(source: AeepReconcileSource): AeepRep
 export interface AeepRepairWiringOptions {
   /** `AEEP_PR_GATEWAY_ENABLED`. Off registers nothing: no task is added to the tick, so the job never runs. */
   enabled: boolean;
-  ledger: Pick<SqliteJobLedger, 'listAeepRepairJobs'> & AeepCloseClaimLedger;
+  ledger: Pick<SqliteJobLedger, 'listAeepRepairJobs'> & AeepCloseClaimLedger & Partial<Pick<SqliteJobLedger, 'pruneAeepRevocationNonces' | 'pruneAeepCloseClaims'>>;
+  /** Removes stray `aeep/<key>` branches with no open pull request. Without it the job never touches a branch. */
+  branches?: RemoteBranchPort;
+  /** The head commit the order approved for a key (the host's order source). Optional: the code host's push record is the other proof. */
+  approvedHeadSha?: (key: string) => Promise<string | undefined>;
   pullRequests: AeepRepairPullRequestSource;
   sink: AeepRepairSink;
   /** Where the observer's pending dispatches come from. The wiring builds the reconciler from it, and the plan closes only for keys it looked at, so the coverage check cannot be skipped. */
@@ -103,7 +121,7 @@ export interface AeepRepairWiringOptions {
   nowMs?: () => number;
   tickEveryMs: number;
   /** A failed listing, a timed-out run and failed items are logged here, so a job that cannot work is never silent. */
-  logger: { warn(fields: Record<string, unknown>, message: string): void };
+  logger: { warn(fields: Record<string, unknown>, message: string): void; info?(fields: Record<string, unknown>, message: string): void };
   onResult?: Parameters<typeof startAeepPrRepairJob>[2];
   onTimeout?: () => void;
 }
@@ -117,10 +135,22 @@ export function wireAeepRepair(options: AeepRepairWiringOptions): { tick: () => 
   const job = startAeepPrRepairJob(scheduler, {
     ledger: createLedgerRepairReader(options.ledger), closeClaims: createLedgerCloseClaims(options.ledger, nowMs), pullRequests: options.pullRequests, sink: options.sink,
     reconcile: createAeepRepairReconciler(options.reconcileSource),
+    ...(options.branches === undefined ? {} : { branches: options.branches }),
+    ...(options.approvedHeadSha === undefined ? {} : { approvedHeadSha: options.approvedHeadSha }),
+    ...(options.ledger.pruneAeepRevocationNonces === undefined || options.ledger.pruneAeepCloseClaims === undefined ? {}
+      : { housekeeping: createLedgerHousekeeping({ pruneAeepRevocationNonces: options.ledger.pruneAeepRevocationNonces.bind(options.ledger),
+        pruneAeepCloseClaims: options.ledger.pruneAeepCloseClaims.bind(options.ledger) }) }),
     policy: options.policy satisfies Omit<AeepRepairPolicy, 'nowMs' | 'reconciledKeys'>, nowMs,
   }, result => {
     if (result.outcome === 'listing-failed') options.logger.warn({ reconciled: result.reconciled }, 'AEEP repair could not list pull requests, so it did nothing this run');
     if (result.failed.length > 0) options.logger.warn({ failed: result.failed }, 'AEEP repair could not finish some pull requests');
+    const branches = result.branches;
+    if (branches?.listingFailed === true) options.logger.warn({}, 'AEEP repair could not list branches, so it removed none this run');
+    if (branches !== undefined && branches.flagged.length > 0) {
+      options.logger.warn({ branches: branches.flagged.map(b => ({ name: b.name, reason: b.reason, meaning: AEEP_BRANCH_FLAG_MEANINGS[b.reason] })) }, 'AEEP repair needs a person to look at some branches');
+    }
+    if (branches !== undefined && branches.failed.length > 0) options.logger.warn({ failed: branches.failed }, 'AEEP repair could not remove some branches');
+    if (branches !== undefined && branches.deleted.length > 0) options.logger.info?.({ deleted: branches.deleted }, 'AEEP repair removed stray branches');
     options.onResult?.(result);
   }, () => { options.logger.warn({}, 'AEEP repair run timed out'); options.onTimeout?.(); });
   return { tick, stop: () => job.stop() };

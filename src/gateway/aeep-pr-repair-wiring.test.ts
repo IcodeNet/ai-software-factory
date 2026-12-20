@@ -3,8 +3,10 @@ import { HEAD_SHA, REPO, makeDispatch } from './__mocks__/makeMockAeepWiring.moc
 import type { AeepPrReconcileResult } from './aeep-pr-binding';
 import { parseAeepDispatch } from './aeep-receipt';
 import { CHECK_EVERY_MS } from '../scan/wire';
-import { AEEP_PR_REPAIR_INTERVAL_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AEEP_PR_UNRESOLVED_WINDOW_MS, type AeepRepairJobView } from './aeep-pr-repair';
-import { createAeepRepairReconciler, createLedgerCloseClaims, createLedgerRepairReader, createTickScheduler, wireAeepRepair } from './aeep-pr-repair-wiring';
+import { AEEP_CLOSE_CLAIM_RETENTION_MS, AEEP_HOUSEKEEPING_MAX_PRUNE_PER_RUN, AEEP_PR_REPAIR_INTERVAL_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AEEP_PR_UNRESOLVED_WINDOW_MS, type AeepRepairJobView } from './aeep-pr-repair';
+import { AEEP_REVOCATION_MAX_SKEW_MS } from './aeep-pr-gateway';
+import { createAeepRepairReconciler, createLedgerCloseClaims, createLedgerHousekeeping, createLedgerRepairReader, createTickScheduler, wireAeepRepair } from './aeep-pr-repair-wiring';
+import type { RemoteBranchPort } from '../ports/vcs';
 
 /** A ledger stand-in that lists the given jobs and grants every claim, so a test can reach the close. */
 function grantingLedger(jobs: AeepRepairJobView[] = []) {
@@ -203,5 +205,85 @@ describe('AEEP repair wiring: a key that crosses the window after the observer r
     const { close, flag } = await run('looked');
     expect(close).toHaveBeenCalledTimes(1);
     expect(flag).not.toHaveBeenCalled();
+  });
+});
+
+describe('AEEP repair wiring: housekeeping and stray branches', () => {
+  const sink = { close: vi.fn(async () => 'skipped-changed' as const), reopen: async () => true, flag: async () => undefined };
+  const reconcileSource = { pending: async () => [], reconcile: async () => 'bound' as const };
+  const policy = { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 };
+  const key = 'a'.repeat(64);
+
+  it('should keep nonces for twice the message-age limit and claims for 7 days, bounded per run, on the job clock', () => {
+    const ledger = { pruneAeepRevocationNonces: vi.fn(() => 4), pruneAeepCloseClaims: vi.fn(() => 5) };
+    const h = createLedgerHousekeeping(ledger);
+    expect(h.pruneRevocationNonces(9_000_000)).toBe(4);
+    expect(h.pruneCloseClaims(9_000_000)).toBe(5);
+    expect(ledger.pruneAeepRevocationNonces).toHaveBeenCalledWith(9_000_000, 2 * AEEP_REVOCATION_MAX_SKEW_MS, AEEP_HOUSEKEEPING_MAX_PRUNE_PER_RUN);
+    expect(ledger.pruneAeepCloseClaims).toHaveBeenCalledWith(9_000_000, AEEP_CLOSE_CLAIM_RETENTION_MS, AEEP_HOUSEKEEPING_MAX_PRUNE_PER_RUN);
+    expect(AEEP_CLOSE_CLAIM_RETENTION_MS).toBe(7 * 24 * 60 * 60 * 1000);
+  });
+
+  it('should prune on each tick with the injected clock, and not when the ledger cannot prune', async () => {
+    const pruneNonces = vi.fn(() => 0);
+    const prune = { pruneAeepRevocationNonces: pruneNonces, pruneAeepCloseClaims: vi.fn(() => 0) };
+    const wired = wireAeepRepair({ enabled: true, ledger: { ...grantingLedger(), ...prune }, sink, reconcileSource, policy, tickEveryMs: CHECK_EVERY_MS,
+      pullRequests: { listOpenAeepPullRequests: async () => [] }, nowMs: () => 4_242, logger: { warn: vi.fn() } });
+    await wired.tick();
+    expect(pruneNonces).toHaveBeenCalledWith(4_242, expect.any(Number), expect.any(Number));
+    expect(prune.pruneAeepCloseClaims).toHaveBeenCalledWith(4_242, expect.any(Number), expect.any(Number));
+    wired.stop();
+    const onResult = vi.fn();
+    const bare = wireAeepRepair({ enabled: true, ledger: grantingLedger(), sink, reconcileSource, policy, tickEveryMs: CHECK_EVERY_MS,
+      pullRequests: { listOpenAeepPullRequests: async () => [] }, logger: { warn: vi.fn() }, onResult });
+    await bare.tick();
+    expect(onResult.mock.calls[0]?.[0].pruned).toBeUndefined();
+    bare.stop();
+  });
+
+  it('should delete a stray branch on the tick, asking the order source for the approved head', async () => {
+    const sha = 'd'.repeat(40);
+    const port: RemoteBranchPort = { listBranches: vi.fn(async () => [{ name: `aeep/${key}`, headSha: sha }]), readBranchPushes: vi.fn(),
+      deleteBranch: vi.fn(async () => 'deleted' as const) } as unknown as RemoteBranchPort;
+    const info = vi.fn();
+    const ledger = { ...grantingLedger([{ key, state: 'revoked', sinceMs: 1_000 }]) };
+    const approvedHeadSha = vi.fn(async () => sha);
+    const wired = wireAeepRepair({ enabled: true, ledger, sink, reconcileSource, policy, tickEveryMs: CHECK_EVERY_MS, branches: port, approvedHeadSha,
+      pullRequests: { listOpenAeepPullRequests: async () => [] }, nowMs: () => 1_000 + 30 * 60_000, logger: { warn: vi.fn(), info } });
+    await wired.tick();
+    expect(approvedHeadSha).toHaveBeenCalledWith(key);
+    expect(port.deleteBranch).toHaveBeenCalledWith({ name: `aeep/${key}`, expectedHeadSha: sha });
+    expect(info).toHaveBeenCalledWith({ deleted: [`aeep/${key}`] }, 'AEEP repair removed stray branches');
+    wired.stop();
+  });
+
+  it('should delete no branch when no port is wired', async () => {
+    const wired = wireAeepRepair({ enabled: true, ledger: grantingLedger([{ key, state: 'revoked', sinceMs: 1_000 }]), sink, reconcileSource, policy, tickEveryMs: CHECK_EVERY_MS,
+      pullRequests: { listOpenAeepPullRequests: async () => [] }, nowMs: () => 1_000 + 30 * 60_000, logger: { warn: vi.fn() } });
+    await expect(wired.tick()).resolves.toBeUndefined();
+    wired.stop();
+  });
+
+  it('should log what a person must look at, with the meaning, and what failed', async () => {
+    const warn = vi.fn();
+    const port = { listBranches: async () => [{ name: 'aeep/odd', headSha: 'x' }, { name: `aeep/${key}`, headSha: 'd'.repeat(40) }], readBranchPushes: vi.fn(),
+      deleteBranch: vi.fn(async () => { throw new Error('lost'); }) } as unknown as RemoteBranchPort;
+    const wired = wireAeepRepair({ enabled: true, ledger: grantingLedger([{ key, state: 'revoked', sinceMs: 1_000 }]), sink, reconcileSource, policy, tickEveryMs: CHECK_EVERY_MS,
+      branches: port, approvedHeadSha: async () => 'd'.repeat(40), pullRequests: { listOpenAeepPullRequests: async () => [] }, nowMs: () => 1_000 + 30 * 60_000, logger: { warn } });
+    await wired.tick();
+    expect(warn).toHaveBeenCalledWith({ branches: [expect.objectContaining({ name: 'aeep/odd', reason: 'unrecognised-branch', meaning: expect.stringContaining('shape') })] },
+      'AEEP repair needs a person to look at some branches');
+    expect(warn).toHaveBeenCalledWith({ failed: [`aeep/${key}`] }, 'AEEP repair could not remove some branches');
+    wired.stop();
+  });
+
+  it('should log a failed branch listing', async () => {
+    const warn = vi.fn();
+    const port = { listBranches: async () => { throw new Error('too many'); }, readBranchPushes: vi.fn(), deleteBranch: vi.fn() } as unknown as RemoteBranchPort;
+    const wired = wireAeepRepair({ enabled: true, ledger: grantingLedger(), sink, reconcileSource, policy, tickEveryMs: CHECK_EVERY_MS, branches: port,
+      pullRequests: { listOpenAeepPullRequests: async () => [] }, logger: { warn } });
+    await wired.tick();
+    expect(warn).toHaveBeenCalledWith({}, 'AEEP repair could not list branches, so it removed none this run');
+    wired.stop();
   });
 });

@@ -2,6 +2,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { AEEP_REPAIR_FLAG_MEANINGS, AeepNothingSentError, type AeepRepairCloseRequest, type AeepRepairFlagReason, type AeepRepairPullRequest, type AeepRepairPullRequestSource, type AeepRepairSink } from '../../gateway/aeep-pr-repair';
 import type { CommandRunner } from '../../lib/run-command';
+import type { BranchPushRecord, RemoteBranch, RemoteBranchPort } from '../../ports/vcs';
 import { cliEnv } from '../../vcs/pull-request';
 
 const slug = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -10,6 +11,13 @@ const repo = z.object({ id: positive, full_name: z.string() }).nullable();
 const side = z.object({ ref: z.string(), sha: z.string(), repo });
 const pull = z.object({ number: positive, state: z.string(), draft: z.boolean(), user: z.object({ id: positive, type: z.string(), login: z.string() }), base: side, head: side });
 const comment = z.object({ body: z.string().nullable(), user: z.object({ id: positive, type: z.string() }).nullable() });
+const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+const matchingRef = z.object({ ref: z.string(), object: z.object({ sha: z.string() }) });
+const branchRecord = z.object({ protected: z.boolean(), commit: z.object({ sha: z.string() }) });
+const repoRecord = z.object({ default_branch: z.string() });
+const activity = z.object({ activity_type: z.string(), after: z.string(), actor: z.object({ id: positive, type: z.string() }).nullable() });
+/** The only branch names this adapter reads pushes for or deletes: the gateway's own, `aeep/` and a 64-character key. */
+const strayBranchName = /^aeep\/[a-f0-9]{64}$/;
 const PAGE = 100;
 const MAX_PAGES = 10;
 
@@ -37,7 +45,7 @@ export function aeepRepairFlagMarker(reason: AeepRepairFlagReason): string { ret
  * narrows the gap to one request and does not remove it. A reopen can also undo a person's close made in that gap.
  */
 export function createGitHubAeepRepair(settings: GitHubAeepRepairSettings, runner: CommandRunner,
-  env: NodeJS.ProcessEnv = process.env): { source: AeepRepairPullRequestSource; sink: AeepRepairSink } {
+  env: NodeJS.ProcessEnv = process.env): { source: AeepRepairPullRequestSource; sink: AeepRepairSink; branches: RemoteBranchPort } {
   if (!slug.test(settings.repository) || settings.repository.split('/').some(s => s === '.' || s === '..') ||
       settings.repository.length > 200 || !path.isAbsolute(settings.trustedDirectory) ||
       typeof settings.token !== 'string' || !settings.token.trim() ||
@@ -49,11 +57,12 @@ export function createGitHubAeepRepair(settings: GitHubAeepRepairSettings, runne
   const childEnv = Object.freeze({ ...cliEnv({ provider: 'github', token: scope.token }, env),
     GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' });
 
-  async function api(method: 'GET' | 'POST' | 'PATCH', endpoint: string, fields: string[] = []): Promise<unknown> {
+  async function api(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', endpoint: string, fields: string[] = []): Promise<unknown> {
     const response = await runner('gh', ['api', '--hostname', 'github.com', '--method', method, endpoint, ...fields],
       { cwd: scope.trustedDirectory, timeoutMs: scope.timeoutMs, env: childEnv });
     if (response.exitCode !== 0 || response.stdout.length > 2_000_000) throw new Error('provider call failed');
-    return JSON.parse(response.stdout);
+    // A delete answers with no body, so there is nothing to read; success is the zero exit.
+    return method === 'DELETE' ? undefined : JSON.parse(response.stdout);
   }
 
   const toView = (p: z.infer<typeof pull>): AeepRepairPullRequest => ({ number: p.number, state: p.state, draft: p.draft, headSha: p.head.sha,
@@ -136,5 +145,53 @@ export function createGitHubAeepRepair(settings: GitHubAeepRepairSettings, runne
     reopen,
     flag: postFlag,
   };
-  return { source, sink };
+  const owner = scope.repository.split('/')[0] as string;
+
+  const branches: RemoteBranchPort = {
+    async listBranches(prefix: string): Promise<readonly RemoteBranch[]> {
+      if (typeof prefix !== 'string' || !/^aeep\/[a-f0-9]{0,64}$/.test(prefix)) throw new Error('only aeep/ branches are listed');
+      const found: RemoteBranch[] = [];
+      for (let page = 1; page <= MAX_PAGES; page += 1) {
+        const list = await api('GET', `repos/${scope.repository}/git/matching-refs/heads/${prefix}?per_page=${PAGE}&page=${page}`);
+        if (!Array.isArray(list)) throw new Error('unexpected listing');
+        for (const entry of list) {
+          const parsed = matchingRef.safeParse(entry);
+          // An entry that cannot be read is listed with an empty head, so the plan flags it and never deletes it.
+          const ref = parsed.success ? parsed.data.ref : (entry as { ref?: unknown } | null)?.ref;
+          if (typeof ref !== 'string' || !ref.startsWith('refs/heads/')) continue;
+          found.push({ name: ref.slice('refs/heads/'.length), headSha: parsed.success ? parsed.data.object.sha : '' });
+        }
+        if (list.length < PAGE) return found;
+      }
+      throw new Error('too many branches to list safely');
+    },
+
+    async readBranchPushes(name: string): Promise<BranchPushRecord> {
+      if (!strayBranchName.test(name)) throw new Error('only aeep/ branches are read');
+      const list = await api('GET', `repos/${scope.repository}/activity?ref=refs/heads/${name}&per_page=${PAGE}&direction=desc`);
+      if (!Array.isArray(list)) throw new Error('unexpected activity');
+      const events = list.map(e => activity.safeParse(e));
+      // A full page may be cut short, and an event that cannot be read or has no actor cannot be attributed: not complete.
+      const complete = list.length < PAGE && list.length > 0 && events.every(e => e.success && e.data.actor !== null);
+      const readable = events.flatMap(e => (e.success ? [e.data] : []));
+      return { complete, latestSha: readable[0]?.after ?? '',
+        actors: readable.flatMap(e => (e.actor === null ? [] : [{ id: e.actor.id, type: e.actor.type }])) };
+    },
+
+    async deleteBranch(request: { name: string; expectedHeadSha: string }): Promise<'deleted' | 'skipped-changed'> {
+      if (!strayBranchName.test(request.name) || !sha.safeParse(request.expectedHeadSha).success) return 'skipped-changed';
+      // Never the default branch, whatever its name.
+      const repository = repoRecord.parse(await api('GET', `repos/${scope.repository}`));
+      if (repository.default_branch === request.name) return 'skipped-changed';
+      const branch = branchRecord.parse(await api('GET', `repos/${scope.repository}/branches/${request.name}`));
+      if (branch.protected || branch.commit.sha !== request.expectedHeadSha) return 'skipped-changed';
+      // A pull request opened since the plan was made keeps its branch.
+      const open = await api('GET', `repos/${scope.repository}/pulls?state=open&head=${owner}:${request.name}&per_page=1`);
+      if (!Array.isArray(open) || open.length > 0) return 'skipped-changed';
+      // GitHub has no "delete only if unchanged", so a push or a new pull request in this last gap is not caught.
+      await api('DELETE', `repos/${scope.repository}/git/refs/heads/${request.name}`);
+      return 'deleted';
+    },
+  };
+  return { source, sink, branches };
 }
