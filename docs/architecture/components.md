@@ -15,6 +15,7 @@ Each module has one job. Outside calls (HTTP, child processes) are passed in as 
 - **`agent-review.ts`**: the optional review gate that runs reviewer personas as read-only agents and returns findings ([ADR 0072](../decisions/0072-reviewer-findings-and-panel.md)).
 - **`verify.ts`**: runs `VERIFY_COMMANDS` (and `PREPARE_COMMANDS` before the first agent run) in the worktree with a clean environment and keeps the last 2,500 characters of output.
 - **`edges.ts`**: wires the optional parts: sources, router, gates, retrieval, owners, risk scans, and the job-ledger enqueue. The scan route itself is `scan-router.ts`.
+- **`aeep-pr-repair.ts`**: the offline decision core of the AEEP detect-and-repair job. It turns a ledger view and the open pull requests on `aeep/` heads into a plan to close, flag or leave each one. Its ledger, listing, sink and scheduler are interfaces with fakes only; it is not mounted. See [aeep-pr-repair-job.md](aeep-pr-repair-job.md).
 - **`personas-hooks.ts`**: loads personas and hooks when `PERSONAS_DIR` and `HOOKS_ENABLED` are set.
 
 ## `src/adapters`
