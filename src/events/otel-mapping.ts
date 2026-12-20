@@ -11,8 +11,8 @@ export const OTEL_GENAI_CONVENTIONS = {
   commitDate: '2026-12-19',
   /** The newest release the repository's changelog names; the commit read is a little after it. */
   release: 'v0.1.0',
-  /** `error.type` is defined by the general conventions, which this release depends on. */
-  generalConventions: 'semantic-conventions v1.45.0',
+  /** `error.type` is defined by the general conventions. The pinned commit's `model/manifest.yaml` depends on v1.46.0 (the v0.1.0 release named v1.45.0). */
+  generalConventions: 'semantic-conventions v1.46.0',
   readOn: '2026-12-20',
 } as const;
 
@@ -37,6 +37,9 @@ export const FACTORY_ATTRIBUTES = [
   'factory.step.skipped',
   'factory.gate.id',
   'factory.run.outcome',
+  /** Set by the exporter, not the mapping, on the step and run spans it ends when a gate pauses the run. */
+  'factory.step.paused',
+  'factory.run.paused',
 ] as const;
 
 export type FactoryAttributeName = (typeof FACTORY_ATTRIBUTES)[number];
@@ -58,8 +61,8 @@ export type OtelSignal =
   | 'span.start'
   /** Close the span named by `correlation`. */
   | 'span.end'
-  /** Add a named event to the span named by `correlation`. */
-  | 'span.event';
+  /** Add a named event to the step span named by `correlation`, then end that span and its run span as paused: the engine sends nothing more for this run id. */
+  | 'span.pause';
 
 export interface OtelMapping {
   signal: OtelSignal;
@@ -92,15 +95,28 @@ export const EVENT_MAPPING: Record<RunEventType, Mapped | Skipped> = {
   'step.started': { signal: 'span.start', basis: 'factory name: the conventions have no span for a plain workflow step' },
   'step.finished': { signal: 'span.end', basis: 'ends the span step.started opened' },
   'step.failed': { signal: 'span.end', basis: 'ends the step span with error.type' },
-  'gate.waiting': { signal: 'span.event', basis: 'factory name: a pause for a person is an event on the step span' },
+  'gate.waiting': { signal: 'span.pause', basis: 'factory name: a pause for a person is an event on the step span; the engine ends neither span, so the exporter ends both as paused' },
 };
 
 /** The `cause` values the workflow engine puts on step.failed; anything else is reported as `_OTHER`, the conventions' catch-all. */
 const KNOWN_FAILURE_CAUSES = new Set(['cancelled', 'idle_timeout', 'blocked', 'failed']);
 
+/** Longest workflow name, step name or gate id sent as an attribute; the engine's own names are at most 100 characters. */
+export const MAX_NAME_LENGTH = 100;
+/** Longest run id sent as an attribute, as the run id pattern allows. */
+export const MAX_RUN_ID_LENGTH = 200;
+
+/**
+ * Masks secrets, then keeps only letters, digits and `. _ : - [ ]`, so a path or a sentence put in an id cannot be sent as it is. Any other character
+ * becomes `_` and the result is cut to `max`. `[` and `]` stay so a masked value still reads `[redacted]`.
+ */
+export function identifier(value: string, max: number = MAX_NAME_LENGTH): string {
+  return redactText(value).replace(/[^A-Za-z0-9._:\-[\]]/g, '_').slice(0, max);
+}
+
 /** Ids, names and counters are read from the payload one named field at a time; every other key is ignored, so prompts, diffs and file text cannot pass. */
 function text(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? redactText(value) : undefined;
+  return typeof value === 'string' && value.length > 0 ? identifier(value) : undefined;
 }
 
 function count(value: unknown): number | undefined {
@@ -124,9 +140,9 @@ export function mapRunEvent(event: RunEventInput): OtelMapping | undefined {
   const rule = EVENT_MAPPING[event.type];
   if (!('signal' in rule)) return undefined;
   const payload = redactPayload(event.payload);
-  const workflow = redactText(event.workflow);
-  const runId = redactText(event.runId);
-  const step = event.step === undefined ? undefined : redactText(event.step);
+  const workflow = identifier(event.workflow);
+  const runId = identifier(event.runId, MAX_RUN_ID_LENGTH);
+  const step = event.step === undefined ? undefined : identifier(event.step);
   const base = { kind: 'internal' as const, timestamp: event.timestamp };
 
   if (event.type === 'run.started' || event.type === 'run.finished') {
