@@ -615,3 +615,18 @@ describe('AEEP pull-request gateway switch', () => {
     expect(() => loadConfig({ ...BASE, AEEP_PR_GATEWAY_ENABLED: 'maybe' })).toThrow(ConfigError);
   });
 });
+
+describe('AEEP gateway author id', () => {
+  it('should be unset by default and when empty', () => {
+    expect(loadConfig(BASE).AEEP_GATEWAY_AUTHOR_ID).toBeUndefined();
+    expect(loadConfig({ ...BASE, AEEP_GATEWAY_AUTHOR_ID: '' }).AEEP_GATEWAY_AUTHOR_ID).toBeUndefined();
+  });
+
+  it('should read a whole number', () => {
+    expect(loadConfig({ ...BASE, AEEP_GATEWAY_AUTHOR_ID: '9001' }).AEEP_GATEWAY_AUTHOR_ID).toBe(9001);
+  });
+
+  it.each(['0', '-1', '12.5', 'bot', '1e3', '9999999999999999'])('should reject %s', (value) => {
+    expect(() => loadConfig({ ...BASE, AEEP_GATEWAY_AUTHOR_ID: value })).toThrow(ConfigError);
+  });
+});

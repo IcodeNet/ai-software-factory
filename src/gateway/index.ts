@@ -1,5 +1,6 @@
 import { RunRegistry } from '../workflows/run-registry';
-import { wireScans } from '../scan/wire';
+import { CHECK_EVERY_MS, wireScans } from '../scan/wire';
+import { composeAeepPrGateway } from './aeep-pr-composition';
 import '../lib/node-guard';
 import { explainSystemError } from '../lib/explain-error';
 import { loadEnvFiles } from '../lib/load-env';
@@ -135,7 +136,12 @@ function main(): void {
   const intake = wireIntakeExtras(config, logger);
   const registry = new RunRegistry();
   const eventedDeps: PipelineDeps = { ...pipelineDeps, events: cost.wrapSink(intake.eventLog), registry };
+  // Off (the default) composes nothing and passes no periodic task, so the tick is exactly as before. No host exists yet,
+  // so with the switch on this fails closed and logs what is missing.
+  const aeep = composeAeepPrGateway({ enabled: config.AEEP_PR_GATEWAY_ENABLED, gatewayAuthorId: config.AEEP_GATEWAY_AUTHOR_ID,
+    ledger: durability.ledger, host: undefined, tickEveryMs: CHECK_EVERY_MS, logger });
   const scans = wireScans(config, logger, {
+    ...(aeep.status === 'on' ? { everyTick: aeep.tick } : {}),
     runAgent: pipelineDeps.launchAgent,
     isBusy: () => queue.size > 0,
     submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item)),
@@ -194,6 +200,7 @@ function main(): void {
     server.closeAllConnections();
     await serverClosed;
     scans.close();
+    if (aeep.status === 'on') aeep.stop();
     edges.close();
     durability.close();
     cost.close();

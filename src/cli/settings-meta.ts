@@ -82,7 +82,8 @@ export const SETTING_META: Record<string, SettingMeta> = {
   VCS_ORG_URL: { group: 'vcs', type: 'url', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Organisation URL.' },
   VCS_PROJECT: { group: 'vcs', type: 'string', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Project name.' },
   VCS_REPOSITORY: { group: 'vcs', type: 'string', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Repository name.' },
-  AEEP_PR_GATEWAY_ENABLED: { group: 'vcs', type: 'boolean', description: 'False (default) keeps AEEP pull-request creation blocked. Nothing reads this switch in production yet, so turning it on changes nothing today. True will let the gateway open draft pull requests; keep it false until the required gateway check and the ruleset exist.' },
+  AEEP_PR_GATEWAY_ENABLED: { group: 'vcs', type: 'boolean', description: 'False (default) keeps AEEP pull-request creation blocked and adds no task and no provider call. True composes the gateway and the repair job at start-up, and they start only if every required piece is present and the repair credential matches AEEP_GATEWAY_AUTHOR_ID; otherwise nothing is registered. Keep it false until the required gateway check and the ruleset exist.' },
+  AEEP_GATEWAY_AUTHOR_ID: { group: 'vcs', type: 'integer', description: 'Numeric id of the gateway bot account (not its login, the App id or the installation id). Read only when AEEP_PR_GATEWAY_ENABLED is true. Only a pull request this account opened is trusted, and the repair credential must act as this account, or the gateway refuses to start the repair job.' },
 
   EVENTS_READ_TOKEN: { group: 'events', type: 'string', secret: true, description: 'Turns on the read-only event routes; differs from WEBHOOK_SECRET.' },
   EVENTS_RETENTION_DAYS: { group: 'events', type: 'integer', description: 'Run events older than this are purged at startup and every JOB_LEDGER_PURGE_HOURS.' },

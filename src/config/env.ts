@@ -220,6 +220,8 @@ const FINDING_FLOORS = ['low', 'medium', 'high'] as const;
 /** Whether the AEEP single-writer gateway may open pull requests. Off unless a person turns it on (ADR 0139), and it stays off until the required gateway check and the ruleset exist. */
 const aeepSchema = {
   AEEP_PR_GATEWAY_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
+  /** The numeric id of the gateway bot account, passed once to the observer, the repair policy and the repair adapter. Needed only when the switch is on; empty means not set, and the composition then registers nothing. */
+  AEEP_GATEWAY_AUTHOR_ID: optionalText.pipe(z.string().regex(/^[1-9][0-9]{0,14}$/, 'must be a whole number, the numeric id of the bot account').transform(Number).optional()),
 };
 
 /** Scheduled gap scans. Off unless SCAN_ENABLED is true; a first run only drafts tickets (SCAN_DRY_RUN) until a person turns that off. */
