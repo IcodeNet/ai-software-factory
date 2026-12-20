@@ -2,6 +2,7 @@ import { resourcePathProblem } from '../workflows/agent-resources';
 import path from 'node:path';
 import { parseSchedule } from '../scan/schedule';
 import { z } from 'zod';
+import { parseOtlpHeaders } from '../events/otel-headers';
 import { CHANGE_RISK_MODES } from '../change-risk/modes';
 import { COST_LIMIT_PERIODS } from '../cost/limit-periods';
 import { MAX_REASKS } from '../ports/reviewer';
@@ -225,6 +226,19 @@ const aeepSchema = {
 };
 
 /** Scheduled gap scans. Off unless SCAN_ENABLED is true; a first run only drafts tickets (SCAN_DRY_RUN) until a person turns that off. */
+/**
+ * Sending run events as traces to an OpenTelemetry collector (ADR 0141). Off unless OTEL_EXPORT_ENABLED is exactly true and
+ * the endpoint is set. The endpoint is the base address: `v1/traces` is added to it. The headers can hold a key, so they are
+ * a secret and are never printed or logged.
+ */
+const otelExportSchema = {
+  OTEL_EXPORT_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
+  OTEL_EXPORTER_OTLP_ENDPOINT: optionalUrl.refine((value) => value === undefined || /^https?:\/\//.test(value), { message: 'must start with http:// or https://' }).refine((value) => value === undefined || !URL.canParse(value) || (new URL(value).username === '' && new URL(value).password === ''), { message: 'must not contain a user name or password; use OTEL_EXPORTER_OTLP_HEADERS' }),
+  OTEL_EXPORTER_OTLP_HEADERS: optionalSecret.refine((value) => parseOtlpHeaders(value) !== undefined, { message: 'must be name=value pairs separated by commas' }),
+  /** Milliseconds one export request may take before it is abandoned and its spans dropped. */
+  OTEL_EXPORTER_OTLP_TIMEOUT: z.coerce.number().int().min(100).max(60_000).default(10_000),
+};
+
 const scanSchema = {
   SCAN_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
   /** Which scanners exist, by id. `command` runs SCAN_COMMAND. */
@@ -378,6 +392,7 @@ const configSchema = z.object({
   TICKET_TEMPLATE_DIR: optionalText,
 
   ...defectResponderSchema,
+  ...otelExportSchema,
   ...edgesSchema,
   ...riskCaptureSchema,
   ...personasHooksSchema,

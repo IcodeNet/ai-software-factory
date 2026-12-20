@@ -170,6 +170,10 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `REQUEST_BODY_LIMIT` | no | `256kb` | Largest webhook body. Bigger bodies get `413`. |
 | `EVENTS_READ_TOKEN` | no | not set | Turns on the read-only `GET /events`, `/runs`, `/runs/:id`, `/jobs`, `/scans`, `/metrics/summary`, `/inbox`, `/cost/summary` and `/pr-templates` routes. At least 16 characters and different from `WEBHOOK_SECRET`. Sent as a Bearer header. The gateway, `factory ui` and `factory mcp` must hold the same value. |
 | `EVENTS_RETENTION_DAYS` | no | `30` | How long run events are kept. Older ones are purged at startup and every `JOB_LEDGER_PURGE_HOURS` (ADR 0021). |
+| `OTEL_EXPORT_ENABLED` | no | `false` | Off sends nothing. `true` sends run events as OpenTelemetry traces, but only when `OTEL_EXPORTER_OTLP_ENDPOINT` is also set. See [tracing export](docs/guide/tracing.md) (ADR 0141). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | no | not set | Base address of an OpenTelemetry collector that accepts OTLP over HTTP, for example `http://localhost:4318`; `v1/traces` is added. `http` or `https`, with no user name or password in it. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | no | not set | Extra headers for the collector as `name=value` pairs separated by commas, for example an access key. A secret: never logged or printed. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | no | `10000` | Milliseconds one export request may take (100 to 60000). A slower request is abandoned and its spans are dropped. |
 | `TICKET_TEMPLATE_DIR` | no | not set | Folder of ticket templates. When set, incoming tickets that miss required fields get a `400` and are not queued. See [ticket templates](docs/runbooks/ticket-templates.md). |
 | `SOURCE_ADAPTERS` | no | `generic-json` | Comma list of inbound sources: `generic-json`, `file`, `github-issues`, `sentry`, `incident-io`, `jira`, `azure-devops-boards`. Each one listens on `POST /sources/<id>`. |
 | `SOURCE_SECRETS` | no | not set | Per-source signing secrets, each at least 16 characters. A source without one uses `WEBHOOK_SECRET`. |

@@ -13,6 +13,9 @@ import { ConfigError, loadConfig, parseVerifyCommands, protectedPathPrefix, type
 import { runCommand } from '../lib/run-command';
 import { createLogger, type Logger } from '../logging/logger';
 import { wireCostTracking } from '../cost';
+import type { EventSink } from '../ports/run-event';
+import { fanOutSink } from '../events/sink';
+import { otelSinkFromConfig } from '../events/otel-sink';
 import { wireIntakeExtras } from '../events/wire';
 import { jobRebuilder, wireIntakeDurability, workItemRecord } from '../ledger/wire';
 import { Reflector } from '../memory/reflector';
@@ -135,7 +138,10 @@ function main(): void {
   const queue = new JobQueue(logger, { ledger: durability.ledger, scaleSignal: scaleSignalFor(config) });
   const intake = wireIntakeExtras(config, logger);
   const registry = new RunRegistry();
-  const eventedDeps: PipelineDeps = { ...pipelineDeps, events: cost.wrapSink(intake.eventLog), registry };
+  // Off by default: the exporter exists only when OTEL_EXPORT_ENABLED is true and the endpoint is set (ADR 0141). It sits beside the log, never in front of it.
+  const otel = otelSinkFromConfig(config, logger);
+  const withOtel = (sink: EventSink): EventSink => (otel === undefined ? sink : fanOutSink(sink, otel));
+  const eventedDeps: PipelineDeps = { ...pipelineDeps, events: withOtel(cost.wrapSink(intake.eventLog)), registry };
   // Off (the default) composes nothing and passes no periodic task, so the tick is exactly as before. No host exists yet,
   // so with the switch on this fails closed and logs what is missing.
   const aeep = composeAeepPrGateway({ enabled: config.AEEP_PR_GATEWAY_ENABLED, gatewayAuthorId: config.AEEP_GATEWAY_AUTHOR_ID,
@@ -146,7 +152,7 @@ function main(): void {
     isBusy: () => queue.size > 0,
     submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item)),
   });
-  const edges = wireEdges({ config, logger, models, pipelineDeps: eventedDeps, registry, queue, events: intake.eventLog, steers: durability.ledger });
+  const edges = wireEdges({ config, logger, models, pipelineDeps: eventedDeps, registry, queue, events: withOtel(intake.eventLog), steers: durability.ledger });
   if (config.RETRIEVAL_DOCS_DIR !== undefined) eventedDeps.retrieveDocs = edges.retrieveDocs;
   let shuttingDown = false;
   let repoReady = false;
@@ -203,6 +209,7 @@ function main(): void {
     if (aeep.status === 'on') aeep.stop();
     edges.close();
     durability.close();
+    await otel?.close();
     cost.close();
     intake.close();
     memory.close();

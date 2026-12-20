@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeMockRunEventInput } from './__mocks__/makeMockRunEventInput.mock';
-import { EVENT_MAPPING, FACTORY_ATTRIBUTES, OTEL_GENAI_CONVENTIONS, SPEC_ATTRIBUTES, isMapped, mapRunEvent } from './otel-mapping';
+import { EVENT_MAPPING, FACTORY_ATTRIBUTES, MAX_NAME_LENGTH, OTEL_GENAI_CONVENTIONS, SPEC_ATTRIBUTES, identifier, isMapped, mapRunEvent } from './otel-mapping';
 import { RUN_EVENT_TYPES, type RunEventInput } from '../ports/run-event';
 
 const finished: RunEventInput = makeMockRunEventInput({ type: 'run.finished', step: undefined, outcome: 'succeeded' });
@@ -12,6 +12,7 @@ describe('pinned conventions', () => {
   it('should record the commit read and the release when the module is loaded', () => {
     expect(OTEL_GENAI_CONVENTIONS.commit).toBe('2c35770e684f65ff2eb5f84328e7360cd824d8d3');
     expect(OTEL_GENAI_CONVENTIONS.release).toBe('v0.1.0');
+    expect(OTEL_GENAI_CONVENTIONS.generalConventions).toBe('semantic-conventions v1.46.0');
   });
 
   it('should list the spec attributes read from the model files', () => {
@@ -69,6 +70,13 @@ describe('mapRunEvent names', () => {
     expect(mapRunEvent(makeMockRunEventInput({ type: 'step.finished', payload: { skipped: true } }))?.attributes['factory.step.skipped']).toBe(true);
   });
 
+  it('should leave factory.step.skipped off when step.finished does not say skipped', () => {
+    for (const payload of [{}, { skipped: false }, { skipped: 'true' }]) {
+      expect(mapRunEvent(makeMockRunEventInput({ type: 'step.finished', payload }))?.attributes).not.toHaveProperty('factory.step.skipped');
+    }
+    expect(mapRunEvent(makeMockRunEventInput({ type: 'step.started', payload: { skipped: true } }))?.attributes).not.toHaveProperty('factory.step.skipped');
+  });
+
   it('should end the step span with error.type when a step fails', () => {
     expect(mapRunEvent(makeMockRunEventInput({ type: 'step.failed', payload: { cause: 'idle_timeout' } }))).toMatchObject({ signal: 'span.end', status: 'error', attributes: { 'error.type': 'idle_timeout' } });
   });
@@ -117,5 +125,46 @@ describe('mapRunEvent redaction', () => {
     const mapped = mapRunEvent(makeMockRunEventInput({ type: 'gate.waiting', payload: { gateId: 'owner@acme.example' } }));
 
     expect(JSON.stringify(mapped)).not.toContain('owner@acme.example');
+  });
+
+  it('should mask a signed web token (JWT) in a gate id', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEyMyJ9.c2lnbmF0dXJlLXZhbHVl';
+
+    expect(JSON.stringify(mapRunEvent(makeMockRunEventInput({ type: 'gate.waiting', payload: { gateId: jwt } })))).not.toContain('eyJ');
+    expect(JSON.stringify(mapRunEvent(makeMockRunEventInput({ step: `s-${jwt}` })))).not.toContain('eyJ');
+  });
+
+  it('should not pass a file path put in a gate id, a step name or a workflow name', () => {
+    const path = '/home/someone/private-project/secrets.txt';
+    const gate = JSON.stringify(mapRunEvent(makeMockRunEventInput({ type: 'gate.waiting', payload: { gateId: path } })));
+    const step = JSON.stringify(mapRunEvent(makeMockRunEventInput({ step: path })));
+    const workflow = JSON.stringify(mapRunEvent(makeMockRunEventInput({ workflow: path })));
+
+    for (const json of [gate, step, workflow]) expect(json).not.toContain('/home/');
+  });
+});
+
+describe('identifier', () => {
+  it('should keep an ordinary id as it is', () => {
+    expect(identifier('gate-7.a:b_c')).toBe('gate-7.a:b_c');
+  });
+
+  it('should replace spaces, slashes and other characters outside the allowed set with an underscore', () => {
+    expect(identifier('fix the bug in /etc/passwd')).toBe('fix_the_bug_in__etc_passwd');
+  });
+
+  it('should cut a long value to the limit', () => {
+    expect(identifier('a'.repeat(500))).toHaveLength(MAX_NAME_LENGTH);
+    expect(identifier('a'.repeat(500), 200)).toHaveLength(200);
+  });
+
+  it('should keep the masked marker readable', () => {
+    expect(identifier(`ghp_${'a1B2'.repeat(6)}`)).toBe('[redacted]');
+  });
+
+  it('should limit a long gate id when an event is mapped', () => {
+    const mapped = mapRunEvent(makeMockRunEventInput({ type: 'gate.waiting', payload: { gateId: 'g'.repeat(400) } }));
+
+    expect(String(mapped?.attributes['factory.gate.id'])).toHaveLength(MAX_NAME_LENGTH);
   });
 });

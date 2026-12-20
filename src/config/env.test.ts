@@ -605,6 +605,50 @@ describe('VERIFY_COMMANDS default', () => {
   });
 });
 
+describe('OpenTelemetry export settings', () => {
+  it('should be off, with no endpoint and no headers, by default', () => {
+    const config = loadConfig(BASE);
+
+    expect(config.OTEL_EXPORT_ENABLED).toBe(false);
+    expect(config.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+    expect(config.OTEL_EXPORTER_OTLP_HEADERS).toBeUndefined();
+    expect(config.OTEL_EXPORTER_OTLP_TIMEOUT).toBe(10_000);
+  });
+
+  it('should turn on only when set to true and reject a nonsense value', () => {
+    expect(loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: 'true' }).OTEL_EXPORT_ENABLED).toBe(true);
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: 'maybe' })).toThrow(ConfigError);
+  });
+
+  it('should read an http or https endpoint and treat blank as unset', () => {
+    expect(loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.example:4318' }).OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://collector.example:4318');
+    expect(loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_ENDPOINT: '' }).OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+  });
+
+  it.each(['not a url', 'ftp://collector.example', 'https://user:pass@collector.example'])('should reject the endpoint %s', (endpoint) => {
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_ENDPOINT: endpoint })).toThrow(ConfigError);
+  });
+
+  it('should reject malformed headers without printing the value', () => {
+    const secret = 'sk-invented-value';
+    let message = '';
+    try {
+      loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_HEADERS: `no-equals-sign-${secret}` });
+    } catch (error) {
+      message = String(error);
+    }
+
+    expect(message).toContain('OTEL_EXPORTER_OTLP_HEADERS');
+    expect(message).not.toContain(secret);
+  });
+
+  it('should accept name=value headers and reject a timeout outside 100 to 60000', () => {
+    expect(loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_HEADERS: 'x-team=a,x-other=b' }).OTEL_EXPORTER_OTLP_HEADERS).toBe('x-team=a,x-other=b');
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_TIMEOUT: '50' })).toThrow(ConfigError);
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_TIMEOUT: '600000' })).toThrow(ConfigError);
+  });
+});
+
 describe('AEEP pull-request gateway switch', () => {
   it('should default to off', () => {
     expect(loadConfig(BASE).AEEP_PR_GATEWAY_ENABLED).toBe(false);

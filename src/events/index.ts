@@ -3,3 +3,4 @@ export { createEventsRouter, formatSseFrame, type EventsRouterOptions } from './
 export { redactPayload, redactText, REDACTED } from './redact';
 export { fanOutSink, noopEventSink } from './sink';
 export { SqliteEventLog, type EventLogOptions } from './sqlite-event-log';
+export { createOtelSink, otelSinkFromConfig, type OtelSink } from './otel-sink';
