@@ -97,6 +97,47 @@ describe('MCP 2026-07-28, server/tools: Tool definition (inputSchema, annotation
     expect([result.isError, (result.content as { text: string }[])[0]?.text.startsWith('MCP error -32602: Input validation error'), fetchImpl.calls.length]).toEqual([true, true, 0]);
   });
 
+  it.each([
+    ['waiting_on_you', {}, []],
+    ['metrics_summary', { days: { type: 'integer', minimum: 1, maximum: 365 } }, []],
+    ['job_status', { ticket: { type: 'string', minLength: 1, maxLength: 200 } }, ['ticket']],
+    ['definition_validate', { file: { type: 'string', minLength: 1, maxLength: 1000 } }, []],
+  ])('should close the schema of %s with additionalProperties false and keep its own properties and required list', async (name, properties, required) => {
+    const { tools } = await (await connect()).listTools();
+
+    const schema = tools.find((tool) => tool.name === name)?.inputSchema;
+
+    expect([schema?.additionalProperties, schema?.required ?? [], Object.fromEntries(Object.entries(schema?.properties ?? {}).map(([key, value]) => [key, { ...(value as object), description: undefined }]))]).toEqual([false, required, Object.fromEntries(Object.entries(properties).map(([key, value]) => [key, { ...value, description: undefined }]))]);
+  });
+
+  it.each([
+    ['metrics_summary', { unexpected: 'x' }],
+    ['metrics_summary', { days: 7, unexpected: 'x' }],
+    ['job_status', { ticket: 'ACME-1', unexpected: 'x' }],
+    ['definition_validate', { unexpected: 'x' }],
+    ['definition_validate', { file: 'factory.json', unexpected: 'x' }],
+  ])('should refuse an argument %s does not take (%j) with -32602, and read nothing, instead of dropping it', async (name, args) => {
+    const fetchImpl = makeMockFetch({});
+    const client = await connect(fetchImpl);
+
+    const result = await client.callTool({ name, arguments: args });
+
+    expect([result.isError, (result.content as { text: string }[])[0]?.text.startsWith('MCP error -32602: Input validation error'), fetchImpl.calls.length]).toEqual([true, true, 0]);
+  });
+
+  it('should still answer valid calls to the closed tools, with the required ticket and with or without the optional arguments', async () => {
+    const fetchImpl = makeMockFetch({ jobs: [{ id: 'j1', key: 'tracker:ACME-1' }] });
+    const client = await connect(fetchImpl);
+
+    const results = await Promise.all([
+      client.callTool({ name: 'metrics_summary', arguments: {} }),
+      client.callTool({ name: 'metrics_summary', arguments: { days: 7 } }),
+      client.callTool({ name: 'job_status', arguments: { ticket: 'ACME-1' } }),
+    ]);
+
+    expect([results.map((result) => result.isError), fetchImpl.calls.map((call) => call.url)]).toEqual([[undefined, undefined, undefined], [`${GATEWAY}/metrics/summary`, `${GATEWAY}/metrics/summary?days=7`, `${GATEWAY}/jobs?limit=200`]]);
+  });
+
   it('should declare only the tools capability, so none of the deprecated roots, sampling or logging features is offered', async () => {
     const capabilities = (await connect()).getServerCapabilities();
 
