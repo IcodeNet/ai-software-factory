@@ -85,7 +85,8 @@ export type AeepRepairFlagReason =
   | 'not-a-draft' | 'ledger-unavailable' | 'unknown-key' | 'unrecognised-head' | 'outside-pinned-scope'
   | 'bound-but-revoked' | 'bound-number-missing' | 'started-past-window' | 'unresolved-time-unknown'
   | 'ledger-ambiguous' | 'inconsistent-listing' | 'unknown-state' | 'close-cap-exceeded'
-  | 'bound-elsewhere' | 'invalid-head-sha' | 'malformed-pull-request' | 'reconcile-not-confirmed';
+  | 'bound-elsewhere' | 'invalid-head-sha' | 'malformed-pull-request' | 'reconcile-not-confirmed'
+  | 'foreign-author-key-active';
 
 export type AeepRepairLeaveReason = 'not-open' | 'not-aeep-head' | 'bound-genuine' | 'in-flight-window' | 'unresolved-within-window';
 
@@ -194,8 +195,10 @@ function planOne(pr: AeepRepairPullRequest, index: LedgerIndex | undefined, poli
 
 /**
  * Decision: only the gateway may open `aeep/` heads, so a foreign author's pull request on one is closed whatever its
- * base or repository (a fork branch named `aeep/...` onto another base included). Two limits keep this safe: nothing
- * is closed without a readable ledger, and a foreign pull request that is no longer a draft is flagged, as for the gateway.
+ * base or repository (a fork branch named `aeep/...` onto another base included). Three limits keep this safe: nothing
+ * is closed without a readable ledger, a foreign pull request that is no longer a draft is flagged, as for the gateway,
+ * and a foreign pull request whose head key is in the ledger in any state other than `revoked` or `cancelled` is flagged.
+ * The last limit covers a wrong `gatewayAuthorId`: a genuine in-flight draft then looks foreign and must not be closed.
  */
 function planForeignPullRequest(pr: AeepRepairPullRequest, index: LedgerIndex | undefined): AeepRepairAction {
   const flag = (reason: AeepRepairFlagReason): AeepRepairAction => ({ kind: 'flag', number: pr.number, reason });
@@ -204,6 +207,7 @@ function planForeignPullRequest(pr: AeepRepairPullRequest, index: LedgerIndex | 
   const key = headPattern.test(pr.head.ref) ? pr.head.ref.slice('aeep/'.length) : undefined;
   const job = key === undefined ? undefined : index.get(key);
   if (job === 'ambiguous') return flag('ledger-ambiguous');
+  if (job !== undefined && job.state !== 'revoked' && job.state !== 'cancelled') return flag('foreign-author-key-active');
   return { kind: 'close', number: pr.number, reason: 'foreign-author', expectedHeadSha: pr.headSha, requireDraft: true,
     ...(key === undefined ? {} : { key, keyState: job?.state, keyBoundTo: job?.boundPullRequestNumber }) };
 }

@@ -33,8 +33,9 @@ Only open pull requests on `aeep/` heads are considered (the prefix is lower cas
 
 | Case | Action |
 | --- | --- |
-| Author is not the gateway bot account, a draft | close (`foreign-author`), on any base or repository. This is a decision: only the gateway may use `aeep/` heads, so a fork branch named `aeep/...` onto another base is closed too |
+| Author is not the gateway bot account, a draft, and its head key is not in the ledger or is revoked or cancelled | close (`foreign-author`), on any base or repository. This is a decision: only the gateway may use `aeep/` heads, so a fork branch named `aeep/...` onto another base is closed too |
 | Author is not the gateway bot account, not a draft | flag (`not-a-draft`), as for the gateway |
+| Author is not the gateway bot account, a draft, and its head key is in the ledger in any other state (`started`, `unresolved` or `bound`) | flag (`foreign-author-key-active`). The bot id setting may be wrong and this may be a genuine in-flight pull request |
 | Gateway pull request, key bound to a different pull request | close (`duplicate-of-bound`) |
 | Gateway pull request, key revoked or cancelled | close (`revoked-or-cancelled`) |
 | Gateway pull request, key unresolved for 10 minutes or more, and a reconcile succeeded in this run | close (`unresolved-after-window`). Two gateway pull requests on one such key are both closed, as the observer binds only when exactly one exists |
@@ -57,6 +58,7 @@ Only open pull requests on `aeep/` heads are considered (the prefix is lower cas
 | --- | --- |
 | `not-a-draft` | Someone marked it ready. Check whether it is the genuine pull request; close it by hand if it is a stray |
 | `bound-elsewhere`, `bound-but-revoked` | The ledger says this is a real pull request. Check the ledger and the bot id setting; nothing was closed |
+| `foreign-author-key-active` | A pull request by another author carries a key the ledger still treats as live. First check the gateway bot id setting: if it is wrong, fix it, and nothing was closed. If the id is right, the pull request is a stray: close it by hand, or revoke the key so the next run closes it |
 | `reconcile-not-confirmed` | The observer did not run successfully. Fix it; the next run closes the stray if it is still unbound |
 | `started-past-window` | The gateway never recorded an answer. Look at the gateway log, then close or bind by hand |
 | `unresolved-time-unknown`, `invalid-head-sha`, `malformed-pull-request`, `inconsistent-listing` | The data is not trustworthy. Check the ledger and the listing |
@@ -69,7 +71,7 @@ Only open pull requests on `aeep/` heads are considered (the prefix is lower cas
 - The set of every number any ledger job is bound to is built from all jobs, in any state. No `close` survives planning for a number in that set; it is flagged `bound-elsewhere` before the per-run cap is applied.
 - Reconcile first, repair second. The `unresolved-after-window` close is valid only when the observer ran successfully in this run before the ledger was read. The job takes an optional `reconcile` dependency and runs it first; missing, false or a throw means a flag. The repair closes only what reconciliation could not bind.
 - Close-time ledger re-check (sink contract). Immediately before each close, the job reads the ledger again and refuses with `skipped-changed`, making no provider call, when the ledger cannot be read, the key is ambiguous, the key is no longer in the state and binding the plan saw, or the pull request number is now bound by any job. A binding recorded after planning is therefore seen and refused. The remaining gap between that read and the provider call is closed only by an atomic compare-and-set claim in the ledger; the interface does not offer one yet, so the sink's own checks and the observer cover it.
-- A close is requested with the head commit seen at listing and a draft requirement. The sink must refuse (`skipped-changed`) when the pull request changed since: the head moved, it was marked ready, it is already closed, or the expected head is empty. These five rules are exercised by the shared `sinkContract` in the tests, which a GitHub-backed sink must also pass.
+- A close is requested with the head commit seen at listing and a draft requirement. The sink must refuse (`skipped-changed`) when the pull request changed since: the head moved, it was marked ready, it is already closed, or the expected head is empty. These five cases are exercised by the shared `sinkContract` in the tests, which a GitHub-backed sink must also pass.
 - Flags must be idempotent per pull request and reason, because the job runs every 15 minutes.
 - A failed listing ends the run with no action. A failed close does not stop the other closes.
 - A run still going when the next tick fires makes that tick a no-op. A run that exceeds the run timeout counts as failed and stops taking actions; a close already in flight is still guarded by the re-check above.
