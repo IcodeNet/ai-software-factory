@@ -14,7 +14,7 @@ const headSha = 'c'.repeat(40);
 const provider = { repository: order.repository, repositoryId: 123, gatewayAuthorId: 9001, baseBranch: 'main', trustedDirectory: '/trusted',
   token: 'fixture-only', timeoutMs: 1000 };
 const result = (id = 123, baseRef = 'main'): RunResult => ({ exitCode: 0, stderr: '', stdout: JSON.stringify([{
-  number: 12, user: { id: 9001, type: 'Bot' }, base: { ref: baseRef, sha: order.baseSha, repo: { id, full_name: order.repository } },
+  number: 12, state: 'open', user: { id: 9001, type: 'Bot' }, base: { ref: baseRef, sha: order.baseSha, repo: { id, full_name: order.repository } },
   head: { ref: 'aeep/' + dispatch.key, sha: headSha, repo: { id, full_name: order.repository } } }]) });
 function fixture(runner: CommandRunner, timeoutMs = 1000) {
   const ledger = new SqliteJobLedger(':memory:', { newId: () => 'job-1' });

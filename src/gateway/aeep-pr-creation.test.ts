@@ -117,6 +117,19 @@ describe('AEEP pull-request effect adversarial cases', () => {
     } finally { ledger.close(); }
   });
 
+  it.each([
+    ['readiness throws', () => { throw new Error('probe failed'); }],
+    ['ready is a truthy string', () => ({ ready: 'no' })],
+  ])('should treat a faulty receiver as blocked and never call it (%s)', async (_name, readiness) => {
+    const { ledger, permitsCreation, createOnce } = fixture();
+    try {
+      const creation = new AeepPrCreation(ledger, { permitsCreation }, { readiness: readiness as never, createOnce });
+      expect(await creation.attempt(dispatch, 'job-1', commit)).toBe('blocked');
+      expect(permitsCreation).not.toHaveBeenCalled();
+      expect(createOnce).not.toHaveBeenCalled();
+    } finally { ledger.close(); }
+  });
+
   it('should refuse the blocked receiver if it is called directly', async () => {
     await expect(blockedAeepPrEffectReceiver.createOnce(dispatch, { dispatchKey: dispatch.key, payloadSha256: dispatch.payloadSha256, jobId: 'job-1', repository: order.repository, baseSha: order.baseSha, headSha: commit })).rejects.toThrow('gateway-not-built');
   });
@@ -142,7 +155,7 @@ describe('AEEP pull-request effect adversarial cases', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('should deny a payload digest that does not match the work order before any call', async () => {
+  it('should leave a dispatch whose digest does not match its work order unresolved, before any call', async () => {
     const { ledger, permitsCreation, createOnce, creation } = fixture();
     try {
       expect(await creation.attempt({ ...dispatch, payloadSha256: sha('another order') }, 'job-1', commit)).toBe('unresolved');
