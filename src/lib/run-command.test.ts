@@ -24,4 +24,14 @@ describe('runCommand', () => {
 
     expect([result.exitCode, result.stdout.trim()]).toEqual([0, 'hi']);
   });
+
+  it('should run git in the folder it is given when the caller is a git hook that exports GIT_DIR', async () => {
+    const folder = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'run-command-'));
+    const elsewhere = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'run-command-'));
+    await runCommand('git', ['init', '--quiet'], { cwd: folder });
+
+    const result = await runCommand('git', ['rev-parse', '--absolute-git-dir'], { cwd: folder, env: { ...process.env, GIT_DIR: path.join(elsewhere, 'not-a-repo'), GIT_WORK_TREE: elsewhere } });
+
+    expect([result.exitCode, fs.realpathSync(result.stdout.trim())]).toEqual([0, fs.realpathSync(path.join(folder, '.git'))]);
+  });
 });
