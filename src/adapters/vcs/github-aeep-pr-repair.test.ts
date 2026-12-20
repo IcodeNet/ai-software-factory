@@ -6,7 +6,7 @@ import { AEEP_REPAIR_FLAG_MEANINGS, AeepNothingSentError } from '../../gateway/a
 import { aeepRepairFlagMarker, createGitHubAeepRepair } from './github-aeep-pr-repair';
 
 const GUIDE = 'https://docs.example.test/aeep-pr-repair-job#what-a-person-does-with-each-flag';
-const settings = { repository: REPO, gatewayAuthorId: 9001, flagGuideUrl: GUIDE, trustedDirectory: '/trusted', token: 'fixture-only', timeoutMs: 1000 };
+const settings = { repository: REPO, repositoryId: 123, gatewayAuthorId: 9001, flagGuideUrl: GUIDE, trustedDirectory: '/trusted', token: 'fixture-only', timeoutMs: 1000 };
 const key = 'a'.repeat(64);
 
 function rawPull(over: { number?: number; headSha?: string; draft?: boolean; state?: string; headRef?: string } = {}) {

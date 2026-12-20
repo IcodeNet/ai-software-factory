@@ -87,6 +87,8 @@ export interface AeepRepairJobRow {
   state: 'started' | 'bound' | 'unresolved' | 'revoked' | 'cancelled';
   boundPullRequestNumber?: number;
   sinceMs?: number;
+  /** True when a close claim for this key is `unconfirmed` (a close whose answer was lost) or `closing` (never taken over). */
+  closeClaimOpen?: true;
 }
 
 export type AeepReservation = { kind: 'reserved' | 'existing'; receipt: AeepDispatchReceipt } | { kind: 'conflict' };
@@ -184,11 +186,12 @@ const SCHEMA = `
     highest_fence INTEGER NOT NULL,
     revoked_through INTEGER NOT NULL DEFAULT 0
   );
-  -- Spent nonces are kept for now; pruning those older than the message-age limit is owed.
+  -- Spent nonces are pruned by pruneAeepRevocationNonces once no message that carries one can still be accepted.
   CREATE TABLE IF NOT EXISTS aeep_revocation_nonce (
     nonce_hash TEXT PRIMARY KEY,
     seen_at_ms INTEGER NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS aeep_revocation_nonce_seen ON aeep_revocation_nonce (seen_at_ms);
   CREATE TABLE IF NOT EXISTS aeep_effect (
     dispatch_key TEXT PRIMARY KEY,
     task_hash TEXT NOT NULL,
@@ -565,9 +568,10 @@ export class SqliteJobLedger implements JobLedgerPort {
   listAeepRepairJobs(): AeepRepairJobRow[] {
     const rows = this.db.prepare<[], { dispatch_key: string; dispatch_fence: number; dispatch_pr_attempt_hash: string | null;
       dispatch_pr_binding_hash: string | null; dispatch_pr_number: number | null; revoked_through: number | null;
-      started_at_ms: number | null; ended_at_ms: number | null }>(
+      started_at_ms: number | null; ended_at_ms: number | null; close_claim_open: number }>(
       `SELECT j.dispatch_key, j.dispatch_fence, j.dispatch_pr_attempt_hash, j.dispatch_pr_binding_hash, j.dispatch_pr_number,
-              f.revoked_through, e.started_at_ms, e.ended_at_ms
+              f.revoked_through, e.started_at_ms, e.ended_at_ms,
+              EXISTS (SELECT 1 FROM aeep_close_claim c WHERE c.dispatch_key = j.dispatch_key AND c.state IN ('unconfirmed', 'closing')) AS close_claim_open
        FROM job_ledger j LEFT JOIN aeep_fence f ON f.task_hash = j.dispatch_task_hash
        LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key WHERE j.dispatch_key IS NOT NULL`).all();
     return rows.flatMap((row): AeepRepairJobRow[] => {
@@ -577,7 +581,8 @@ export class SqliteJobLedger implements JobLedgerPort {
       const state: AeepRepairJobRow['state'] = revoked ? 'revoked' : row.dispatch_pr_binding_hash !== null ? 'bound'
         : row.started_at_ms !== null && row.ended_at_ms === null ? 'started' : 'unresolved';
       return [{ key: row.dispatch_key, state, ...(row.dispatch_pr_number === null ? {} : { boundPullRequestNumber: row.dispatch_pr_number }),
-        ...(row.started_at_ms === null ? {} : { sinceMs: row.started_at_ms }) }];
+        ...(row.started_at_ms === null ? {} : { sinceMs: row.started_at_ms }),
+        ...(row.close_claim_open === 1 ? { closeClaimOpen: true as const } : {}) }];
     });
   }
 
@@ -655,6 +660,44 @@ export class SqliteJobLedger implements JobLedgerPort {
 
   /** The close was asked for and the answer was lost, so it may have happened. No new claim is granted for this pull request. */
   markAeepCloseUnconfirmed(claim: AeepCloseClaimHandle, nowMs: number): boolean { return this.settleAeepCloseClaim(claim, 'unconfirmed', nowMs); }
+
+  /**
+   * Deletes spent revocation nonces first seen more than `retainMs` before `nowMs`, oldest first, at most `limit` per call.
+   * A nonce first seen at or after `nowMs - retainMs` is never deleted, so a replay inside the retention window still
+   * reads as a replay. The caller picks `retainMs`; it must cover the longest time a message carrying the nonce can still
+   * be accepted (twice the message-age limit: a message may be accepted up to one limit before its issue time and replayed
+   * up to one limit after it). `nowMs` is the injected clock. Returns how many rows it deleted.
+   */
+  pruneAeepRevocationNonces(nowMs: number, retainMs: number, limit: number): number {
+    SqliteJobLedger.checkPrune(nowMs, retainMs, limit);
+    return this.db.prepare(`DELETE FROM aeep_revocation_nonce WHERE nonce_hash IN (
+      SELECT nonce_hash FROM aeep_revocation_nonce WHERE seen_at_ms < ? ORDER BY seen_at_ms LIMIT ?)`).run(nowMs - retainMs, limit).changes;
+  }
+
+  /**
+   * Deletes close claims in a final state (`completed`, `released` or `voided`) settled more than `retainMs` before `nowMs`
+   * (a `voided` row has no settle time, so its claim time counts), oldest first, at most `limit` per call. A `held`,
+   * `closing` or `unconfirmed` claim is never deleted: `held` and `closing` may still be in use, and `unconfirmed` (and a
+   * `closing` one past its lease) blocks a second close of that pull request until a person deals with it. A claim is
+   * re-claimable once final, so deleting one changes no decision; it only restarts the key's generation counter, which
+   * is safe because a holder cannot outlive the lease, far shorter than any retention the caller passes.
+   */
+  pruneAeepCloseClaims(nowMs: number, retainMs: number, limit: number): number {
+    SqliteJobLedger.checkPrune(nowMs, retainMs, limit);
+    return this.db.prepare(`DELETE FROM aeep_close_claim WHERE rowid IN (
+      SELECT rowid FROM aeep_close_claim WHERE state IN ('completed', 'released', 'voided') AND COALESCE(settled_at_ms, claimed_at_ms) < ?
+      ORDER BY COALESCE(settled_at_ms, claimed_at_ms) LIMIT ?)`).run(nowMs - retainMs, limit).changes;
+  }
+
+  private static checkPrune(nowMs: number, retainMs: number, limit: number): void {
+    if (!Number.isFinite(nowMs) || !Number.isFinite(retainMs) || retainMs < 1 || !Number.isSafeInteger(limit) || limit < 1)
+      throw new Error('Invalid prune request');
+  }
+
+  /** Test and inspection count of the spent nonces. */
+  countAeepRevocationNonces(): number {
+    return (this.db.prepare<[], { n: number }>('SELECT COUNT(*) AS n FROM aeep_revocation_nonce').get() as { n: number }).n;
+  }
 
   /** Test and inspection read of one claim row. */
   readAeepCloseClaim(key: string, pullRequestNumber: number): { generation: number; state: AeepCloseClaimState; claimedAtMs: number; settledAtMs?: number } | undefined {

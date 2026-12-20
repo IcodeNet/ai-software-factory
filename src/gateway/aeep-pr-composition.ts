@@ -123,7 +123,7 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
   try {
     rawEntry = selectAeepPrEntry({ enabled: true, ledger, clock: { nowMs, after: systemGatewayClock.after }, authority: host.creationAuthority as AeepPrEffectAuthority,
       buildEffect: () => createGitHubAeepPrEffect({ ...common, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, token: host.credentials.effect as string }, runner) });
-    repair = createGitHubAeepRepair({ ...common, gatewayAuthorId: authorId, flagGuideUrl: provider.flagGuideUrl, token: host.credentials.repair as string }, runner);
+    repair = createGitHubAeepRepair({ ...common, repositoryId: provider.repositoryId, gatewayAuthorId: authorId, flagGuideUrl: provider.flagGuideUrl, token: host.credentials.repair as string }, runner);
   } catch (error) {
     logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'AEEP gateway pieces are invalid, so nothing was registered');
     return { status: 'failed-closed', missing: ['valid provider settings'] };
@@ -160,7 +160,8 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
     if (stopped) { finish(); return; }
     if (read.kind === 'match') {
       try {
-        job = wireAeepRepair({ enabled: true, ledger, pullRequests: repair.source, sink: repair.sink, reconcileSource,
+        job = wireAeepRepair({ enabled: true, ledger, pullRequests: repair.source, sink: repair.sink, reconcileSource, branches: repair.branches,
+          approvedHeadSha: async key => (await orders.find(key))?.headSha,
           policy: { repository: provider.repository, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, gatewayAuthorId: authorId },
           nowMs, tickEveryMs: options.tickEveryMs, logger });
         logger.info({ authorId }, 'AEEP repair credential matches the gateway author, so the repair job is registered');

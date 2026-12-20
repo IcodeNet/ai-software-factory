@@ -786,6 +786,21 @@ describe('AEEP close claim', () => {
     expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ state: 'held' });
   });
 
+  it('should report an open close claim only on the key that holds it, with two keys in the ledger', () => {
+    const ledger = makeLedger();
+    unresolved(ledger);
+    const otherKey = createHash('sha256').update(JSON.stringify(['aeep-dispatch-v1', 'other-task', 1])).digest('hex');
+    ledger.reserveAeepDispatch({ ...identity, taskId: 'other-task', key: otherKey });
+    expect(ledger.startAeepPrEffect({ ...intent, dispatchKey: otherKey, jobId: 'job-2' }, 'other-task', 1, 1_000)).toBe('started');
+    ledger.endAeepPrEffect(otherKey, 2_000, 'completed');
+    const held = expectClaimed(claim(ledger));
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + 1, LEASE)).toBe(true);
+    const rows = ledger.listAeepRepairJobs();
+    expect(rows.find(r => r.key === identity.key)?.closeClaimOpen).toBe(true);
+    expect(rows.find(r => r.key === otherKey)).toBeDefined();
+    expect(rows.find(r => r.key === otherKey)?.closeClaimOpen).toBeUndefined();
+  });
+
   it('should move a claim to closing when the close begins, so the same key and pull request cannot begin again', () => {
     const ledger = makeLedger();
     unresolved(ledger);

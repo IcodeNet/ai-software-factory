@@ -420,3 +420,66 @@ describe('AEEP pending-dispatch source', () => {
     ledger.close();
   });
 });
+
+describe('AEEP composition: a branch left behind by a revocation after the push', () => {
+  const MIN = 60_000;
+  // The fence is revoked after the branch is created and before the pull request is opened (the fourth authority check).
+  async function strand(clock: { t: number }, over: Parameters<typeof rig>[0] = {}) {
+    const r = rig({ nowMs: () => clock.t, ...over });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    let checks = 0;
+    r.creationAuthority.permitsCreation.mockImplementation(async () => { checks += 1; if (checks === 4) r.ledger.revokeAeepFence('wire-task', 1, 'n-1', clock.t); return true; });
+    expect(await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA)).toBe('unresolved');
+    expect(r.fake.state.pull).toBeUndefined();
+    expect([...r.fake.state.refs.keys()]).toEqual([`refs/heads/aeep/${r.dispatch.key}`]);
+    return { r, result: r.result };
+  }
+
+  it('should delete the stray branch on a tick after the stray window, and not before', async () => {
+    const clock = { t: 1_700_000_000_000 };
+    const { r, result } = await strand(clock);
+    await result.tick(); // the start-up check and the first run: too young
+    clock.t += 25 * MIN - 1;
+    await result.tick();
+    expect(r.fake.state.refs.size).toBe(1);
+    clock.t += 1;
+    await result.tick();
+    expect(r.fake.state.refs.size).toBe(0);
+    expect(r.fake.calls.filter(c => c.method === 'DELETE')).toHaveLength(1);
+    result.stop();
+  });
+
+  it('should keep the branch when the head is not the approved commit and someone else pushed it', async () => {
+    const clock = { t: 1_700_000_000_000 };
+    const { r, result } = await strand(clock);
+    r.fake.state.pushers.set(`refs/heads/aeep/${r.dispatch.key}`, [{ id: 5, type: 'User' }]);
+    r.orders.find = vi.fn(async () => ({ dispatch: r.dispatch, jobId: 'job-1', headSha: 'e'.repeat(40) }));
+    clock.t += 30 * MIN;
+    await result.tick();
+    expect(r.fake.state.refs.size).toBe(1);
+    expect(r.log.warn).toHaveBeenCalledWith({ branches: [expect.objectContaining({ reason: 'head-not-pushed-by-gateway' })] }, 'AEEP repair needs a person to look at some branches');
+    result.stop();
+  });
+
+  it('should delete on the order\'s approved head even when the push record names someone else', async () => {
+    const clock = { t: 1_700_000_000_000 };
+    const { r, result } = await strand(clock);
+    r.fake.state.pushers.set(`refs/heads/aeep/${r.dispatch.key}`, [{ id: 5, type: 'User' }]);
+    clock.t += 30 * MIN;
+    await result.tick();
+    expect(r.orders.find).toHaveBeenCalledWith(r.dispatch.key);
+    expect(r.fake.state.refs.size).toBe(0);
+    result.stop();
+  });
+
+  it('should keep the branch while a person has an open pull request on it', async () => {
+    const clock = { t: 1_700_000_000_000 };
+    const { r, result } = await strand(clock);
+    r.fake.state.pull = { number: 99, state: 'open', draft: true, user: { id: 5, type: 'User', login: 'person' }, base: { ref: 'main', sha: 'a'.repeat(40), repo: { id: 123, full_name: REPO } },
+      head: { ref: `aeep/${r.dispatch.key}`, sha: HEAD_SHA, repo: { id: 123, full_name: REPO } } };
+    clock.t += 30 * MIN;
+    await result.tick();
+    expect(r.fake.state.refs.size).toBe(1);
+    result.stop();
+  });
+});

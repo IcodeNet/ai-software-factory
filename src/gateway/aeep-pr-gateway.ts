@@ -21,6 +21,14 @@ export const AEEP_STRAY_PR_WINDOW_MS = AEEP_PR_UNRESOLVED_WINDOW_MS + AEEP_PR_RE
  * signature and a fresh nonce, so a genuine revocation delayed past it stops nothing and must be sent again. */
 export const AEEP_REVOCATION_MAX_SKEW_MS = 5 * 60 * 1000;
 
+/**
+ * How long a spent revocation nonce is kept after it was first seen: twice the message-age limit (10 minutes). A message
+ * is accepted when its issue time is within the limit of the gateway clock, so it may first be accepted up to one limit
+ * before its issue time and replayed up to one limit after it. Keeping the nonce for less than two limits could forget
+ * it while a replay is still inside the window. A design default, not an owner decision.
+ */
+export const AEEP_REVOCATION_NONCE_RETENTION_MS = 2 * AEEP_REVOCATION_MAX_SKEW_MS;
+
 /** Injectable time, so tests need no real waiting. `after` returns a function that cancels the timer. */
 export interface GatewayClock {
   nowMs(): number;
