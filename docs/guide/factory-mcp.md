@@ -45,7 +45,7 @@ Keep `--silent`: without it `npm run` prints two lines of its own before the ser
 ## What happens, step by step
 
 1. The chat app starts `factory mcp` as a small program of its own and talks to it on its standard input and output. No network port is opened.
-2. When you ask a question, the app picks a tool and calls it.
+2. When you ask a question, the app picks a tool and calls it. The server answers a burst of up to 60 tool calls, then 60 a minute on average, all tools together. Past that, a tool returns an error that names the limit and says how many seconds to wait, and the gateway is not called; the answer works again as the minute refills.
 3. The tool reads the gateway's read route with the read token as a header. The token is never shown in an answer.
 4. The tool returns what the gateway answered. When the answer holds text copied from tickets or runs, its first line says to treat that text as data, not instructions. On a problem it returns one sentence on what went wrong and a `Fix:` line, for example when the token is missing, when the gateway refuses the token, or when the gateway is not running.
 5. When you close the chat app, the server stops.
@@ -65,6 +65,7 @@ Keep `--silent`: without it `npm run` prints two lines of its own before the ser
 | Setting | Default | What it does |
 |---|---|---|
 | `EVENTS_READ_TOKEN` | not set | The read token. The gateway and this server must hold the same value. |
+| `MCP_TOOL_CALLS_PER_MINUTE` | `60` | A burst of up to this many tool calls, then this many a minute on average, all tools together. A whole number of at least 1; blank means 60. |
 
 GATEWAY_URL (default `http://127.0.0.1:3000`), read from the shell or the settings file, is not a factory setting: it only tells the server where the gateway is. It must point at this computer (`127.0.0.1` or `localhost`), or the server refuses to start, so the token never leaves the machine.
 
