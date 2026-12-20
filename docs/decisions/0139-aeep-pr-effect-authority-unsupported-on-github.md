@@ -1,4 +1,4 @@
-# 0138. GitHub cannot enforce AEEP pull-request authority in one mutation, so the effect stays blocked
+# 0139. GitHub cannot enforce AEEP pull-request authority in one mutation, so the effect stays blocked
 
 - **Status:** proposed
 - **Date:** 2026-12-20
