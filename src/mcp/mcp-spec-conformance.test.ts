@@ -130,6 +130,7 @@ describe('MCP 2026-07-28, server/tools: Tool definition (inputSchema, annotation
     const fetchImpl = makeMockFetch({ jobs: [{ id: 'j1', key: 'tracker:ACME-1' }] });
     const context = makeMockCliContext({ env: { EVENTS_READ_TOKEN: MOCK_SECRET_VALUE } });
     makeMockDefinitionFile(context.cwd);
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"other-widgets","limits":{"changeRisk":"note"}}', 'alt.json');
     const client = await makeMockMcpClient(createFactoryMcpServer({ context, gatewayUrl: GATEWAY, fetchImpl }, '0.0.0-test'));
 
     const results = await Promise.all([
@@ -137,11 +138,11 @@ describe('MCP 2026-07-28, server/tools: Tool definition (inputSchema, annotation
       client.callTool({ name: 'metrics_summary', arguments: { days: 7 } }),
       client.callTool({ name: 'job_status', arguments: { ticket: 'ACME-1' } }),
       client.callTool({ name: 'definition_validate', arguments: {} }),
-      client.callTool({ name: 'definition_validate', arguments: { file: 'factory.json' } }),
+      client.callTool({ name: 'definition_validate', arguments: { file: 'alt.json' } }),
     ]);
 
-    const validText = (result: (typeof results)[number]) => (result.content as { text: string }[])[0]?.text.includes('is a valid factory definition (acme-widgets)');
-    expect(results.slice(3).map(validText)).toEqual([true, true]);
+    const textOf = (result: (typeof results)[number]) => (result.content as { text: string }[])[0]?.text ?? '';
+    expect([textOf(results[3]).includes('factory.json is a valid factory definition (acme-widgets)'), textOf(results[4]).includes('alt.json is a valid factory definition (other-widgets)')]).toEqual([true, true]);
     expect([results.map((result) => result.isError), fetchImpl.calls.map((call) => call.url)]).toEqual([[undefined, undefined, undefined, undefined, undefined], [`${GATEWAY}/metrics/summary`, `${GATEWAY}/metrics/summary?days=7`, `${GATEWAY}/jobs?limit=200`]]);
   });
 

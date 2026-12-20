@@ -748,13 +748,14 @@ describe('a partly refused batch', () => {
     const suffix = '"}';
     const exact = prefix + 'x'.repeat(MAX_RESPONSE_BYTES - prefix.length - suffix.length) + suffix;
     expect(new TextEncoder().encode(exact).byteLength).toBe(MAX_RESPONSE_BYTES);
-    const { sink } = make({}, partial(exact));
+    const { sink, log } = make({}, partial(exact));
 
     sink.emit(runStarted());
     sink.emit(runFinished());
     await sink.flush();
 
     expect(sink.stats().dropped).toBe(1);
+    expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ rejected: 1 }), expect.any(String));
   });
 
   it('should read no more than the bounded size of a response body', async () => {
