@@ -21,6 +21,15 @@ function setup(enabled: boolean) {
 }
 
 describe('AEEP pull-request entry selection', () => {
+  it.each(['true', 1, 'on', 'yes', {}, undefined, null])('should stay blocked and build no effect when the switch is %j and not the boolean true', async (value) => {
+    const { dispatch, ledger, host, authority, buildEffect } = setup(false);
+    const entry = selectAeepPrEntry({ enabled: value as unknown as boolean, ledger, authority, buildEffect });
+    expect(await entry.attempt(dispatch, 'job-1', HEAD_SHA)).toBe('blocked');
+    expect(buildEffect).not.toHaveBeenCalled();
+    expect(host.runner).not.toHaveBeenCalled();
+    ledger.close();
+  });
+
   it('should stay blocked, build no effect and call no provider when the switch is off', async () => {
     const { dispatch, ledger, host, entry, buildEffect } = setup(false);
     expect(await entry.attempt(dispatch, 'job-1', HEAD_SHA)).toBe('blocked');

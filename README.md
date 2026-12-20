@@ -256,7 +256,6 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `SCAN_COMMAND_DIMENSION` | no | `testing` | What that command looks for: `testing`, `security`, `design` or `other`. |
 | `SCAN_SCHEDULE` | no | unset | How often, like `testing=weekly,security=daily`. Intervals: `hourly`, `daily`, `weekly`, `monthly`. A scheduled scan is skipped while a ticket is queued or running. |
 | `SCAN_DRY_RUN` | no | `true` | Show the tickets it would make and send none. |
-| `AEEP_PR_GATEWAY_ENABLED` | no | `false` | Off keeps AEEP pull-request creation blocked. On lets the gateway open draft pull requests, with the repair job closing strays ([gateway](docs/architecture/aeep-pr-gateway.md)). |
 | `SCAN_MAX_TICKETS_PER_RUN` | no | `3` | Cap on tickets from one scan; the rest wait. |
 | `SCAN_MIN_SEVERITY` | no | `low` | Findings below this are listed, not ticketed. |
 | `SCAN_TIMEOUT_MS` | no | `1800000` | Stop a scan that runs longer. |
@@ -284,6 +283,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `VCS_ORG_URL` | for `azure_devops` | unset | For example `https://dev.azure.com/your-org`. |
 | `VCS_PROJECT` | for `azure_devops` | unset | Project name. |
 | `VCS_REPOSITORY` | for `azure_devops` | unset | Repository name. |
+| `AEEP_PR_GATEWAY_ENABLED` | no | `false` | Off keeps AEEP pull-request creation blocked. Keep it off until the required gateway check and the ruleset that limits `aeep/**` branches exist; they are not built yet. When on, the gateway opens draft pull requests and the repair job closes strays ([gateway](docs/architecture/aeep-pr-gateway.md)). |
 | `COMMIT_AUTHOR_NAME` | no | `AI Software Factory` | Name on every commit the factory makes. The pull request itself is opened by whichever account `VCS_TOKEN` (or the `gh`/`az` login) belongs to. |
 | `COMMIT_AUTHOR_EMAIL` | no | `factory@users.noreply.local` | Email on every commit the factory makes. Use an address your code host knows if commits should link to a real account. |
 

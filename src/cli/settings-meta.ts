@@ -82,6 +82,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
   VCS_ORG_URL: { group: 'vcs', type: 'url', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Organisation URL.' },
   VCS_PROJECT: { group: 'vcs', type: 'string', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Project name.' },
   VCS_REPOSITORY: { group: 'vcs', type: 'string', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Repository name.' },
+  AEEP_PR_GATEWAY_ENABLED: { group: 'vcs', type: 'boolean', description: 'False (default) keeps AEEP pull-request creation blocked. True lets the gateway open draft pull requests; keep it false until the required gateway check and the ruleset exist.' },
 
   EVENTS_READ_TOKEN: { group: 'events', type: 'string', secret: true, description: 'Turns on the read-only event routes; differs from WEBHOOK_SECRET.' },
   EVENTS_RETENTION_DAYS: { group: 'events', type: 'integer', description: 'Run events older than this are purged at startup and every JOB_LEDGER_PURGE_HOURS.' },
@@ -157,7 +158,6 @@ export const SETTING_META: Record<string, SettingMeta> = {
   SCAN_TIMEOUT_MS: { group: 'scans', type: 'integer', description: 'Stop a scan that runs longer than this.' },
   SCAN_TICKET_PROJECT: { group: 'scans', type: 'string', requiredWhen: 'SCAN_DRY_RUN is false', description: 'Tracker project key that scan tickets go to.' },
   SCAN_TICKET_TYPE: { group: 'scans', type: 'string', description: 'Tracker work-item type for scan tickets.' },
-  AEEP_PR_GATEWAY_ENABLED: { group: 'scans', type: 'boolean', description: 'False (default) keeps AEEP pull-request creation blocked. True lets the gateway open draft pull requests.' },
   SELF_IMPROVE_MODE: { group: 'scans', type: 'enum', description: 'What happens to agent-scan suggestions: draft (a person sends each one on) or auto (each becomes a pull request by itself, never merged).' },
 
   CIRCUIT_FAILURE_THRESHOLD: { group: 'resilience', type: 'integer', description: 'Failures in a row before a provider is skipped; 0 is off.' },
