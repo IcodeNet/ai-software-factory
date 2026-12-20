@@ -103,6 +103,10 @@ export type AeepPrBindingResult = 'bound' | 'existing' | 'conflict' | 'missing';
 export type AeepFenceStatus = 'ok' | 'stale' | 'revoked';
 
 /** The revocation acknowledgement for one key (ADR 0139 Decision 3, "Acknowledgement content"). */
+/** The highest generation the fence accepts. An authenticated message with a larger one would revoke a task for
+ * good, so it is refused as invalid. */
+export const AEEP_MAX_FENCE = 2_147_483_647;
+
 export type AeepRevocationEffectState = 'no-effect-started' | 'effect-may-be-in-flight';
 
 export type AeepRevocationResult = { kind: 'revoked' | 'replayed'; effect: AeepRevocationEffectState };
@@ -155,6 +159,7 @@ const SCHEMA = `
     highest_fence INTEGER NOT NULL,
     revoked_through INTEGER NOT NULL DEFAULT 0
   );
+  -- Spent nonces are kept for now; pruning those older than the message-age limit is owed.
   CREATE TABLE IF NOT EXISTS aeep_revocation_nonce (
     nonce_hash TEXT PRIMARY KEY,
     seen_at_ms INTEGER NOT NULL
@@ -387,12 +392,12 @@ export class SqliteJobLedger implements JobLedgerPort {
   }
 
   private aeepTaskHash(taskId: string): string {
-    if (typeof taskId !== 'string' || !taskId.trim() || taskId.length > 128) throw new Error('Invalid task identity');
+    if (typeof taskId !== 'string' || !taskId.trim() || taskId !== taskId.trim() || taskId.length > 128) throw new Error('Invalid task identity');
     return this.aeepHash(['aeep-task-v1', taskId]);
   }
 
   private static checkFence(fence: number): void {
-    if (!Number.isSafeInteger(fence) || fence < 1) throw new Error('Invalid fence');
+    if (!Number.isSafeInteger(fence) || fence < 1 || fence > AEEP_MAX_FENCE) throw new Error('Invalid fence');
   }
 
   /** Pure read of the monotonic fence (ADR 0139 Decision 3, "Fence"): `stale` is lower than the highest generation
@@ -411,7 +416,8 @@ export class SqliteJobLedger implements JobLedgerPort {
   }
 
   /** Records a grant. It can only raise the highest generation seen. It never lowers it and never clears a
-   * revocation, so a late or replayed grant is refused (ADR 0139 Decision 3, "Fence"). */
+   * revocation, so a late or replayed grant is refused (ADR 0139 Decision 3, "Fence"). The gateway does not call
+   * it: it is the intake that AEEP's lease handling will use (owed), and only the tests call it today. */
   observeAeepGrant(taskId: string, fence: number): AeepFenceStatus {
     SqliteJobLedger.checkFence(fence);
     const taskHash = this.aeepTaskHash(taskId);
@@ -428,9 +434,11 @@ export class SqliteJobLedger implements JobLedgerPort {
       revoked_through = MAX(revoked_through, excluded.revoked_through)`).run(taskHash, highest, revokedThrough);
   }
 
-  /** The acknowledged revocation write: one immediate transaction that spends the nonce, raises the fence and
-   * reads whether an effect for the key was started. A repeated nonce changes nothing (replay protection).
-   * The caller must have authenticated the message already. */
+  /** The acknowledged revocation write: one immediate transaction that raises the fence, spends the nonce and
+   * reads whether an effect for generation N's key may have started. The raise is applied on every authenticated
+   * message, because it is monotonic and so repeating it is harmless; the nonce only sets the `replayed` flag. A
+   * nonce reused for another task or generation therefore still revokes. The caller must have authenticated the
+   * message already. */
   revokeAeepFence(taskId: string, fence: number, nonce: string, nowMs: number): AeepRevocationResult {
     SqliteJobLedger.checkFence(fence);
     if (typeof nonce !== 'string' || !nonce.trim() || nonce.length > 256) throw new Error('Invalid nonce');
@@ -439,12 +447,12 @@ export class SqliteJobLedger implements JobLedgerPort {
     return this.db.transaction((): AeepRevocationResult => {
       const nonceHash = this.aeepHash(['aeep-revocation-nonce-v1', nonce]);
       const replay = this.db.prepare('SELECT 1 FROM aeep_revocation_nonce WHERE nonce_hash = ?').get(nonceHash) !== undefined;
-      if (!replay) {
-        this.db.prepare('INSERT INTO aeep_revocation_nonce (nonce_hash, seen_at_ms) VALUES (?, ?)').run(nonceHash, nowMs);
-        this.raiseFence(taskHash, fence, fence);
-      }
-      // Any started marker counts: only the read-only observer can show the effect did not land.
-      const started = this.db.prepare('SELECT 1 FROM aeep_effect WHERE dispatch_key = ?').get(key) !== undefined;
+      if (!replay) this.db.prepare('INSERT INTO aeep_revocation_nonce (nonce_hash, seen_at_ms) VALUES (?, ?)').run(nonceHash, nowMs);
+      this.raiseFence(taskHash, fence, fence);
+      // Any started marker counts, whether the gateway's effect row or the one-shot attempt marker: only the
+      // read-only observer can show the effect did not land.
+      const started = this.db.prepare('SELECT 1 FROM aeep_effect WHERE dispatch_key = ?').get(key) !== undefined ||
+        this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_key = ? AND dispatch_pr_attempt_hash IS NOT NULL').get(key) !== undefined;
       return { kind: replay ? 'replayed' : 'revoked', effect: started ? 'effect-may-be-in-flight' : 'no-effect-started' };
     }).immediate();
   }
@@ -473,12 +481,6 @@ export class SqliteJobLedger implements JobLedgerPort {
   endAeepPrEffect(dispatchKey: string, nowMs: number, reason: AeepEffectEndReason): void {
     this.db.prepare('UPDATE aeep_effect SET ended_at_ms = ?, end_reason = ? WHERE dispatch_key = ? AND ended_at_ms IS NULL')
       .run(nowMs, reason, dispatchKey);
-  }
-
-  /** When the effect for a key started, or undefined when none did. */
-  aeepEffectStartedAt(dispatchKey: string): number | undefined {
-    return this.db.prepare<[string], { started_at_ms: number }>('SELECT started_at_ms FROM aeep_effect WHERE dispatch_key = ?')
-      .get(dispatchKey)?.started_at_ms;
   }
 
   /** Test and inspection read: the fence copied into the effect row, with how it ended. */

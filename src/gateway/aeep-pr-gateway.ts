@@ -1,6 +1,6 @@
 import { parseAeepDispatch, type Dispatch } from './aeep-receipt';
 import type { AeepPrEffectAuthority, AeepPrEffectBlockReason } from './aeep-pr-creation';
-import type { AeepPrIntent, AeepRevocationEffectState, SqliteJobLedger } from '../ledger/job-ledger';
+import { AEEP_MAX_FENCE, type AeepPrIntent, type AeepRevocationEffectState, type SqliteJobLedger } from '../ledger/job-ledger';
 
 /**
  * Offline core of the single-writer gateway (ADR 0139 Decision 3). It holds decision logic and ledger state only.
@@ -20,8 +20,9 @@ export const AEEP_REPAIR_INTERVAL_MS = 15 * 60 * 1000;
 /** The longest a stray draft pull request can exist: the in-flight limit plus one run of the repair job (25 min). */
 export const AEEP_STRAY_PR_WINDOW_MS = AEEP_IN_FLIGHT_LIMIT_MS + AEEP_REPAIR_INTERVAL_MS;
 
-/** How far a revocation message's timestamp may differ from the gateway clock. This is a design default in this
- * code, not an owner decision: a stale message is refused even with a valid signature and a fresh nonce. */
+/** How far a revocation message's timestamp may differ from the gateway clock, in either direction (5 minutes). This
+ * is a design default in this code, not an owner decision. A message outside it is refused even with a valid
+ * signature and a fresh nonce, so a genuine revocation delayed past it stops nothing and must be sent again. */
 export const AEEP_REVOCATION_MAX_SKEW_MS = 5 * 60 * 1000;
 
 /** Injectable time, so tests need no real waiting. `after` returns a function that cancels the timer. */
@@ -52,7 +53,7 @@ export interface AeepEffectPort {
 
 /** The ledger methods the gateway uses, so a test can wrap them to inject a revocation or an outage. */
 export type AeepGatewayLedger = Pick<SqliteJobLedger,
-  'lookupAeepDispatch' | 'readAeepFence' | 'startAeepPrEffect' | 'endAeepPrEffect' | 'revokeAeepFence' | 'observeAeepGrant'>;
+  'lookupAeepDispatch' | 'readAeepFence' | 'startAeepPrEffect' | 'endAeepPrEffect'>;
 
 /** What the gateway reports. There is no success value: even a clean run is unresolved until the read-only
  * observer binds the pull request (ADR 0139 Decision 3, last bullet). */
@@ -80,7 +81,7 @@ export class AeepPrGateway {
   ) {}
 
   /** Order of operations (ADR 0139 Decision 3): fence check and "started" in one ledger transaction, then the
-   * effect port, with the fence re-read before every call. Every path fails closed. */
+   * effect port, with authority checked and then the fence read, with no await between, before every call. Every path fails closed. */
   async attempt(input: unknown, jobId: string, headSha: string, signal?: AbortSignal): Promise<AeepGatewayResult> {
     const result = (outcome: AeepGatewayOutcome, reason: AeepGatewayReason, callsMade = 0): AeepGatewayResult => ({ outcome, reason, callsMade });
     // Failing closed: a port that throws, or reports anything but ready, is blocked, not a success.
@@ -136,25 +137,33 @@ export class AeepPrGateway {
     const cancelTimer = this.clock.after(Math.max(0, startedAt + this.limitMs - this.clock.nowMs()), () => deadline.abort());
     const onCancel = () => deadline.abort();
     signal?.addEventListener('abort', onCancel, { once: true });
+    const aborted = () => finish(signal?.aborted ? 'cancelled' : 'deadline', 'deadline');
     try {
       for (const step of this.effect.steps) {
-        if (deadline.signal.aborted) return finish(signal?.aborted ? 'cancelled' : 'deadline', 'deadline');
-        // Re-read the fence before EVERY call, the first included (Decision 3, "Several calls"). A revocation
-        // between calls stops the rest.
+        if (deadline.signal.aborted) return aborted();
+        // Authority first, raced against the same deadline so a check that never settles cannot hang the attempt.
+        const authority = await this.race(Promise.resolve().then(() => this.authority.permitsCreation(dispatch, intent, deadline.signal)), deadline.signal);
+        if (authority.kind === 'aborted') return aborted();
+        if (authority.kind === 'failed' || authority.value !== true) return finish('authority-refused', 'authority-lost');
+        // From here to the call there is no await: the fence is read as the last step, so a revocation cannot slip
+        // in between the read and the call (Decision 3, "Several calls"). The first call is included.
+        if (deadline.signal.aborted) return aborted();
         let status: ReturnType<SqliteJobLedger['readAeepFence']>;
         try { status = this.ledger.readAeepFence(taskId, fence); } catch { return finish('call-failed', 'failed'); }
         if (status !== 'ok') return finish(callsMade === 0 ? 'revoked-before-call' : 'revoked-between-calls', 'revoked');
-        let permitted = false;
-        try { permitted = await this.authority.permitsCreation(dispatch, intent, deadline.signal) === true; } catch { permitted = false; }
-        if (!permitted) return finish('authority-refused', 'authority-lost');
-        if (deadline.signal.aborted) return finish(signal?.aborted ? 'cancelled' : 'deadline', 'deadline');
         callsMade += 1;
-        const outcome = await this.race(this.effect.call(step, dispatch, intent, deadline.signal), deadline.signal);
-        if (outcome === 'aborted') return finish(signal?.aborted ? 'cancelled' : 'deadline', 'deadline');
-        if (outcome === 'failed') return finish('call-failed', 'failed');
+        // Called directly, not through a promise chain, so nothing runs between the fence read and the call.
+        let sent: Promise<void>;
+        try { sent = this.effect.call(step, dispatch, intent, deadline.signal); } catch { return finish('call-failed', 'failed'); }
+        const outcome = await this.race(sent, deadline.signal);
+        if (outcome.kind === 'aborted') return aborted();
+        if (outcome.kind === 'failed') return finish('call-failed', 'failed');
       }
       // A clean run is still not proof of provider state. Never retry; reconcile by independent read.
       return finish('calls-finished', 'completed');
+    } catch {
+      // "Started" is recorded and a call may have been made, so a throw is unresolved, never an exception.
+      return finish('call-failed', 'failed');
     } finally {
       cancelTimer();
       signal?.removeEventListener('abort', onCancel);
@@ -162,12 +171,12 @@ export class AeepPrGateway {
   }
 
   /** Stops waiting at the deadline even when the port ignores the signal; a late result is discarded. */
-  private race(call: Promise<void>, signal: AbortSignal): Promise<'done' | 'failed' | 'aborted'> {
+  private race<T>(pending: Promise<T>, signal: AbortSignal): Promise<{ kind: 'done'; value: T } | { kind: 'failed' } | { kind: 'aborted' }> {
     return new Promise((resolve) => {
-      const onAbort = () => resolve('aborted');
+      const onAbort = () => resolve({ kind: 'aborted' });
       if (signal.aborted) return onAbort();
       signal.addEventListener('abort', onAbort, { once: true });
-      call.then(() => resolve('done'), () => resolve('failed')).finally(() => signal.removeEventListener('abort', onAbort));
+      pending.then((value) => resolve({ kind: 'done', value }), () => resolve({ kind: 'failed' })).finally(() => signal.removeEventListener('abort', onAbort));
     });
   }
 }
@@ -207,7 +216,8 @@ export class AeepRevocationCore {
 
   async revoke(message: AeepRevocationMessage): Promise<AeepRevocationResponse> {
     const shaped = typeof message?.taskId === 'string' && message.taskId.trim() !== '' && message.taskId.length <= 128 &&
-      Number.isSafeInteger(message.fence) && message.fence >= 1 && typeof message.nonce === 'string' &&
+      message.taskId === message.taskId.trim() && Number.isSafeInteger(message.fence) && message.fence >= 1 &&
+      message.fence <= AEEP_MAX_FENCE && typeof message.nonce === 'string' &&
       message.nonce.trim() !== '' && message.nonce.length <= 256 && Number.isSafeInteger(message.issuedAtMs) &&
       typeof message.signature === 'string';
     if (!shaped) return { status: 'rejected', reason: 'invalid' };

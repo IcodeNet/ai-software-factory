@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  AEEP_IN_FLIGHT_LIMIT_MS, AEEP_STRAY_PR_WINDOW_MS, AeepPrGateway, AeepRevocationCore, canonicalRevocationBytes,
+  AEEP_IN_FLIGHT_LIMIT_MS, AEEP_REVOCATION_MAX_SKEW_MS, AEEP_STRAY_PR_WINDOW_MS, AeepPrGateway, AeepRevocationCore, canonicalRevocationBytes,
   type AeepEffectPort, type AeepEffectStep, type AeepGatewayLedger, type AeepRevocationMessage, type GatewayClock,
 } from './aeep-pr-gateway';
 import { parseAeepDispatch } from './aeep-receipt';
-import { SqliteJobLedger } from '../ledger/job-ledger';
+import Database from 'better-sqlite3';
+import { AEEP_MAX_FENCE, SqliteJobLedger } from '../ledger/job-ledger';
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const commit = 'b'.repeat(40);
@@ -29,6 +30,7 @@ class FakeClock implements GatewayClock {
     this.timers.push(entry);
     return () => { this.timers = this.timers.filter((x) => x !== entry); };
   }
+  get pendingTimers() { return this.timers.length; }
   advance(ms: number) {
     this.t += ms;
     const due = this.timers.filter((x) => x.at <= this.t);
@@ -38,7 +40,7 @@ class FakeClock implements GatewayClock {
 }
 
 const dirs: string[] = [];
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const dbFile = () => { const d = mkdtempSync(path.join(tmpdir(), 'aeep-gw-')); dirs.push(d); return path.join(d, 'ledger.db'); };
 
 function openLedger(file: string, id = 'job-1') { return new SqliteJobLedger(file, { newId: () => id }); }
@@ -128,8 +130,7 @@ describe('gateway order of operations (Decision 3)', () => {
     try {
       const wrapped: AeepGatewayLedger = {
         lookupAeepDispatch: (k) => ledger.lookupAeepDispatch(k), readAeepFence: (t, f) => ledger.readAeepFence(t, f),
-        endAeepPrEffect: (...a) => ledger.endAeepPrEffect(...a), revokeAeepFence: (...a) => ledger.revokeAeepFence(...a),
-        observeAeepGrant: (...a) => ledger.observeAeepGrant(...a),
+        endAeepPrEffect: (...a) => ledger.endAeepPrEffect(...a),
         startAeepPrEffect: (...a) => { const r = ledger.startAeepPrEffect(...a); ledger.revokeAeepFence('gw-task', 1, 'late', 1); return r; },
       };
       const gateway = new AeepPrGateway(wrapped, { permitsCreation: async () => true },
@@ -203,6 +204,80 @@ describe('gateway order of operations (Decision 3)', () => {
       permitsCreation.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValue(false);
       expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'unresolved', reason: 'authority-refused', callsMade: 1 });
       expect(call).toHaveBeenCalledTimes(1);
+    } finally { ledger.close(); }
+  });
+});
+
+describe('revocation during the authority check and throws after started (review of PR 54)', () => {
+  const portWith = (call: AeepEffectPort['call'], steps: AeepEffectPort['steps'] = ['push-ref']): AeepEffectPort =>
+    ({ readiness: () => ({ ready: true }), steps, call });
+
+  it('should make no call when a revocation lands during the authority check', async () => {
+    const { dispatch, ledger, call, clock } = setup();
+    try {
+      let checks = 0;
+      const authority = { permitsCreation: async () => { checks += 1; if (checks === 2) ledger.revokeAeepFence('gw-task', 1, 'during', 1); return true; } };
+      const gateway = new AeepPrGateway(ledger, authority, portWith((s, _d, _i, sig) => call(s, sig)), clock);
+      expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'unresolved', reason: 'revoked-before-call', callsMade: 0 });
+      expect(call).not.toHaveBeenCalled();
+      expect(ledger.readAeepEffect(dispatch.key)).toMatchObject({ endReason: 'revoked' });
+    } finally { ledger.close(); }
+  });
+
+  it('should read the fence after the authority check and before the call, with nothing in between', async () => {
+    const { dispatch, ledger, clock } = setup();
+    try {
+      const order: string[] = [];
+      const wrapped: AeepGatewayLedger = { ...ledgerPick(ledger), readAeepFence: (t, f) => { order.push('fence'); return ledger.readAeepFence(t, f); } };
+      const authority = { permitsCreation: async () => { order.push('authority'); return true; } };
+      const gateway = new AeepPrGateway(wrapped, authority, portWith(async () => { order.push('call'); }), clock);
+      await gateway.attempt(dispatch, 'job-1', commit);
+      expect(order).toEqual(['authority', 'authority', 'fence', 'call']);
+    } finally { ledger.close(); }
+  });
+
+  it('should end unresolved and end the row when the port throws synchronously after started', async () => {
+    const { dispatch, ledger, clock } = setup();
+    try {
+      const gateway = new AeepPrGateway(ledger, { permitsCreation: async () => true }, portWith(() => { throw new Error('sync boom'); }), clock);
+      expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'unresolved', reason: 'call-failed', callsMade: 1 });
+      expect(ledger.readAeepEffect(dispatch.key)).toMatchObject({ endReason: 'failed' });
+      expect(clock.pendingTimers).toBe(0);
+    } finally { ledger.close(); }
+  });
+
+  it('should end unresolved and end the row when reading the steps throws after started', async () => {
+    const { dispatch, ledger, clock } = setup();
+    try {
+      const port: AeepEffectPort = { readiness: () => ({ ready: true }), call: async () => {},
+        get steps(): readonly AeepEffectStep[] { throw new Error('steps boom'); } };
+      const gateway = new AeepPrGateway(ledger, { permitsCreation: async () => true }, port, clock);
+      expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'unresolved', reason: 'call-failed', callsMade: 0 });
+      expect(ledger.readAeepEffect(dispatch.key)).toMatchObject({ endReason: 'failed' });
+      expect(clock.pendingTimers).toBe(0);
+    } finally { ledger.close(); }
+  });
+
+  it('should end unresolved at the deadline when the authority check never settles after started', async () => {
+    const { dispatch, ledger, clock, call } = setup();
+    try {
+      let checks = 0;
+      const authority = { permitsCreation: () => (++checks === 1 ? Promise.resolve(true) : new Promise<boolean>(() => {})) };
+      const gateway = new AeepPrGateway(ledger, authority, portWith((s, _d, _i, sig) => call(s, sig)), clock);
+      const pending = gateway.attempt(dispatch, 'job-1', commit);
+      await vi.waitFor(() => expect(checks).toBe(2));
+      clock.advance(AEEP_IN_FLIGHT_LIMIT_MS);
+      expect(await pending).toEqual({ outcome: 'unresolved', reason: 'deadline', callsMade: 0 });
+      expect(call).not.toHaveBeenCalled();
+      expect(ledger.readAeepEffect(dispatch.key)).toMatchObject({ endReason: 'deadline' });
+    } finally { ledger.close(); }
+  });
+
+  it('should cancel the deadline timer on every end', async () => {
+    const { dispatch, ledger, gateway, clock } = setup();
+    try {
+      await gateway.attempt(dispatch, 'job-1', commit);
+      expect(clock.pendingTimers).toBe(0);
     } finally { ledger.close(); }
   });
 });
@@ -283,11 +358,90 @@ describe('failing closed (Decision 3, Failing closed)', () => {
   });
 });
 
+describe('ledger revocation and start rules (review of PR 54)', () => {
+  const intentFor = (dispatch: ReturnType<typeof makeDispatch>) => ({ dispatchKey: dispatch.key, payloadSha256: dispatch.payloadSha256, jobId: 'job-1',
+    repository: 'example/widgets', baseSha: 'a'.repeat(40), headSha: commit });
+
+  it('should revoke two tasks that reuse one nonce', () => {
+    const { ledger } = setup();
+    try {
+      expect(ledger.revokeAeepFence('gw-task', 1, 'same', 1)).toEqual({ kind: 'revoked', effect: 'no-effect-started' });
+      expect(ledger.revokeAeepFence('other-task', 1, 'same', 2)).toEqual({ kind: 'replayed', effect: 'no-effect-started' });
+      expect(ledger.readAeepFence('gw-task', 1)).toBe('revoked');
+      expect(ledger.readAeepFence('other-task', 1)).toBe('revoked');
+    } finally { ledger.close(); }
+  });
+
+  it('should not lower the highest generation seen when a lower one is revoked', () => {
+    const { ledger } = setup();
+    try {
+      ledger.observeAeepGrant('gw-task', 5);
+      ledger.revokeAeepFence('gw-task', 3, 'n-1', 1);
+      expect(ledger.readAeepFence('gw-task', 3)).toBe('revoked');
+      expect(ledger.readAeepFence('gw-task', 4)).toBe('stale');
+      expect(ledger.readAeepFence('gw-task', 5)).toBe('ok');
+    } finally { ledger.close(); }
+  });
+
+  it('should answer "may be in flight" when only the one-shot attempt marker exists for the key', () => {
+    const { dispatch, ledger } = setup();
+    try {
+      expect(ledger.reserveAeepPrAttempt(intentFor(dispatch))).toBe('reserved');
+      expect(ledger.readAeepEffect(dispatch.key)).toBeUndefined();
+      expect(ledger.revokeAeepFence('gw-task', 1, 'n-1', 1).effect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+
+  it('should refuse to start for another task, another generation or an unknown key', () => {
+    const { dispatch, ledger } = setup();
+    try {
+      const intent = intentFor(dispatch);
+      expect(ledger.startAeepPrEffect(intent, 'other-task', 1, 1)).toBe('missing');
+      expect(ledger.startAeepPrEffect(intent, 'gw-task', 2, 1)).toBe('missing');
+      expect(ledger.startAeepPrEffect({ ...intent, dispatchKey: sha('unknown') }, 'gw-task', 1, 1)).toBe('missing');
+      expect(ledger.readAeepEffect(dispatch.key)).toBeUndefined();
+      expect(ledger.startAeepPrEffect(intent, 'gw-task', 1, 1)).toBe('started');
+    } finally { ledger.close(); }
+  });
+
+  it('should hold the write lock for the whole start and revoke transactions', () => {
+    const file = dbFile();
+    const { dispatch, ledger } = setup({ file });
+    const other = new Database(file, { timeout: 0 });
+    try {
+      const probe = (): string => { try { other.exec('BEGIN IMMEDIATE'); other.exec('ROLLBACK'); return 'free'; } catch { return 'locked'; } };
+      const seen: string[] = [];
+      const reserve = ledger.reserveAeepPrAttempt.bind(ledger);
+      vi.spyOn(ledger, 'reserveAeepPrAttempt').mockImplementation((input) => { seen.push(probe()); return reserve(input); });
+      expect(ledger.startAeepPrEffect(intentFor(dispatch), 'gw-task', 1, 1)).toBe('started');
+      expect(seen).toEqual(['locked']);
+      // A replayed nonce writes nothing before the fence raise, so only an immediate transaction holds the lock here.
+      ledger.revokeAeepFence('gw-task', 1, 'n-1', 1);
+      const realPrepare = Database.prototype.prepare;
+      vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: InstanceType<typeof Database>, source: string) {
+        if (source.startsWith('INSERT INTO aeep_fence')) seen.push(probe());
+        return realPrepare.call(this, source);
+      });
+      expect(ledger.revokeAeepFence('gw-task', 2, 'n-1', 2).kind).toBe('replayed');
+      expect(seen).toEqual(['locked', 'locked']);
+    } finally { other.close(); ledger.close(); }
+  });
+
+  it('should reject a generation above the maximum and an untrimmed task identity', () => {
+    const { ledger } = setup();
+    try {
+      expect(() => ledger.revokeAeepFence('gw-task', AEEP_MAX_FENCE + 1, 'n-1', 1)).toThrow('Invalid fence');
+      expect(() => ledger.revokeAeepFence(' gw-task ', 1, 'n-2', 1)).toThrow('Invalid task identity');
+      expect(ledger.readAeepFence('gw-task', 1)).toBe('ok');
+      expect(ledger.revokeAeepFence('gw-task', AEEP_MAX_FENCE, 'n-3', 1).kind).toBe('revoked');
+    } finally { ledger.close(); }
+  });
+});
+
 function ledgerPick(ledger: SqliteJobLedger): AeepGatewayLedger {
   return {
     lookupAeepDispatch: (k) => ledger.lookupAeepDispatch(k), readAeepFence: (t, f) => ledger.readAeepFence(t, f),
     startAeepPrEffect: (...a) => ledger.startAeepPrEffect(...a), endAeepPrEffect: (...a) => ledger.endAeepPrEffect(...a),
-    revokeAeepFence: (...a) => ledger.revokeAeepFence(...a), observeAeepGrant: (...a) => ledger.observeAeepGrant(...a),
   };
 }
 
@@ -347,6 +501,35 @@ describe('revocation core and acknowledgement', () => {
       const core = new AeepRevocationCore(ledger, authenticator, clock);
       expect(await core.revoke(message({ issuedAtMs: clock.nowMs() - 10 * 60_000 }, clock))).toEqual({ status: 'rejected', reason: 'stale-message' });
       expect(ledger.readAeepFence('gw-task', 1)).toBe('ok');
+    } finally { ledger.close(); }
+  });
+
+  it('should reject a correctly signed message dated far in the future', async () => {
+    const { ledger, clock } = setup();
+    try {
+      const core = new AeepRevocationCore(ledger, authenticator, clock);
+      expect(await core.revoke(message({ issuedAtMs: clock.nowMs() + 10 * 60_000 }, clock))).toEqual({ status: 'rejected', reason: 'stale-message' });
+      expect(AEEP_REVOCATION_MAX_SKEW_MS).toBe(300_000);
+      expect(ledger.readAeepFence('gw-task', 1)).toBe('ok');
+    } finally { ledger.close(); }
+  });
+
+  it('should apply a revocation whose nonce was first used for another task', async () => {
+    const { ledger, clock } = setup();
+    try {
+      const core = new AeepRevocationCore(ledger, authenticator, clock);
+      await core.revoke(message({ taskId: 'task-a', nonce: 'same' }, clock));
+      expect(await core.revoke(message({ taskId: 'task-b', nonce: 'same' }, clock))).toEqual({ status: 'acknowledged', effect: 'no-effect-started', replayed: true });
+      expect(ledger.readAeepFence('task-b', 1)).toBe('revoked');
+    } finally { ledger.close(); }
+  });
+
+  it('should reject a generation above the maximum and an untrimmed task id', async () => {
+    const { ledger, clock } = setup();
+    try {
+      const core = new AeepRevocationCore(ledger, authenticator, clock);
+      expect(await core.revoke(message({ fence: AEEP_MAX_FENCE + 1 }, clock))).toEqual({ status: 'rejected', reason: 'invalid' });
+      expect(await core.revoke(message({ taskId: ' gw-task ' }, clock))).toEqual({ status: 'rejected', reason: 'invalid' });
     } finally { ledger.close(); }
   });
 
