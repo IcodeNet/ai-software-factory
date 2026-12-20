@@ -26,7 +26,7 @@ export interface FactoryMcpOptions {
   now?: () => number;
 }
 
-/** Every tool closes its argument object, so an argument it does not take is refused (-32602), not dropped. A tool with no parameters uses an empty one. */
+/** Every tool closes its argument object, so an argument it does not take is refused with an isError result (an input validation error), not dropped. A tool with no parameters uses an empty one. */
 const noParameters = z.strictObject({});
 
 const text = (body: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: body }], ...(isError ? { isError: true } : {}) });
