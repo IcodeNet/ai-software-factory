@@ -67,6 +67,14 @@ describe('loadConfig', () => {
     expect([loadConfig(BASE).MCP_TOOL_CALLS_PER_MINUTE, DEFAULT_TOOL_CALLS_PER_MINUTE]).toEqual([60, 60]);
   });
 
+  it.each(['', ' ', '  \t '])('should treat the blank value %j of MCP_TOOL_CALLS_PER_MINUTE as unset', (value) => {
+    expect(loadConfig({ ...BASE, MCP_TOOL_CALLS_PER_MINUTE: value }).MCP_TOOL_CALLS_PER_MINUTE).toBe(60);
+  });
+
+  it('should trim a padded MCP_TOOL_CALLS_PER_MINUTE', () => {
+    expect(loadConfig({ ...BASE, MCP_TOOL_CALLS_PER_MINUTE: ' 7 ' }).MCP_TOOL_CALLS_PER_MINUTE).toBe(7);
+  });
+
   it.each(['0', '-5', '1.5', 'many'])('should reject %s when MCP_TOOL_CALLS_PER_MINUTE is not a whole number of at least 1', (value) => {
     expect(() => loadConfig({ ...BASE, MCP_TOOL_CALLS_PER_MINUTE: value })).toThrow(/MCP_TOOL_CALLS_PER_MINUTE/);
   });

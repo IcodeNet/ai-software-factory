@@ -13,24 +13,29 @@ export interface RateLimiter {
 
 /**
  * A token bucket for the whole server process. It holds two numbers however many calls arrive, so memory stays
- * constant. The bucket starts full, so a burst of up to `limit` calls passes at once, and it refills evenly over a
- * minute. The clock is injected so a test never waits.
+ * constant. The bucket starts full, so a burst of up to `limit` calls passes at once, and it then refills evenly, so
+ * the average is `limit` a minute. The clock is injected so a test never waits.
+ *
+ * Credit is counted in whole units (one call costs `WINDOW_MS` units, and each millisecond earns `limit` units), so
+ * repeated small refills add no rounding error: a bucket drained at 60 a minute allows a call exactly 1000 ms later.
  */
 export function createRateLimiter(limit: number, now: () => number = Date.now): RateLimiter {
   if (!Number.isInteger(limit) || limit < 1) throw new RangeError(`The rate limit must be a whole number of at least 1; got ${limit}.`);
-  let tokens = limit;
+  const capacity = limit * WINDOW_MS;
+  let credit = capacity;
   let last = now();
   return {
     limit,
     take() {
       const current = now();
-      tokens = Math.min(limit, tokens + (Math.max(0, current - last) * limit) / WINDOW_MS);
-      last = current;
-      if (tokens >= 1) {
-        tokens -= 1;
+      credit = Math.min(capacity, credit + Math.max(0, current - last) * limit);
+      // Never move the reference back, so a clock that steps back and returns does not refill the same interval twice.
+      last = Math.max(last, current);
+      if (credit >= WINDOW_MS) {
+        credit -= WINDOW_MS;
         return { allowed: true };
       }
-      return { allowed: false, retryAfterMs: Math.ceil(((1 - tokens) * WINDOW_MS) / limit) };
+      return { allowed: false, retryAfterMs: Math.ceil((WINDOW_MS - credit) / limit) };
     },
   };
 }

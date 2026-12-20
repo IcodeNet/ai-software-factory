@@ -27,6 +27,18 @@ describe('mcpCommand', () => {
     expect(result.data.toolCallsPerMinute).toBe(5);
   });
 
+  it.each(['', ' ', '  \t '])('should use the default of 60 when MCP_TOOL_CALLS_PER_MINUTE is blank (%j)', async (value) => {
+    const result = await mcpCommand(makeMockCliContext({ env: { MCP_TOOL_CALLS_PER_MINUTE: value } }), {}, () => Promise.resolve());
+
+    expect(result.data.toolCallsPerMinute).toBe(60);
+  });
+
+  it('should trim a padded MCP_TOOL_CALLS_PER_MINUTE', async () => {
+    const result = await mcpCommand(makeMockCliContext({ env: { MCP_TOOL_CALLS_PER_MINUTE: ' 7 ' } }), {}, () => Promise.resolve());
+
+    expect(result.data.toolCallsPerMinute).toBe(7);
+  });
+
   it.each(['0', '-1', '2.5', 'many'])('should refuse to start when MCP_TOOL_CALLS_PER_MINUTE is %s', async (value) => {
     await expect(mcpCommand(makeMockCliContext({ env: { MCP_TOOL_CALLS_PER_MINUTE: value } }), {}, () => Promise.resolve())).rejects.toThrow(UsageError);
   });

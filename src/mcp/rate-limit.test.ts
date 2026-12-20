@@ -51,16 +51,39 @@ describe('createRateLimiter', () => {
     expect([limiter.take().allowed, limiter.take().allowed, limiter.take().allowed]).toEqual([true, true, false]);
   });
 
-  it('should not take tokens away when the clock steps backwards, so the bucket refills from the earlier time', () => {
+  it('should not refill the same interval twice when the clock steps back and returns', () => {
     const clock = makeClock();
     const limiter = createRateLimiter(2, clock.now);
     limiter.take();
     limiter.take();
-    clock.advance(-30_000);
-    const during = limiter.take().allowed;
+    clock.advance(-60_000);
+    const stepBack = limiter.take().allowed;
+    clock.advance(60_000);
+    const returned = limiter.take().allowed;
     clock.advance(30_000);
 
-    expect([during, limiter.take().allowed]).toEqual([false, true]);
+    expect([stepBack, returned, limiter.take().allowed, limiter.take().allowed]).toEqual([false, false, true, false]);
+  });
+
+  it('should allow the call at 1000 ms after a drain with calls every 100 ms (no floating-point drift)', () => {
+    const clock = makeClock();
+    const limiter = createRateLimiter(60, clock.now);
+    for (let i = 0; i < 60; i += 1) limiter.take();
+    const outcomes: boolean[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      clock.advance(100);
+      outcomes.push(limiter.take().allowed);
+    }
+
+    expect(outcomes).toEqual([false, false, false, false, false, false, false, false, false, true]);
+  });
+
+  it('should round the wait up to the next millisecond', () => {
+    const clock = makeClock();
+    const limiter = createRateLimiter(7, clock.now);
+    for (let i = 0; i < 7; i += 1) limiter.take();
+
+    expect(limiter.take()).toEqual({ allowed: false, retryAfterMs: 8572 });
   });
 
   it('should refill a whole bucket in one minute', () => {
