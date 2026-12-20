@@ -8,6 +8,7 @@ import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it } from 'vitest';
 import { MOCK_SECRET_VALUE, makeMockCliContext } from '../cli/__mocks__/makeMockCliContext.mock';
+import { makeMockDefinitionFile } from '../cli/__mocks__/makeMockDefinitionFile.mock';
 import { makeMockFetch, makeMockMcpClient } from './__mocks__/makeMockMcpClient.mock';
 import { createFactoryMcpServer } from './factory-mcp';
 
@@ -127,15 +128,21 @@ describe('MCP 2026-07-28, server/tools: Tool definition (inputSchema, annotation
 
   it('should still answer valid calls to the closed tools, with the required ticket and with or without the optional arguments', async () => {
     const fetchImpl = makeMockFetch({ jobs: [{ id: 'j1', key: 'tracker:ACME-1' }] });
-    const client = await connect(fetchImpl);
+    const context = makeMockCliContext({ env: { EVENTS_READ_TOKEN: MOCK_SECRET_VALUE } });
+    makeMockDefinitionFile(context.cwd);
+    const client = await makeMockMcpClient(createFactoryMcpServer({ context, gatewayUrl: GATEWAY, fetchImpl }, '0.0.0-test'));
 
     const results = await Promise.all([
       client.callTool({ name: 'metrics_summary', arguments: {} }),
       client.callTool({ name: 'metrics_summary', arguments: { days: 7 } }),
       client.callTool({ name: 'job_status', arguments: { ticket: 'ACME-1' } }),
+      client.callTool({ name: 'definition_validate', arguments: {} }),
+      client.callTool({ name: 'definition_validate', arguments: { file: 'factory.json' } }),
     ]);
 
-    expect([results.map((result) => result.isError), fetchImpl.calls.map((call) => call.url)]).toEqual([[undefined, undefined, undefined], [`${GATEWAY}/metrics/summary`, `${GATEWAY}/metrics/summary?days=7`, `${GATEWAY}/jobs?limit=200`]]);
+    const validText = (result: (typeof results)[number]) => (result.content as { text: string }[])[0]?.text.includes('is a valid factory definition (acme-widgets)');
+    expect(results.slice(3).map(validText)).toEqual([true, true]);
+    expect([results.map((result) => result.isError), fetchImpl.calls.map((call) => call.url)]).toEqual([[undefined, undefined, undefined, undefined, undefined], [`${GATEWAY}/metrics/summary`, `${GATEWAY}/metrics/summary?days=7`, `${GATEWAY}/jobs?limit=200`]]);
   });
 
   it('should declare only the tools capability, so none of the deprecated roots, sampling or logging features is offered', async () => {

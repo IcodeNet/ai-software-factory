@@ -696,6 +696,9 @@ describe('a partly refused batch', () => {
     ['an empty partialSuccess (a warning only)', { partialSuccess: { errorMessage: 'note' } }],
     ['not JSON', 'not json'],
     ['a negative number', { partialSuccess: { rejectedSpans: -4 } }],
+    ['a number that is not whole', { partialSuccess: { rejectedSpans: 1.5 } }],
+    ['a text value', { partialSuccess: { rejectedSpans: 'abc' } }],
+    ['a value that reads as NaN', { partialSuccess: { rejectedSpans: {} } }],
   ])('should not count anything as dropped for %s', async (_label, body) => {
     const { sink, log } = make({}, partial(body));
 
@@ -738,6 +741,20 @@ describe('a partly refused batch', () => {
     expect(decodedBytes).toBeLessThanOrEqual(MAX_RESPONSE_BYTES);
     expect(decode).not.toHaveBeenCalledWith(oversized, expect.anything());
     decode.mockRestore();
+  });
+
+  it('should accept a reply of exactly the bounded size', async () => {
+    const prefix = '{"partialSuccess":{"rejectedSpans":1},"pad":"';
+    const suffix = '"}';
+    const exact = prefix + 'x'.repeat(MAX_RESPONSE_BYTES - prefix.length - suffix.length) + suffix;
+    expect(new TextEncoder().encode(exact).byteLength).toBe(MAX_RESPONSE_BYTES);
+    const { sink } = make({}, partial(exact));
+
+    sink.emit(runStarted());
+    sink.emit(runFinished());
+    await sink.flush();
+
+    expect(sink.stats().dropped).toBe(1);
   });
 
   it('should read no more than the bounded size of a response body', async () => {
