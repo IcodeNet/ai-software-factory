@@ -604,3 +604,14 @@ describe('VERIFY_COMMANDS default', () => {
     expect(parseVerifyCommands(loadConfig(BASE).VERIFY_COMMANDS)).toEqual([['npm', 'run', '--if-present', 'lint'], ['npm', 'test'], ['npm', 'run', 'build']]);
   });
 });
+
+describe('AEEP pull-request gateway switch', () => {
+  it('should default to off', () => {
+    expect(loadConfig(BASE).AEEP_PR_GATEWAY_ENABLED).toBe(false);
+  });
+
+  it('should turn on only when set to true and reject a nonsense value', () => {
+    expect(loadConfig({ ...BASE, AEEP_PR_GATEWAY_ENABLED: 'true' }).AEEP_PR_GATEWAY_ENABLED).toBe(true);
+    expect(() => loadConfig({ ...BASE, AEEP_PR_GATEWAY_ENABLED: 'maybe' })).toThrow(ConfigError);
+  });
+});

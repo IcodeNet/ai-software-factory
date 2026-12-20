@@ -305,6 +305,7 @@ Not run: the container build, `docker compose`, a full ticket with a real agent,
 - **A full real-agent ticket on any host**: not verified.
 - **More than one gateway replica**: SQLite on a file share supports one writer, so the template caps replicas at 1.
 - **Hosting the model**: the factory does not host a model. You run or rent an endpoint.
+- **AEEP pull requests**: `AEEP_PR_GATEWAY_ENABLED` is `false` and stays off in this install. Turning it on needs the pinned repository settings, a credential and the repair job, none of which this guide sets up or verifies.
 - **Merging**: the factory never merges. A person always does.
 - **A docker socket or agents in separate containers**: agents run as child processes of the gateway.
 - **Hardware and sizing guidance**: none is documented.

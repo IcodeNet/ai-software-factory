@@ -1,6 +1,6 @@
 # AEEP pull-request gateway: the offline core
 
-This page describes the decision logic and ledger state of the single-writer gateway that [ADR 0139](../decisions/0139-aeep-pr-effect-authority-unsupported-on-github.md) calls for. It is the offline part only. It makes no GitHub call, holds no credential, mints no token and uses no network. The effect sits behind a port and the tests use fakes. Nothing in production mounts it, and `blockedAeepPrEffectReceiver` stays the only real receiver, so pull-request creation is still off.
+This page describes the decision logic and ledger state of the single-writer gateway that [ADR 0139](../decisions/0139-aeep-pr-effect-authority-unsupported-on-github.md) calls for. It is the offline part only. It makes no GitHub call, holds no credential, mints no token and uses no network. The effect sits behind a port and the tests use fakes. The provider calls are in a separate adapter (see "The GitHub effect and the switch" below). Nothing mounts the gateway unless the switch `AEEP_PR_GATEWAY_ENABLED` is on, and `blockedAeepPrEffectReceiver` stays the default, so pull-request creation is off.
 
 Code: `src/gateway/aeep-pr-gateway.ts` (`AeepPrGateway`, `AeepRevocationCore`), the fence and effect methods in `src/ledger/job-ledger.ts`, and the tests in `src/gateway/aeep-pr-gateway.test.ts`.
 
@@ -67,6 +67,13 @@ The detect-and-repair job runs every `AEEP_PR_REPAIR_INTERVAL_MS`, 15 minutes, a
 | After "started", the ending write itself fails | The result above still stands; the row stays open, which is the safe side |
 | A clean run | `unresolved`, `calls-finished`, until the observer binds the pull request |
 
+## The GitHub effect and the switch
+
+- **Effect.** `src/adapters/vcs/github-aeep-pr-effect.ts` implements the effect port with the `gh` command, as the read-only observer does. Its three steps are: create the branch `aeep/<key>` at the approved head commit (after reading that the approved base branch is still at the order's base commit), open a **draft** pull request onto the approved base, and read it back. The body carries a marker with the dispatch key, the payload digest and the job id. It never retries, never moves an existing branch and never opens a pull request that is not a draft. Any mismatch (digest, key, repository, job id, base or head commit) throws before a call is sent, and the gateway records the attempt as unresolved.
+- **Entry.** `src/gateway/aeep-pr-entry.ts` (`selectAeepPrEntry`) returns the blocked path when `AEEP_PR_GATEWAY_ENABLED` is off (the default) and builds no provider adapter. When it is on, the gateway is the entry point. It is not placed behind `AeepPrCreation`, because that class writes the one-shot marker first and the gateway would then see an existing attempt and make no call. The gateway's ledger type has no `reserveAeepPrAttempt`, so every attempt starts through `startAeepPrEffect`.
+- **Link to the job.** When the observer binds a pull request, the ledger stores its number on the job (`dispatch_pr_number`, an additive column). `lookupAeepDispatch` and `statusAeepDispatch`, and so the receipt read, return it as `pullRequestNumber`. A binding made before the column existed is filled in the next time the observer confirms it.
+- **Repair view.** `listAeepRepairJobs` reads every dispatch for the repair job: `bound`, `revoked`, `started` (calls still open) or `unresolved`, with `sinceMs` the original start time. It does not move when the key turns unresolved.
+
 ## What is not built
 
-The GitHub effect, token minting, the HTTP route for revocation, the real authentication check, the detect-and-repair job's scheduler, ledger read and code-host calls (its decision core exists), the required check and the ruleset are all still owed (ADR 0139, Decision 6).
+Token minting, the HTTP route for revocation, the real authentication check, the detect-and-repair job's scheduler, ledger read and code-host calls (its decision core exists), the required check and the ruleset are all still owed (ADR 0139, Decision 6).

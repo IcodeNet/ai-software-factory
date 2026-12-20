@@ -256,6 +256,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `SCAN_COMMAND_DIMENSION` | no | `testing` | What that command looks for: `testing`, `security`, `design` or `other`. |
 | `SCAN_SCHEDULE` | no | unset | How often, like `testing=weekly,security=daily`. Intervals: `hourly`, `daily`, `weekly`, `monthly`. A scheduled scan is skipped while a ticket is queued or running. |
 | `SCAN_DRY_RUN` | no | `true` | Show the tickets it would make and send none. |
+| `AEEP_PR_GATEWAY_ENABLED` | no | `false` | Off keeps AEEP pull-request creation blocked. On lets the gateway open draft pull requests, with the repair job closing strays ([gateway](docs/architecture/aeep-pr-gateway.md)). |
 | `SCAN_MAX_TICKETS_PER_RUN` | no | `3` | Cap on tickets from one scan; the rest wait. |
 | `SCAN_MIN_SEVERITY` | no | `low` | Findings below this are listed, not ticketed. |
 | `SCAN_TIMEOUT_MS` | no | `1800000` | Stop a scan that runs longer. |

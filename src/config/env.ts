@@ -218,6 +218,11 @@ export const SELF_IMPROVE_MODES = ['draft', 'auto'] as const;
 const FINDING_FLOORS = ['low', 'medium', 'high'] as const;
 
 /** Scheduled gap scans. Off unless SCAN_ENABLED is true; a first run only drafts tickets (SCAN_DRY_RUN) until a person turns that off. */
+/** Whether the AEEP single-writer gateway may open pull requests. Off unless a person turns it on (ADR 0139). */
+const aeepSchema = {
+  AEEP_PR_GATEWAY_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
+};
+
 const scanSchema = {
   SCAN_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
   /** Which scanners exist, by id. `command` runs SCAN_COMMAND. */
@@ -377,6 +382,7 @@ const configSchema = z.object({
   ...intakeDurabilitySchema,
   ...agentRunSafetySchema,
   ...scanSchema,
+  ...aeepSchema,
   ...reviewSchema,
   ...changeRiskSchema,
   ...prepareSchema,

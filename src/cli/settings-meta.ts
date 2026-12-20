@@ -157,6 +157,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
   SCAN_TIMEOUT_MS: { group: 'scans', type: 'integer', description: 'Stop a scan that runs longer than this.' },
   SCAN_TICKET_PROJECT: { group: 'scans', type: 'string', requiredWhen: 'SCAN_DRY_RUN is false', description: 'Tracker project key that scan tickets go to.' },
   SCAN_TICKET_TYPE: { group: 'scans', type: 'string', description: 'Tracker work-item type for scan tickets.' },
+  AEEP_PR_GATEWAY_ENABLED: { group: 'scans', type: 'boolean', description: 'False (default) keeps AEEP pull-request creation blocked. True lets the gateway open draft pull requests.' },
   SELF_IMPROVE_MODE: { group: 'scans', type: 'enum', description: 'What happens to agent-scan suggestions: draft (a person sends each one on) or auto (each becomes a pull request by itself, never merged).' },
 
   CIRCUIT_FAILURE_THRESHOLD: { group: 'resilience', type: 'integer', description: 'Failures in a row before a provider is skipped; 0 is off.' },

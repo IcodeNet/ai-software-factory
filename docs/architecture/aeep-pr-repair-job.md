@@ -78,4 +78,4 @@ Only open pull requests on `aeep/` heads are considered (the prefix is lower cas
 
 ## Not built yet
 
-The GitHub-backed listing and sink, the ledger reader over the SQLite ledger, the real scheduler and timer, the observer wiring for `reconcile`, and any workflow. The ledger would also need to record the original start time so that `sinceMs` can be supplied, and ideally an atomic claim for the close.
+The ledger read exists (`listAeepRepairJobs`, which keeps `sinceMs` as the original start time and carries the bound pull request number). Not built: the GitHub-backed listing and sink, the real scheduler and timer, the observer wiring for `reconcile`, and any workflow. The ledger would still need an atomic claim for the close.
