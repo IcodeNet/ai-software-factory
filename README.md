@@ -283,6 +283,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `VCS_ORG_URL` | for `azure_devops` | unset | For example `https://dev.azure.com/your-org`. |
 | `VCS_PROJECT` | for `azure_devops` | unset | Project name. |
 | `VCS_REPOSITORY` | for `azure_devops` | unset | Repository name. |
+| `AEEP_PR_GATEWAY_ENABLED` | no | `false` | Off keeps AEEP pull-request creation blocked. Keep it off until the required gateway check and the ruleset that limits `aeep/**` branches exist; they are not built yet. When on, the gateway opens draft pull requests and the repair job closes strays ([gateway](docs/architecture/aeep-pr-gateway.md)). |
 | `COMMIT_AUTHOR_NAME` | no | `AI Software Factory` | Name on every commit the factory makes. The pull request itself is opened by whichever account `VCS_TOKEN` (or the `gh`/`az` login) belongs to. |
 | `COMMIT_AUTHOR_EMAIL` | no | `factory@users.noreply.local` | Email on every commit the factory makes. Use an address your code host knows if commits should link to a real account. |
 

@@ -6,8 +6,8 @@ import { AEEP_MAX_FENCE, type AeepPrIntent, type AeepRevocationEffectState, type
 /**
  * Offline core of the single-writer gateway (ADR 0139 Decision 3). It holds decision logic and ledger state only.
  * It makes no code-host call, holds no credential, mints no token and uses no network: the effect sits behind
- * {@link AeepEffectPort}, and nothing in production mounts this class. `blockedAeepPrEffectReceiver` stays the only
- * real receiver until the live parts exist.
+ * {@link AeepEffectPort}, and nothing in production mounts this class unless `AEEP_PR_GATEWAY_ENABLED` is on (see
+ * `aeep-pr-entry.ts`). With the switch off, `blockedAeepPrEffectReceiver` stays the receiver.
  */
 
 /** The longest a stray draft pull request can exist: the in-flight limit plus one run of the detect-and-repair job
@@ -37,9 +37,9 @@ export const systemGatewayClock: GatewayClock = Object.freeze({
 });
 
 /** One call of the multi-call effect, in order (ADR 0139 Decision 3, "Several calls"). */
-export type AeepEffectStep = 'push-ref' | 'open-pull-request' | 'read-back';
+export type AeepEffectStep = 'read-base' | 'push-ref' | 'open-pull-request' | 'read-back';
 
-/** The effect port. A real implementation (owed) makes the code-host calls. Tests use a fake. `call` must honour the
+/** The effect port. The code-host implementation is `src/adapters/vcs/github-aeep-pr-effect.ts`, built only when the switch is on. Tests use a fake. `call` must honour the
  * signal, but the gateway also stops waiting at the deadline if it does not. */
 export interface AeepEffectPort {
   readiness(): { ready: true } | { ready: false; reason: AeepPrEffectBlockReason };

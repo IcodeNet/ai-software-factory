@@ -106,7 +106,10 @@ function cleanReceipt(receipt: AeepDispatchReceipt): AeepDispatchReceipt | undef
       !/^[a-f0-9]{64}$/.test(receipt.payloadSha256) ||
       typeof receipt.jobId !== 'string' || !receipt.jobId.trim() || receipt.jobId.length > 256 ||
       receipt.state !== 'quarantined') return undefined;
-  return { dispatchKey: receipt.dispatchKey, payloadSha256: receipt.payloadSha256, jobId: receipt.jobId, state: receipt.state };
+  const number = receipt.pullRequestNumber;
+  if (number !== undefined && !(Number.isSafeInteger(number) && number >= 1)) return undefined;
+  return { dispatchKey: receipt.dispatchKey, payloadSha256: receipt.payloadSha256, jobId: receipt.jobId, state: receipt.state,
+    ...(number === undefined ? {} : { pullRequestNumber: number }) };
 }
 
 /** Inert reservation receiver only. No queueing or worker effects.

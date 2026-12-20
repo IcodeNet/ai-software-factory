@@ -77,6 +77,16 @@ export interface AeepDispatchReceipt {
   payloadSha256: string;
   jobId: string;
   state: JobState;
+  /** The pull request the read-only observer bound to this job. Absent until it is bound. */
+  pullRequestNumber?: number;
+}
+
+/** One dispatch as the repair job reads it. The same shape as `AeepRepairJobView` in the gateway code. */
+export interface AeepRepairJobRow {
+  key: string;
+  state: 'started' | 'bound' | 'unresolved' | 'revoked' | 'cancelled';
+  boundPullRequestNumber?: number;
+  sinceMs?: number;
 }
 
 export type AeepReservation = { kind: 'reserved' | 'existing'; receipt: AeepDispatchReceipt } | { kind: 'conflict' };
@@ -192,6 +202,7 @@ const LATER_COLUMNS: ReadonlyArray<[name: string, definition: string]> = [
   ['dispatch_pr_attempt_hash', 'TEXT'],
   ['dispatch_pr_identity_hash', 'TEXT'],
   ['dispatch_pr_binding_hash', 'TEXT'],
+  ['dispatch_pr_number', 'INTEGER'],
 ];
 
 const MAX_SUMMARY_CHARS = 200;
@@ -383,11 +394,15 @@ export class SqliteJobLedger implements JobLedgerPort {
       ).get(input.jobId, input.dispatchKey, input.payloadSha256);
       if (!row) return 'missing';
       if (row.dispatch_pr_attempt_hash !== null && row.dispatch_pr_attempt_hash !== attemptHash) return 'conflict';
-      if (row.dispatch_pr_identity_hash !== null || row.dispatch_pr_binding_hash !== null)
-        return row.dispatch_pr_identity_hash === prIdentity && row.dispatch_pr_binding_hash === binding ? 'existing' : 'conflict';
+      if (row.dispatch_pr_identity_hash !== null || row.dispatch_pr_binding_hash !== null) {
+        if (row.dispatch_pr_identity_hash !== prIdentity || row.dispatch_pr_binding_hash !== binding) return 'conflict';
+        // The identity hash already commits to this number, so a binding made before the number was stored is filled in here.
+        this.db.prepare('UPDATE job_ledger SET dispatch_pr_number = ? WHERE id = ? AND dispatch_pr_number IS NULL').run(input.pullRequestNumber, input.jobId);
+        return 'existing';
+      }
       if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_identity_hash = ?').get(prIdentity)) return 'conflict';
-      const changed = this.db.prepare('UPDATE job_ledger SET dispatch_pr_identity_hash = ?, dispatch_pr_binding_hash = ? WHERE id = ? AND dispatch_pr_identity_hash IS NULL AND dispatch_pr_binding_hash IS NULL')
-        .run(prIdentity, binding, input.jobId).changes;
+      const changed = this.db.prepare('UPDATE job_ledger SET dispatch_pr_identity_hash = ?, dispatch_pr_binding_hash = ?, dispatch_pr_number = ? WHERE id = ? AND dispatch_pr_identity_hash IS NULL AND dispatch_pr_binding_hash IS NULL')
+        .run(prIdentity, binding, input.pullRequestNumber, input.jobId).changes;
       return changed === 1 ? 'bound' : 'conflict';
     }).immediate();
   }
@@ -506,10 +521,36 @@ export class SqliteJobLedger implements JobLedgerPort {
   }
 
   private readAeepReceipt(column: 'dispatch_key' | 'id', value: string): AeepDispatchReceipt | undefined {
-    const row = this.db.prepare<[string], { id: string; dispatch_key: string; dispatch_payload_hash: string; state: JobState }>(
-      `SELECT id, dispatch_key, dispatch_payload_hash, state FROM job_ledger WHERE ${column} = ? AND dispatch_key IS NOT NULL`,
+    const row = this.db.prepare<[string], { id: string; dispatch_key: string; dispatch_payload_hash: string; state: JobState; dispatch_pr_number: number | null }>(
+      `SELECT id, dispatch_key, dispatch_payload_hash, state, dispatch_pr_number FROM job_ledger WHERE ${column} = ? AND dispatch_key IS NOT NULL`,
     ).get(value);
-    return row === undefined ? undefined : { dispatchKey: row.dispatch_key, payloadSha256: row.dispatch_payload_hash, jobId: row.id, state: row.state };
+    return row === undefined ? undefined : { dispatchKey: row.dispatch_key, payloadSha256: row.dispatch_payload_hash, jobId: row.id, state: row.state,
+      ...(row.dispatch_pr_number === null ? {} : { pullRequestNumber: row.dispatch_pr_number }) };
+  }
+
+  /**
+   * The repair job's view of every dispatch (ADR 0139). `bound` once the observer recorded a pull request; `revoked`
+   * when the fence was revoked at or above the key's generation (a number stays attached, so a person decides);
+   * `started` while the gateway's calls are open; otherwise `unresolved`. `sinceMs` is the original start time of
+   * the effect and never moves when the key turns `unresolved`. A key with no effect row has no start time.
+   */
+  listAeepRepairJobs(): AeepRepairJobRow[] {
+    const rows = this.db.prepare<[], { dispatch_key: string; dispatch_fence: number; dispatch_pr_attempt_hash: string | null;
+      dispatch_pr_binding_hash: string | null; dispatch_pr_number: number | null; revoked_through: number | null;
+      started_at_ms: number | null; ended_at_ms: number | null }>(
+      `SELECT j.dispatch_key, j.dispatch_fence, j.dispatch_pr_attempt_hash, j.dispatch_pr_binding_hash, j.dispatch_pr_number,
+              f.revoked_through, e.started_at_ms, e.ended_at_ms
+       FROM job_ledger j LEFT JOIN aeep_fence f ON f.task_hash = j.dispatch_task_hash
+       LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key WHERE j.dispatch_key IS NOT NULL`).all();
+    return rows.flatMap((row): AeepRepairJobRow[] => {
+      const revoked = row.revoked_through !== null && row.dispatch_fence <= row.revoked_through;
+      // A key nobody has tried to open a pull request for cannot have a stray one.
+      if (row.dispatch_pr_attempt_hash === null && row.dispatch_pr_binding_hash === null && !revoked) return [];
+      const state: AeepRepairJobRow['state'] = revoked ? 'revoked' : row.dispatch_pr_binding_hash !== null ? 'bound'
+        : row.started_at_ms !== null && row.ended_at_ms === null ? 'started' : 'unresolved';
+      return [{ key: row.dispatch_key, state, ...(row.dispatch_pr_number === null ? {} : { boundPullRequestNumber: row.dispatch_pr_number }),
+        ...(row.started_at_ms === null ? {} : { sinceMs: row.started_at_ms }) }];
+    });
   }
 
   /**

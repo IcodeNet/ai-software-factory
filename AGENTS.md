@@ -64,7 +64,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | A human gate | `docs/architecture/human-gates.md`; `src/gate/` |
 | The risk-capture workflow | `docs/architecture/risk-capture.md`; `src/risk/` |
 | Stored data or lessons | `docs/architecture/data-model.md`; `src/memory/`, `src/ledger/` |
-| The AEEP pull-request gateway core (fence, revocation, in-flight window; not mounted) | ADR 0139; `docs/architecture/aeep-pr-gateway.md`; `src/gateway/aeep-pr-gateway.ts` |
+| The AEEP pull-request gateway core (fence, revocation, in-flight window; not mounted) | ADR 0139; `docs/architecture/aeep-pr-gateway.md`; `src/gateway/aeep-pr-gateway.ts`; the GitHub effect `src/adapters/vcs/github-aeep-pr-effect.ts`; the switch `AEEP_PR_GATEWAY_ENABLED` and `src/gateway/aeep-pr-entry.ts` |
 | A design decision | skill `write-adr`; `docs/decisions/` (next free number) |
 | Outside articles and the ideas taken from them | `docs/references/README.md` |
 | A branch named `quarantine/<ticket>` | skill `triage-quarantined-branch` |
@@ -98,6 +98,7 @@ The docs-sync hook points here when source changes without a doc change. Update 
 
 - Work on `main` with plain commits and a plain `git push`. Never `--amend` or `--force-with-lease` on `main`: it holds a merged pull request, so its history cannot be rewritten.
 - After a push, wait for the `ci` run on that commit and read its result.
+- **Development branches.** Do not start human work on an `aeep/` branch. Once the AEEP repair job runs, a draft pull request by a person from that prefix is closed as `foreign-author`. Use another prefix, such as `feature/` or `fix/`.
 - Do not commit `.env`, `factory.env`, `node_modules`, `dist`, or database files.
 - `docs/references/` holds full copies of outside articles for private reference. Delete those PDFs before the repository goes public.
 - Apply any setting for the current session only (an environment variable or an inline flag), not to a permanent config.
