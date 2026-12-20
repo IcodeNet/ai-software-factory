@@ -339,6 +339,7 @@ describe('stray branch run', () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(f.deleteBranch).not.toHaveBeenCalled();
     expect(r.branches?.deleted).toEqual([]);
+    expect(r.branches?.flagged).toEqual([]);
   });
 
   it('should read the ledger again before each delete and skip when the key changed or is bound', async () => {

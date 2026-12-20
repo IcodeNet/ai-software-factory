@@ -184,6 +184,14 @@ describe('GitHub branch delete (fake code host)', () => {
     expect(r.host.state.refs.has(ref)).toBe(true);
   });
 
+  it('should refuse when the head-pull-request answer is not a list', async () => {
+    const r = rig();
+    const inner = r.host.runner.getMockImplementation() as CommandRunner;
+    const notList = vi.fn<CommandRunner>(async (c, a, o) => (a.some(x => x.includes('&head=')) ? ok({ not: 'a list' }) : inner(c, a, o)));
+    expect(await createGitHubAeepRepair(settings, notList).branches.deleteBranch({ name, expectedHeadSha: HEAD_SHA })).toBe('skipped-changed');
+    expect(r.host.state.refs.has(ref)).toBe(true);
+  });
+
   it('should refuse when the repository id is not the configured one, and require the id in the settings', async () => {
     const r = rig();
     r.host.state.repositoryId = 999;

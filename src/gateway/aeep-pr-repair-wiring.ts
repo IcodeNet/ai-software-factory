@@ -92,8 +92,8 @@ export function createAeepRepairReconciler(source: AeepReconcileSource): AeepRep
   return { async reconcile(): Promise<ReadonlySet<string>> {
     const looked = new Set<string>();
     // A pending list that cannot be read throws, so the run's reconcile step counts as failed: no stray branch is deleted in
-    // that run. The job already treats a throw as "no key was looked at", so no close changes (a close needs its own key
-    // in the returned set, and an empty set gives none). Only the reads of single targets are isolated below.
+    // that run. The job already treats a throw as "no key was looked at", so no close changes (only an `unresolved` close depends on the returned set, and it needs its own key in it; the other
+    // closes do not look at it). Only the reads of single targets are isolated below.
     const targets = await source.pending();
     if (!Array.isArray(targets)) throw new Error('the pending list is not a list');
     for (const target of targets) {

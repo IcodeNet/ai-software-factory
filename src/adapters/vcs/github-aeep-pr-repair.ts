@@ -23,7 +23,7 @@ const MAX_PAGES = 10;
 
 export interface GitHubAeepRepairSettings {
   repository: string;
-  /** Numeric id of the repository. A branch is deleted only when the code host reports this id for the configured slug, so a renamed, moved or mistyped repository is never touched. */
+  /** Numeric id of the repository. A branch is deleted only when the code host reports this id for the configured slug, so a different repository under the old name is refused. A renamed or transferred repository keeps its id, so it is the same repository and is still acted on (recalled, not confirmed). */
   repositoryId: number;
   /** Numeric id of the gateway App's bot account. A flag marker counts only when this account wrote the comment, and the
    * repair credential must act as this account, or each run posts the flag again. */
@@ -188,7 +188,7 @@ export function createGitHubAeepRepair(settings: GitHubAeepRepairSettings, runne
       const branch = branchRecord.parse(await api('GET', `repos/${scope.repository}/branches/${request.name}`));
       if (branch.protected || branch.commit.sha !== request.expectedHeadSha) return 'skipped-changed';
       // A pull request opened since the plan was made keeps its branch, whether the branch is its head or its base (a stacked
-      // pull request: GitHub may close or retarget it when its base branch goes). Only open ones count, so `state=open` is pinned.
+      // pull request: GitHub may close or retarget it when its base branch goes; recalled, not confirmed). Only open ones count, so `state=open` is pinned.
       const asHead = await api('GET', `repos/${scope.repository}/pulls?state=open&head=${owner}:${request.name}&per_page=1`);
       if (!Array.isArray(asHead) || asHead.length > 0) return 'skipped-changed';
       const asBase = await api('GET', `repos/${scope.repository}/pulls?state=open&base=${request.name}&per_page=1`);

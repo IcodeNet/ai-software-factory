@@ -146,7 +146,7 @@ export const AEEP_REPAIR_FLAG_MEANINGS: Readonly<Record<AeepRepairFlagReason, st
   'reconcile-not-confirmed': 'The read-only check that matches lost answers to pull requests did not complete a read for this pull request\'s branch, so the job left it open. The next run closes it if the check then completes and it is still a stray.',
   'foreign-author-key-active': 'Another author opened this pull request on a branch the gateway still treats as live. First check the gateway bot account setting. If it is right, this is a stray: close it by hand or withdraw the request so the next run closes it.',
   'reopen-failed': 'The job closed this pull request and then found it should stay open, but could not open it again. Reopen it by hand if it is genuine.',
-  'close-unconfirmed': 'The job asked for this pull request to be closed, but then could not confirm what happened: either the answer to the close request was lost, or the gateway record could not be read afterwards to check that the pull request is not the genuine one. It may be closed. Look at it, and reopen it if it is genuine.',
+  'close-unconfirmed': 'The job asked for this pull request to be closed, but then could not confirm what happened: either the answer to the close request was lost, or the gateway record could not be read afterwards to check that the pull request is not the genuine one. It may be closed. Look at it, and reopen it if it is genuine. The branch is kept only for a claimed close (an unresolved stray past the window); a revoked stray whose close answer was lost may have its branch removed on the next run.',
 };
 
 export type AeepRepairLeaveReason = 'not-open' | 'not-aeep-head' | 'bound-genuine' | 'in-flight-window' | 'unresolved-within-window';
