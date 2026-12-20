@@ -354,8 +354,33 @@ export interface AeepRepairSink {
   flag(number: number, reason: AeepRepairFlagReason): Promise<void>;
 }
 
+/** The right to close one pull request on one key. `generation` rises with each claim, so a replaced holder cannot act. */
+export interface AeepCloseClaimHandle { key: string; pullRequestNumber: number; generation: number }
+
+/** Why a claim was not granted (the same words as the ledger's `AeepCloseClaimRefusal`). */
+export type AeepCloseClaimRefusal = 'unknown-key' | 'in-flight' | 'within-window' | 'bound' | 'revoked' | 'number-bound-elsewhere' | 'live-claim' | 'unconfirmed';
+
+/**
+ * The atomic close claim (ADR 0139, Decision 6), backed by the ledger. Before closing a pull request whose key is
+ * `unresolved` past the window, the job takes a claim: the ledger checks, in one transaction, that the key is still
+ * unresolved past the window, is not bound and has no live claim, and records the claim with a generation. Only the
+ * holder may close. `confirm` is asked immediately before the provider call and fails if a bind has landed since.
+ * `complete` follows a close; `release` follows a close that was refused or not attempted; `markUnconfirmed` follows a
+ * close whose answer was lost, which blocks a new claim for that pull request until a person has looked at it.
+ * A job without this store never closes an unresolved stray.
+ */
+export interface AeepCloseClaims {
+  claim(key: string, pullRequestNumber: number): Promise<{ kind: 'claimed'; claim: AeepCloseClaimHandle } | { kind: 'refused'; reason: AeepCloseClaimRefusal }>;
+  confirm(claim: AeepCloseClaimHandle): Promise<boolean>;
+  complete(claim: AeepCloseClaimHandle): Promise<void>;
+  release(claim: AeepCloseClaimHandle): Promise<void>;
+  markUnconfirmed(claim: AeepCloseClaimHandle): Promise<void>;
+}
+
 export interface AeepRepairJobDeps {
   ledger: AeepRepairLedgerReader;
+  /** Needed to close an `unresolved-after-window` stray. Without it that close is skipped, never made. */
+  closeClaims?: AeepCloseClaims;
   pullRequests: AeepRepairPullRequestSource;
   sink: AeepRepairSink;
   /** Runs before the listing and the ledger read. Missing or failed means no key was looked at, so `unresolved-after-window` is flagged. */
@@ -403,17 +428,39 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
       try { fresh = await deps.ledger.read(); } catch { fresh = { ok: false }; }
       if (stopped()) break;
       if (!ledgerStillAllowsClose(action, fresh)) { result.skipped.push(action.number); continue; }
+      // The close that can race the observer's bind is claimed first, atomically in the ledger. Only the holder may close.
+      let claim: AeepCloseClaimHandle | undefined;
+      const settleClaim = async (step: (claims: AeepCloseClaims, held: AeepCloseClaimHandle) => Promise<void>): Promise<void> => {
+        if (claim === undefined || deps.closeClaims === undefined) return;
+        try { await step(deps.closeClaims, claim); } catch { /* the lease runs out and frees it */ }
+      };
+      if (action.reason === 'unresolved-after-window') {
+        if (deps.closeClaims === undefined || action.key === undefined) { result.skipped.push(action.number); continue; }
+        const granted = await deps.closeClaims.claim(action.key, action.number);
+        if (granted.kind === 'refused') {
+          // An earlier close whose answer was lost is flagged again (once per pull request); any other refusal waits for the next run.
+          if (granted.reason === 'unconfirmed') { await deps.sink.flag(action.number, 'close-unconfirmed'); result.flagged.push(action.number); } else result.skipped.push(action.number);
+          continue;
+        }
+        claim = granted.claim;
+        if (stopped()) { await settleClaim((c, h) => c.release(h)); break; }
+        let stillHeld = false;
+        try { stillHeld = await deps.closeClaims.confirm(claim); } catch { await settleClaim((c, h) => c.release(h)); result.failed.push(action.number); continue; }
+        if (!stillHeld) { await settleClaim((c, h) => c.release(h)); result.skipped.push(action.number); continue; }
+      }
       let outcome: 'closed' | 'skipped-changed';
       try {
         outcome = await deps.sink.close({ number: action.number, reason: action.reason,
           expectedHeadSha: action.expectedHeadSha, requireDraft: action.requireDraft });
       } catch {
         // The answer was lost, so the pull request may be closed, and closed pull requests are never listed again.
+        await settleClaim((c, h) => c.markUnconfirmed(h));
         await deps.sink.flag(action.number, 'close-unconfirmed');
         result.failed.push(action.number);
         continue;
       }
-      if (outcome !== 'closed') { result.skipped.push(action.number); continue; }
+      if (outcome !== 'closed') { await settleClaim((c, h) => c.release(h)); result.skipped.push(action.number); continue; }
+      await settleClaim((c, h) => c.complete(h));
       // The ledger can change between the re-read and the provider call. If the number is bound now, give it back.
       let after: AeepRepairLedgerSnapshot;
       try { after = await deps.ledger.read(); } catch { after = { ok: false }; }

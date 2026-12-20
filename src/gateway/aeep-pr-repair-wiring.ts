@@ -1,4 +1,4 @@
-import { AEEP_PR_REPAIR_INTERVAL_MS, startAeepPrRepairJob, type AeepRepairJobDeps, type AeepRepairLedgerReader,
+import { AEEP_PR_REPAIR_INTERVAL_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AEEP_PR_UNRESOLVED_WINDOW_MS, startAeepPrRepairJob, type AeepCloseClaims, type AeepRepairJobDeps, type AeepRepairLedgerReader,
   type AeepRepairLedgerSnapshot, type AeepRepairPolicy, type AeepRepairPullRequestSource, type AeepRepairReconciler,
   type AeepRepairScheduler, type AeepRepairSink } from './aeep-pr-repair';
 import type { SqliteJobLedger } from '../ledger/job-ledger';
@@ -34,6 +34,24 @@ export function createLedgerRepairReader(ledger: Pick<SqliteJobLedger, 'listAeep
   return { async read(): Promise<AeepRepairLedgerSnapshot> {
     try { return { ok: true, jobs: ledger.listAeepRepairJobs() }; } catch { return { ok: false }; }
   } };
+}
+
+/** The ledger methods the close claim needs. */
+export type AeepCloseClaimLedger = Pick<SqliteJobLedger, 'claimAeepClose' | 'confirmAeepCloseClaim' | 'completeAeepCloseClaim' | 'releaseAeepCloseClaim' | 'markAeepCloseUnconfirmed'>;
+
+/**
+ * The close claim over the ledger. The window is the 10-minute limit for an unanswered request, and the lease is the run
+ * timeout: a claim older than that belongs to a run that crashed or was abandoned, and may be taken over. `nowMs` must be
+ * the clock the ledger's start times use, the same one the job reads.
+ */
+export function createLedgerCloseClaims(ledger: AeepCloseClaimLedger, nowMs: () => number): AeepCloseClaims {
+  return {
+    async claim(key, pullRequestNumber) { return ledger.claimAeepClose(key, pullRequestNumber, nowMs(), AEEP_PR_UNRESOLVED_WINDOW_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS); },
+    async confirm(claim) { return ledger.confirmAeepCloseClaim(claim, nowMs(), AEEP_PR_REPAIR_RUN_TIMEOUT_MS); },
+    async complete(claim) { ledger.completeAeepCloseClaim(claim, nowMs()); },
+    async release(claim) { ledger.releaseAeepCloseClaim(claim, nowMs()); },
+    async markUnconfirmed(claim) { ledger.markAeepCloseUnconfirmed(claim, nowMs()); },
+  };
 }
 
 /** One dispatch the observer should look at again: the order, its job and the head commit the order approved. The
@@ -76,7 +94,7 @@ export function createAeepRepairReconciler(source: AeepReconcileSource): AeepRep
 export interface AeepRepairWiringOptions {
   /** `AEEP_PR_GATEWAY_ENABLED`. Off registers nothing: no task is added to the tick, so the job never runs. */
   enabled: boolean;
-  ledger: Pick<SqliteJobLedger, 'listAeepRepairJobs'>;
+  ledger: Pick<SqliteJobLedger, 'listAeepRepairJobs'> & AeepCloseClaimLedger;
   pullRequests: AeepRepairPullRequestSource;
   sink: AeepRepairSink;
   /** Where the observer's pending dispatches come from. The wiring builds the reconciler from it, and the plan closes only for keys it looked at, so the coverage check cannot be skipped. */
@@ -97,7 +115,7 @@ export function wireAeepRepair(options: AeepRepairWiringOptions): { tick: () => 
   const { scheduler, tick } = createTickScheduler(options.tickEveryMs);
   const nowMs = options.nowMs ?? (() => Date.now());
   const job = startAeepPrRepairJob(scheduler, {
-    ledger: createLedgerRepairReader(options.ledger), pullRequests: options.pullRequests, sink: options.sink,
+    ledger: createLedgerRepairReader(options.ledger), closeClaims: createLedgerCloseClaims(options.ledger, nowMs), pullRequests: options.pullRequests, sink: options.sink,
     reconcile: createAeepRepairReconciler(options.reconcileSource),
     policy: options.policy satisfies Omit<AeepRepairPolicy, 'nowMs' | 'reconciledKeys'>, nowMs,
   }, result => {

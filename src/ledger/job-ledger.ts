@@ -123,6 +123,19 @@ export type AeepRevocationEffectState = 'no-effect-started' | 'effect-may-be-in-
 
 export type AeepRevocationResult = { kind: 'revoked' | 'replayed'; effect: AeepRevocationEffectState };
 
+/** The right to close one pull request on one key (ADR 0139, Decision 6). `generation` rises each time the key is claimed again,
+ * so a holder that was replaced cannot act on its old claim. */
+export interface AeepCloseClaimHandle { key: string; pullRequestNumber: number; generation: number }
+
+/** Why a claim was not granted. Fixed vocabulary. */
+export type AeepCloseClaimRefusal = 'unknown-key' | 'in-flight' | 'within-window' | 'bound' | 'revoked' | 'number-bound-elsewhere' | 'live-claim' | 'unconfirmed';
+
+export type AeepCloseClaimResult = { kind: 'claimed'; claim: AeepCloseClaimHandle } | { kind: 'refused'; reason: AeepCloseClaimRefusal };
+
+/** `held`: taken and not yet settled. `completed`: the close was made. `released`: nothing was closed. `voided`: the key was
+ * bound after the claim, so the holder may not close. `unconfirmed`: the close was asked for and the answer was lost. */
+export type AeepCloseClaimState = 'held' | 'completed' | 'released' | 'voided' | 'unconfirmed';
+
 export type AeepEffectStartResult = 'started' | 'fenced' | 'conflict' | 'already-bound' | 'uncertain' | 'missing';
 
 /** Why the gateway's effect ended. Fixed vocabulary, so the column needs no redaction. */
@@ -184,6 +197,16 @@ const SCHEMA = `
     started_at_ms INTEGER NOT NULL,
     ended_at_ms INTEGER,
     end_reason TEXT
+  );
+  -- One row per (key, pull request): the holder's right to close it. Additive, so an older file gets it on open.
+  CREATE TABLE IF NOT EXISTS aeep_close_claim (
+    dispatch_key TEXT NOT NULL,
+    pull_request_number INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    claimed_at_ms INTEGER NOT NULL,
+    settled_at_ms INTEGER,
+    PRIMARY KEY (dispatch_key, pull_request_number)
   );
 `;
 
@@ -403,6 +426,11 @@ export class SqliteJobLedger implements JobLedgerPort {
       if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_identity_hash = ?').get(prIdentity)) return 'conflict';
       const changed = this.db.prepare('UPDATE job_ledger SET dispatch_pr_identity_hash = ?, dispatch_pr_binding_hash = ?, dispatch_pr_number = ? WHERE id = ? AND dispatch_pr_identity_hash IS NULL AND dispatch_pr_binding_hash IS NULL')
         .run(prIdentity, binding, input.pullRequestNumber, input.jobId).changes;
+      if (changed === 1) {
+        // A claim taken before this bind must not be used to close the key that was just bound. Same transaction. (A claim on a number
+        // that another key binds is refused at confirmation, which checks every job's number.)
+        this.db.prepare("UPDATE aeep_close_claim SET state = 'voided' WHERE dispatch_key = ? AND state = 'held'").run(input.dispatchKey);
+      }
       return changed === 1 ? 'bound' : 'conflict';
     }).immediate();
   }
@@ -551,6 +579,79 @@ export class SqliteJobLedger implements JobLedgerPort {
       return [{ key: row.dispatch_key, state, ...(row.dispatch_pr_number === null ? {} : { boundPullRequestNumber: row.dispatch_pr_number }),
         ...(row.started_at_ms === null ? {} : { sinceMs: row.started_at_ms }) }];
     });
+  }
+
+
+  /**
+   * The atomic close claim (ADR 0139, Decision 6). In one immediate transaction it checks that the key has an attempt, is
+   * not bound, is not revoked, is `unresolved` (its effect has ended) for at least `windowMs` since it started, that
+   * the pull request number is not bound to any job, and that no live or unconfirmed claim exists; then it records the
+   * claim with the next generation for the key. Only the holder of that generation may confirm, complete or release it.
+   * A `held` claim older than `leaseMs` is dead (the holder crashed or was abandoned) and may be taken over. A key is
+   * claimed per pull request, so two strays on one key are closed one after the other, never at the same time.
+   * `nowMs` must come from the same clock as the effect's start time.
+   */
+  claimAeepClose(key: string, pullRequestNumber: number, nowMs: number, windowMs: number, leaseMs: number): AeepCloseClaimResult {
+    if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1 || !Number.isFinite(nowMs) ||
+        !Number.isFinite(windowMs) || windowMs < 0 || !Number.isFinite(leaseMs) || leaseMs < 1)
+      throw new Error('Invalid close claim');
+    const refuse = (reason: AeepCloseClaimRefusal): AeepCloseClaimResult => ({ kind: 'refused', reason });
+    return this.db.transaction((): AeepCloseClaimResult => {
+      const row = this.db.prepare<[string], { dispatch_task_hash: string | null; dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null;
+        dispatch_pr_binding_hash: string | null; started_at_ms: number | null; ended_at_ms: number | null }>(
+        `SELECT j.dispatch_task_hash, j.dispatch_fence, j.dispatch_pr_attempt_hash, j.dispatch_pr_binding_hash, e.started_at_ms, e.ended_at_ms
+         FROM job_ledger j LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key WHERE j.dispatch_key = ?`).get(key);
+      if (row === undefined || row.dispatch_pr_attempt_hash === null) return refuse('unknown-key');
+      if (row.dispatch_pr_binding_hash !== null) return refuse('bound');
+      if (row.dispatch_task_hash !== null && row.dispatch_fence !== null && this.fenceStatus(row.dispatch_task_hash, row.dispatch_fence) === 'revoked') return refuse('revoked');
+      if (row.started_at_ms === null || row.ended_at_ms === null) return refuse('in-flight');
+      if (!(nowMs - row.started_at_ms >= windowMs)) return refuse('within-window');
+      if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_number = ?').get(pullRequestNumber) !== undefined) return refuse('number-bound-elsewhere');
+      const claims = this.db.prepare<[string], { pull_request_number: number; generation: number; state: AeepCloseClaimState; claimed_at_ms: number }>(
+        'SELECT pull_request_number, generation, state, claimed_at_ms FROM aeep_close_claim WHERE dispatch_key = ?').all(key);
+      if (claims.some(c => c.state === 'held' && nowMs - c.claimed_at_ms < leaseMs)) return refuse('live-claim');
+      if (claims.some(c => c.state === 'unconfirmed' && c.pull_request_number === pullRequestNumber)) return refuse('unconfirmed');
+      const generation = claims.reduce((highest, c) => Math.max(highest, c.generation), 0) + 1;
+      this.db.prepare(`INSERT INTO aeep_close_claim (dispatch_key, pull_request_number, generation, state, claimed_at_ms, settled_at_ms) VALUES (?, ?, ?, 'held', ?, NULL)
+        ON CONFLICT (dispatch_key, pull_request_number) DO UPDATE SET generation = excluded.generation, state = 'held', claimed_at_ms = excluded.claimed_at_ms, settled_at_ms = NULL`)
+        .run(key, pullRequestNumber, generation, nowMs);
+      return { kind: 'claimed', claim: { key, pullRequestNumber, generation } };
+    }).immediate();
+  }
+
+  /**
+   * Asked immediately before the close request. True only while this exact claim is still `held` and inside its lease, the key
+   * is still unbound and the number is not bound to any job. A bind after the claim voids it, so this answers false.
+   */
+  confirmAeepCloseClaim(claim: AeepCloseClaimHandle, nowMs: number, leaseMs: number): boolean {
+    return this.db.transaction((): boolean => {
+      const row = this.db.prepare<[string, number], { generation: number; state: AeepCloseClaimState; claimed_at_ms: number }>(
+        'SELECT generation, state, claimed_at_ms FROM aeep_close_claim WHERE dispatch_key = ? AND pull_request_number = ?').get(claim.key, claim.pullRequestNumber);
+      if (row === undefined || row.generation !== claim.generation || row.state !== 'held' || !(nowMs - row.claimed_at_ms < leaseMs)) return false;
+      if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_key = ? AND dispatch_pr_binding_hash IS NOT NULL').get(claim.key) !== undefined) return false;
+      return this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_number = ?').get(claim.pullRequestNumber) === undefined;
+    }).immediate();
+  }
+
+  private settleAeepCloseClaim(claim: AeepCloseClaimHandle, state: 'completed' | 'released' | 'unconfirmed', nowMs: number): boolean {
+    return this.db.prepare("UPDATE aeep_close_claim SET state = ?, settled_at_ms = ? WHERE dispatch_key = ? AND pull_request_number = ? AND generation = ? AND state = 'held'")
+      .run(state, nowMs, claim.key, claim.pullRequestNumber, claim.generation).changes === 1;
+  }
+
+  /** The close was made. Only the holder of the current generation, while the claim is `held`, can complete it. */
+  completeAeepCloseClaim(claim: AeepCloseClaimHandle, nowMs: number): boolean { return this.settleAeepCloseClaim(claim, 'completed', nowMs); }
+
+  /** Nothing was closed (the provider refused, or the claim was not confirmed), so the key may be claimed again. */
+  releaseAeepCloseClaim(claim: AeepCloseClaimHandle, nowMs: number): boolean { return this.settleAeepCloseClaim(claim, 'released', nowMs); }
+
+  /** The close was asked for and the answer was lost, so it may have happened. No new claim is granted for this pull request. */
+  markAeepCloseUnconfirmed(claim: AeepCloseClaimHandle, nowMs: number): boolean { return this.settleAeepCloseClaim(claim, 'unconfirmed', nowMs); }
+
+  /** Test and inspection read of one claim row. */
+  readAeepCloseClaim(key: string, pullRequestNumber: number): { generation: number; state: AeepCloseClaimState; claimedAtMs: number; settledAtMs?: number } | undefined {
+    const row = this.db.prepare<[string, number], { generation: number; state: AeepCloseClaimState; claimed_at_ms: number; settled_at_ms: number | null }>(
+      'SELECT generation, state, claimed_at_ms, settled_at_ms FROM aeep_close_claim WHERE dispatch_key = ? AND pull_request_number = ?').get(key, pullRequestNumber);
+    return row === undefined ? undefined : { generation: row.generation, state: row.state, claimedAtMs: row.claimed_at_ms, ...(row.settled_at_ms === null ? {} : { settledAtMs: row.settled_at_ms }) };
   }
 
   /**

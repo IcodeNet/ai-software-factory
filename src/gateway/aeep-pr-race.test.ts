@@ -11,7 +11,8 @@ import { AeepPrBinding, type AeepPrObserver } from './aeep-pr-binding';
 import { createAeepPrReconciliationHost } from './aeep-pr-reconciliation-host';
 import { AeepPrGateway } from './aeep-pr-gateway';
 import { parseAeepDispatch } from './aeep-receipt';
-import { wireAeepRepair, type AeepReconcileSource } from './aeep-pr-repair-wiring';
+import { createLedgerCloseClaims, createLedgerRepairReader, wireAeepRepair, type AeepReconcileSource } from './aeep-pr-repair-wiring';
+import { AEEP_PR_REPAIR_RUN_TIMEOUT_MS, runAeepPrRepair, type AeepRepairPullRequest, type AeepRepairSink } from './aeep-pr-repair';
 
 /** Adversarial races from issue #47, run against the real gateway, the real ledger file and the GitHub effect over a fake host. */
 const settings = { repository: REPO, repositoryId: 123, baseBranch: 'main', trustedDirectory: '/trusted', token: 'fixture-only', timeoutMs: 1000 };
@@ -263,5 +264,112 @@ describe('AEEP repair job end to end (fake host, shared tick)', () => {
       sink: { close: async () => 'skipped-changed', reopen: async () => true, flag: async () => undefined },
       reconcileSource: { pending: async () => [], reconcile: async () => 'bound' }, policy, tickEveryMs: 60_000, logger: { warn: vi.fn() } })).toThrow('shared tick');
     r.ledger.close();
+  });
+});
+
+describe('AEEP close claim races (real file ledger, two connections)', () => {
+  const MIN = 60_000;
+  const stray = (key: string): AeepRepairPullRequest => ({ number: 12, state: 'open', draft: true, headSha: HEAD_SHA,
+    author: { id: 9001, type: 'Bot', login: 'gateway[bot]' }, base: { ref: 'main', repositoryId: 123, repository: REPO },
+    head: { ref: 'aeep/' + key, repositoryId: 123, repository: REPO } });
+
+  /** An unresolved key, past the window at `start + 16 minutes`, with a ledger connection for each of two repair runs. */
+  async function twoRuns() {
+    const r = rig({ loseAckOn: 'pull' });
+    await r.gateway.attempt(r.dispatch, 'job-1', HEAD_SHA);
+    const start = r.ledger.readAeepEffect(r.dispatch.key)?.startedAtMs ?? 0;
+    const second = open(r.file);
+    let clock = start + 16 * MIN;
+    const looked = { reconcile: async () => new Set([r.dispatch.key]) };
+    const runWith = (ledger: SqliteJobLedger, sink: AeepRepairSink) => runAeepPrRepair({ ledger: createLedgerRepairReader(ledger), closeClaims: createLedgerCloseClaims(ledger, () => clock),
+      pullRequests: { listOpenAeepPullRequests: async () => [stray(r.dispatch.key)] }, sink, reconcile: looked, policy, nowMs: () => clock });
+    const done = () => { r.ledger.close(); second.close(); };
+    return { r, second, start, runWith, setClock: (ms: number) => { clock = ms; }, done };
+  }
+
+  it('should let exactly one of two concurrent repair runs close the pull request', async () => {
+    const t = await twoRuns();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    // Every close waits at the gate, so the first holder is still holding when the second run reaches its claim.
+    const close = vi.fn(async () => { await gate; return 'closed' as const; });
+    const sink: AeepRepairSink = { close, reopen: async () => true, flag: async () => undefined };
+    const a = t.runWith(t.r.ledger, sink);
+    const b = t.runWith(t.second, sink);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    const lost = await b;
+    expect(lost).toMatchObject({ closed: [], skipped: [12] });
+    release();
+    expect((await a).closed).toEqual([12]);
+    expect(close).toHaveBeenCalledTimes(1);
+    t.done();
+  });
+
+  it('should not close when the observer binds the key before the claim', async () => {
+    const t = await twoRuns();
+    expect(t.r.ledger.bindAeepPullRequest({ dispatchKey: t.r.dispatch.key, payloadSha256: t.r.dispatch.payloadSha256, jobId: 'job-1', repository: REPO,
+      baseSha: BASE_SHA, headSha: HEAD_SHA, pullRequestNumber: 12 })).toBe('bound');
+    const close = vi.fn(async () => 'closed' as const);
+    const r = await t.runWith(t.second, { close, reopen: async () => true, flag: async () => undefined });
+    expect(close).not.toHaveBeenCalled();
+    expect(r.closed).toEqual([]);
+    t.done();
+  });
+
+  it('should not close when the observer binds the key after the claim and before the close', async () => {
+    const t = await twoRuns();
+    const close = vi.fn(async () => 'closed' as const);
+    const store = createLedgerCloseClaims(t.second, () => t.start + 16 * MIN);
+    const bindAfterClaim = { ...store, claim: async (key: string, number: number) => {
+      const granted = await store.claim(key, number);
+      // The bind lands in the other connection, between the claim and the confirmation.
+      expect(t.r.ledger.bindAeepPullRequest({ dispatchKey: t.r.dispatch.key, payloadSha256: t.r.dispatch.payloadSha256, jobId: 'job-1', repository: REPO,
+        baseSha: BASE_SHA, headSha: HEAD_SHA, pullRequestNumber: 12 })).toBe('bound');
+      return granted;
+    } };
+    const result = await runAeepPrRepair({ ledger: createLedgerRepairReader(t.second), closeClaims: bindAfterClaim,
+      pullRequests: { listOpenAeepPullRequests: async () => [stray(t.r.dispatch.key)] }, sink: { close, reopen: async () => true, flag: async () => undefined },
+      reconcile: { reconcile: async () => new Set([t.r.dispatch.key]) }, policy, nowMs: () => t.start + 16 * MIN });
+    expect(close).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ closed: [] });
+    expect(t.r.ledger.readAeepCloseClaim(t.r.dispatch.key, 12)).toMatchObject({ state: 'voided' });
+    expect(t.r.ledger.statusAeepDispatch('job-1')?.pullRequestNumber).toBe(12);
+    t.done();
+  });
+
+  it('should keep a claim across a crash between the claim and the close, then let a later run close once the lease ends', async () => {
+    const t = await twoRuns();
+    // The first run takes the claim and the process dies before the close: nothing completes, releases or marks it.
+    const crashed = await createLedgerCloseClaims(t.r.ledger, () => t.start + 16 * MIN).claim(t.r.dispatch.key, 12);
+    expect(crashed.kind).toBe('claimed');
+    t.r.ledger.close();
+    const restarted = open(t.r.file);
+    const close = vi.fn(async () => 'closed' as const);
+    const sink: AeepRepairSink = { close, reopen: async () => true, flag: async () => undefined };
+    const early = await runAeepPrRepair({ ledger: createLedgerRepairReader(restarted), closeClaims: createLedgerCloseClaims(restarted, () => t.start + 16 * MIN + 1_000),
+      pullRequests: { listOpenAeepPullRequests: async () => [stray(t.r.dispatch.key)] }, sink, reconcile: { reconcile: async () => new Set([t.r.dispatch.key]) }, policy, nowMs: () => t.start + 16 * MIN + 1_000 });
+    expect(close).not.toHaveBeenCalled();
+    expect(early).toMatchObject({ closed: [], skipped: [12] });
+    const later = t.start + 16 * MIN + AEEP_PR_REPAIR_RUN_TIMEOUT_MS;
+    const takeover = await runAeepPrRepair({ ledger: createLedgerRepairReader(restarted), closeClaims: createLedgerCloseClaims(restarted, () => later),
+      pullRequests: { listOpenAeepPullRequests: async () => [stray(t.r.dispatch.key)] }, sink, reconcile: { reconcile: async () => new Set([t.r.dispatch.key]) }, policy, nowMs: () => later });
+    expect(takeover.closed).toEqual([12]);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(restarted.readAeepCloseClaim(t.r.dispatch.key, 12)).toMatchObject({ generation: 2, state: 'completed' });
+    restarted.close();
+    t.second.close();
+  });
+
+  it('should keep an unconfirmed close blocked, and flag it again, instead of closing a second time', async () => {
+    const t = await twoRuns();
+    const flag = vi.fn(async () => undefined);
+    const lost: AeepRepairSink = { close: async () => { throw new Error('answer lost'); }, reopen: async () => true, flag };
+    expect(await t.runWith(t.r.ledger, lost)).toMatchObject({ failed: [12] });
+    const close = vi.fn(async () => 'closed' as const);
+    const again = await t.runWith(t.second, { close, reopen: async () => true, flag });
+    expect(close).not.toHaveBeenCalled();
+    expect(again).toMatchObject({ closed: [], flagged: [12] });
+    expect(flag).toHaveBeenCalledWith(12, 'close-unconfirmed');
+    t.done();
   });
 });

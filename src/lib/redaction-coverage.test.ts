@@ -30,6 +30,8 @@ interface Safe {
  * listed here, either with its redaction call site or with the reason it needs none.
  */
 const TEXT_COLUMNS: Record<string, Redacted | Safe> = {
+  'aeep_close_claim.dispatch_key': { safe: 'validated hash of task identity and fence' },
+  'aeep_close_claim.state': { safe: 'fixed vocabulary from code' },
   'aeep_effect.dispatch_key': { safe: 'validated hash of task identity and fence' },
   'aeep_effect.end_reason': { safe: 'fixed vocabulary from code' },
   'aeep_effect.job_id': { safe: 'generated id' },

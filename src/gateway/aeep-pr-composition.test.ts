@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { BOT_ID, HEAD_SHA, REPO, makeDispatch, makeFakeHost } from './__mocks__/makeMockAeepWiring.mock';
 import { SqliteJobLedger } from '../ledger/job-ledger';
 import { CHECK_EVERY_MS } from '../scan/wire';
-import { composeAeepPrGateway, createLedgerPendingSource, type AeepGatewayHost, type AeepOrderSource } from './aeep-pr-composition';
+import { AEEP_STARTUP_CHECK_ATTEMPTS, AEEP_STARTUP_CHECK_BACKOFF_MS, composeAeepPrGateway, createLedgerPendingSource, type AeepCompositionOptions, type AeepGatewayHost, type AeepOrderSource } from './aeep-pr-composition';
 
 const logger = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
 
-function rig(opts: { enabled?: boolean; authorId?: number | undefined; host?: Partial<AeepGatewayHost> | 'none'; accountId?: number | undefined; noLedger?: boolean } = {}) {
+function rig(opts: { enabled?: boolean; authorId?: number | undefined; host?: Partial<AeepGatewayHost> | 'none'; accountId?: number | undefined; noLedger?: boolean; startupRetry?: AeepCompositionOptions['startupRetry']; accountIds?: Array<number | undefined | 'throw'> } = {}) {
   const dispatch = makeDispatch();
   const ledger = new SqliteJobLedger(':memory:', { newId: () => 'job-1' });
   ledger.reserveAeepDispatch({ taskId: 'wire-task', fence: 1, key: dispatch.key, payloadSha256: dispatch.payloadSha256 });
@@ -14,7 +14,11 @@ function rig(opts: { enabled?: boolean; authorId?: number | undefined; host?: Pa
   const orders: AeepOrderSource = { find: vi.fn(async () => ({ dispatch, jobId: 'job-1', headSha: HEAD_SHA })) };
   const creationAuthority = { permitsCreation: vi.fn(async () => true) };
   const observationAuthority = { permitsRead: vi.fn(async () => true) };
-  const repairAccountId = vi.fn(async () => ('accountId' in opts ? opts.accountId : BOT_ID));
+  const sequence = [...(opts.accountIds ?? [])];
+  const repairAccountId = vi.fn(async () => {
+    if (sequence.length > 0) { const next = sequence.length > 1 ? sequence.shift() : sequence[0]; if (next === 'throw') throw new Error('offline'); return next; }
+    return 'accountId' in opts ? opts.accountId : BOT_ID;
+  });
   const host: AeepGatewayHost | undefined = opts.host === 'none' ? undefined : {
     runner: fake.runner,
     provider: { repository: REPO, repositoryId: 123, baseBranch: 'main', trustedDirectory: '/trusted', timeoutMs: 1000, flagGuideUrl: 'https://docs.example.test/aeep-pr-repair-job' },
@@ -22,7 +26,9 @@ function rig(opts: { enabled?: boolean; authorId?: number | undefined; host?: Pa
     creationAuthority, observationAuthority, orders, repairAccountId, ...opts.host };
   const log = logger();
   const result = composeAeepPrGateway({ enabled: 'enabled' in opts ? opts.enabled as boolean : true, gatewayAuthorId: 'authorId' in opts ? opts.authorId : BOT_ID,
-    ledger: opts.noLedger ? undefined : ledger, host, tickEveryMs: CHECK_EVERY_MS, logger: log });
+    ledger: opts.noLedger ? undefined : ledger, host, tickEveryMs: CHECK_EVERY_MS, logger: log,
+    // No real waiting in tests unless a test asks for it.
+    startupRetry: opts.startupRetry ?? { sleep: async () => undefined } });
   return { dispatch, ledger, fake, orders, creationAuthority, observationAuthority, repairAccountId, host, log, result };
 }
 
@@ -153,6 +159,200 @@ describe('AEEP start-up check on the repair credential', () => {
       head: { ref: 'aeep/' + r.dispatch.key, sha: HEAD_SHA, repo: { id: 123, full_name: REPO } } };
     await r.result.tick();
     expect(r.fake.calls.some(c => c.method === 'PATCH')).toBe(true);
+    r.result.stop();
+  });
+});
+
+describe('AEEP start-up check: retry for a transient failure, none for a mismatch', () => {
+  const sleeps = () => { const delays: number[] = []; return { delays, sleep: async (ms: number) => { delays.push(ms); } }; };
+
+  it('should try 3 times, waiting 5 and then 30 seconds, by default', () => {
+    expect(AEEP_STARTUP_CHECK_ATTEMPTS).toBe(3);
+    expect(AEEP_STARTUP_CHECK_BACKOFF_MS).toEqual([5_000, 30_000]);
+  });
+
+  it.each([['an unreadable account', undefined], ['a lookup that throws', 'throw' as const]])('should recover after two failures from %s, then register the job and allow creation', async (_name, failure) => {
+    const wait = sleeps();
+    const r = rig({ accountIds: [failure, failure, BOT_ID], startupRetry: wait });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    // The first answer is blocked straight away: the check is failed closed while it retries.
+    expect(await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA)).toBe('blocked');
+    expect(r.ledger.readAeepEffect(r.dispatch.key)).toBeUndefined();
+    expect(await r.result.ready()).toBe(true);
+    expect(r.repairAccountId).toHaveBeenCalledTimes(3);
+    expect(wait.delays).toEqual([5_000, 30_000]);
+    expect(r.log.warn).toHaveBeenCalledTimes(2);
+    expect(r.log.error).not.toHaveBeenCalled();
+    expect(r.log.info).toHaveBeenCalledWith({ authorId: BOT_ID }, expect.stringContaining('repair job is registered'));
+    expect(await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA)).toBe('unresolved');
+    r.result.stop();
+  });
+
+  it('should stay blocked, with no ledger write and no provider call, while a retry is waiting', async () => {
+    let wake: () => void = () => undefined;
+    const r = rig({ accountIds: [undefined, BOT_ID], startupRetry: { sleep: () => new Promise<void>(resolve => { wake = resolve; }) } });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    expect(await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA)).toBe('blocked');
+    await r.result.tick();
+    expect(await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA)).toBe('blocked');
+    expect(r.fake.runner).not.toHaveBeenCalled();
+    expect(r.ledger.readAeepEffect(r.dispatch.key)).toBeUndefined();
+    expect(r.repairAccountId).toHaveBeenCalledTimes(1);
+    wake();
+    expect(await r.result.ready()).toBe(true);
+    expect(r.repairAccountId).toHaveBeenCalledTimes(2);
+    r.result.stop();
+  });
+
+  it('should give up after 3 attempts, say a restart or a fixed credential is needed, and not try again', async () => {
+    const wait = sleeps();
+    const r = rig({ accountId: undefined, startupRetry: wait });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    expect(await r.result.ready()).toBe(false);
+    expect(r.repairAccountId).toHaveBeenCalledTimes(3);
+    expect(wait.delays).toEqual([5_000, 30_000]);
+    expect(r.log.error).toHaveBeenCalledTimes(1);
+    expect(r.log.error).toHaveBeenCalledWith(expect.objectContaining({ attempts: 3, found: 'unreadable', fix: expect.stringMatching(/restart/) }),
+      expect.stringMatching(/refused to start.*until the gateway is restarted/));
+    expect(await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA)).toBe('blocked');
+    await r.result.tick();
+    expect(r.repairAccountId).toHaveBeenCalledTimes(3);
+    expect(r.fake.runner).not.toHaveBeenCalled();
+    expect(r.ledger.readAeepEffect(r.dispatch.key)).toBeUndefined();
+  });
+
+  it('should not retry a mismatch: one read, no waiting, a clear refusal', async () => {
+    const wait = sleeps();
+    const r = rig({ accountIds: [4242], startupRetry: wait });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    expect(await r.result.ready()).toBe(false);
+    expect(r.repairAccountId).toHaveBeenCalledTimes(1);
+    expect(wait.delays).toEqual([]);
+    expect(r.log.warn).not.toHaveBeenCalled();
+    expect(r.log.error).toHaveBeenCalledWith(expect.objectContaining({ expected: BOT_ID, found: 4242 }), expect.stringContaining('refused to start'));
+    expect(await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA)).toBe('blocked');
+    expect(r.repairAccountId).toHaveBeenCalledTimes(1);
+  });
+
+  it('should stop retrying the moment a read shows a mismatch', async () => {
+    const wait = sleeps();
+    const r = rig({ accountIds: [undefined, 4242, BOT_ID], startupRetry: wait });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    expect(await r.result.ready()).toBe(false);
+    expect(r.repairAccountId).toHaveBeenCalledTimes(2);
+    expect(wait.delays).toEqual([5_000]);
+    expect(r.log.error).toHaveBeenCalledWith(expect.objectContaining({ found: 4242 }), expect.stringContaining('refused to start'));
+  });
+
+  it('should not register the job when stopped while the account read is still pending', async () => {
+    let answer: (id: number) => void = () => undefined;
+    const r = rig({ host: { repairAccountId: () => new Promise<number>(resolve => { answer = resolve; }) } });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    const first = r.result.ready();
+    r.result.stop();
+    answer(BOT_ID);
+    expect(await first).toBe(false);
+    expect(r.log.info).not.toHaveBeenCalled();
+    expect(await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA)).toBe('blocked');
+  });
+
+  it('should honour a smaller number of attempts and a single attempt means no retry', async () => {
+    const wait = sleeps();
+    const r = rig({ accountId: undefined, startupRetry: { attempts: 1, ...wait } });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    expect(await r.result.ready()).toBe(false);
+    expect(r.repairAccountId).toHaveBeenCalledTimes(1);
+    expect(wait.delays).toEqual([]);
+  });
+
+  it('should not register the job when stopped before the first check or while a retry waits', async () => {
+    const early = rig();
+    if (early.result.status !== 'on') throw new Error('expected on');
+    early.result.stop();
+    await early.result.tick();
+    expect(early.repairAccountId).not.toHaveBeenCalled();
+    expect(await early.result.entry.attempt(early.dispatch, 'job-1', HEAD_SHA)).toBe('blocked');
+
+    let wake: () => void = () => undefined;
+    const waiting = rig({ accountIds: [undefined, BOT_ID], startupRetry: { sleep: () => new Promise<void>(resolve => { wake = resolve; }) } });
+    if (waiting.result.status !== 'on') throw new Error('expected on');
+    await waiting.result.tick();
+    waiting.result.stop();
+    wake();
+    expect(await waiting.result.ready()).toBe(false);
+    expect(waiting.log.info).not.toHaveBeenCalled();
+    expect(await waiting.result.entry.attempt(waiting.dispatch, 'job-1', HEAD_SHA)).toBe('blocked');
+  });
+});
+
+/** Pins that the one `AEEP_GATEWAY_AUTHOR_ID` reaches the observer and the repair adapter, not only the repair policy.
+ * The fake host writes pull requests and comments as account 9001, so an author id of 77 differs from it on purpose. */
+describe('AEEP the one author id reaches the observer and the repair adapter', () => {
+  const OTHER_ID = 77;
+  const pullBy = (r: ReturnType<typeof rig>, id: number) => ({ ...r.fake.state.pull, user: { id, type: 'Bot', login: 'g[bot]' } });
+
+  it('should bind a pull request written by the configured author id (observer accepts it)', async () => {
+    const r = rig({ authorId: OTHER_ID, accountId: OTHER_ID });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA);
+    r.fake.state.pull = pullBy(r, OTHER_ID);
+    await r.result.tick();
+    expect(r.ledger.listAeepRepairJobs()[0]).toMatchObject({ state: 'bound', boundPullRequestNumber: 12 });
+    r.result.stop();
+  });
+
+  it('should not bind a pull request from another account id (observer rejects it)', async () => {
+    const r = rig({ authorId: OTHER_ID, accountId: OTHER_ID });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA);
+    // The fake host opened it as account 9001, which is not the configured 77.
+    expect(r.fake.state.pull).toMatchObject({ user: { id: BOT_ID } });
+    await r.result.tick();
+    expect(r.ledger.listAeepRepairJobs()[0]).toMatchObject({ state: 'unresolved' });
+    expect(r.ledger.listAeepRepairJobs()[0]?.boundPullRequestNumber).toBeUndefined();
+    r.result.stop();
+  });
+
+  it('should bind the default account 9001 only when 9001 is the configured id', async () => {
+    const r = rig();
+    if (r.result.status !== 'on') throw new Error('expected on');
+    await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA);
+    await r.result.tick();
+    expect(r.ledger.listAeepRepairJobs()[0]).toMatchObject({ state: 'bound' });
+    r.result.stop();
+  });
+
+  it('should treat a pull request from the configured id as the gateway\'s own in the repair plan, so it is neither flagged nor closed as foreign', async () => {
+    const r = rig({ authorId: OTHER_ID, accountId: OTHER_ID });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA);
+    r.fake.state.pull = pullBy(r, OTHER_ID);
+    await r.result.tick();
+    expect(r.ledger.listAeepRepairJobs()[0]).toMatchObject({ state: 'bound' });
+    expect(r.fake.comments).toHaveLength(0);
+    expect(r.fake.calls.some(c => c.method === 'PATCH')).toBe(false);
+    r.result.stop();
+  });
+
+  it('should trust a flag comment only from the configured id: with 77 the 9001 comment is not ours, so the flag is posted again', async () => {
+    const r = rig({ authorId: OTHER_ID, accountId: OTHER_ID });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    r.fake.state.pull = { number: 5, state: 'open', draft: false, user: { id: OTHER_ID, type: 'Bot', login: 'g' }, body: '', base: { ref: 'main', sha: 'a'.repeat(40), repo: { id: 123, full_name: REPO } },
+      head: { ref: 'aeep/' + r.dispatch.key, sha: HEAD_SHA, repo: { id: 123, full_name: REPO } } };
+    await r.result.tick();
+    await r.result.tick();
+    expect(r.fake.comments).toHaveLength(2);
+    r.result.stop();
+  });
+
+  it('should trust a flag comment from the configured id: with 9001 the flag is posted once', async () => {
+    const r = rig();
+    if (r.result.status !== 'on') throw new Error('expected on');
+    r.fake.state.pull = { number: 5, state: 'open', draft: false, user: { id: BOT_ID, type: 'Bot', login: 'g' }, body: '', base: { ref: 'main', sha: 'a'.repeat(40), repo: { id: 123, full_name: REPO } },
+      head: { ref: 'aeep/' + r.dispatch.key, sha: HEAD_SHA, repo: { id: 123, full_name: REPO } } };
+    await r.result.tick();
+    await r.result.tick();
+    expect(r.fake.comments).toHaveLength(1);
     r.result.stop();
   });
 });
