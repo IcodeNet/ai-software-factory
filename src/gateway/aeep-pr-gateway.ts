@@ -144,7 +144,8 @@ export class AeepPrGateway {
     const aborted = () => finish(signal?.aborted ? 'cancelled' : 'deadline', 'deadline');
     // The limit is also compared with the clock, synchronously: the timer callback runs only when the event loop
     // gets to it, so a stalled loop could otherwise let a call start after the limit.
-    const expired = () => deadline.signal.aborted || this.clock.nowMs() >= startedAt + this.limitMs;
+    // Written so that a clock reading that is not a number counts as expired: a comparison with NaN is false, so the check asks "still inside the limit?" and negates it.
+    const expired = () => deadline.signal.aborted || !(this.clock.nowMs() < startedAt + this.limitMs);
     try {
       signal?.addEventListener('abort', onCancel, { once: true });
       const cancel: unknown = this.clock.after(Math.max(0, startedAt + this.limitMs - this.clock.nowMs()), () => deadline.abort());

@@ -247,6 +247,31 @@ describe('authority checks, revocation timing and throws after started', () => {
     } finally { ledger.close(); }
   });
 
+  it('should end the row with the last good time when the clock returns NaN at the ending write', async () => {
+    const { dispatch, ledger, clock } = setup();
+    try {
+      const end = vi.spyOn(ledger, 'endAeepPrEffect');
+      const gateway = new AeepPrGateway(ledger, { permitsCreation: async () => true },
+        portWith(async () => { clock.nowMs = () => NaN; throw new Error('call boom'); }), clock);
+      const startedAt = clock.t;
+      expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'unresolved', reason: 'call-failed', callsMade: 1 });
+      expect(end).toHaveBeenCalledTimes(1);
+      expect(end.mock.calls[0]?.[1]).toBe(startedAt);
+    } finally { ledger.close(); }
+  });
+
+  it('should fail closed, with no call, when the clock stops returning a number after started', async () => {
+    const { dispatch, ledger, call, clock } = setup();
+    try {
+      let reads = 0;
+      clock.nowMs = () => (++reads === 1 ? clock.t : NaN);
+      const gateway = new AeepPrGateway(ledger, { permitsCreation: async () => true }, portWith((s, _d, _i, sig) => call(s, sig)), clock);
+      expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'unresolved', reason: 'deadline', callsMade: 0 });
+      expect(call).not.toHaveBeenCalled();
+      expect(ledger.readAeepEffect(dispatch.key)).toMatchObject({ endReason: 'deadline' });
+    } finally { ledger.close(); }
+  });
+
   it('should end unresolved and end the row when reading the steps throws after started', async () => {
     const { dispatch, ledger, clock } = setup();
     try {

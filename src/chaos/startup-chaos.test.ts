@@ -76,15 +76,15 @@ describe('when the database path is refused by the disk', () => {
     const run = startWithDatabase(path.join(work, 'afile', 'sub', 'm.db'));
 
     expect(run.code).toBe(1);
-    expect(/    at |SqliteError/.test(run.stderr)).toBe(false);
-    expect(/    at |SqliteError/.test(run.stdout)).toBe(false);
+    expect(/^\s*at |SqliteError/m.test(run.stderr)).toBe(false);
+    expect(/^\s*at |SqliteError/m.test(run.stdout)).toBe(false);
   });
 
   it.skipIf(RUNNING_AS_ROOT)('should print no stack trace when the database path is under a read-only parent', { timeout: 30_000 }, () => {
     const run = startWithDatabase(path.join(work, 'readonly', 'sub', 'm.db'));
 
     expect(run.code).toBe(1);
-    expect(/    at |SqliteError/.test(run.stderr)).toBe(false);
-    expect(/    at |SqliteError/.test(run.stdout)).toBe(false);
+    expect(/^\s*at |SqliteError/m.test(run.stderr)).toBe(false);
+    expect(/^\s*at |SqliteError/m.test(run.stdout)).toBe(false);
   });
 });

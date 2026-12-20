@@ -36,6 +36,18 @@ describe('AEEP one-shot PR effect orchestration', () => {
     } finally { ledger.close(); }
   });
 
+  it('should stay unresolved and never invoke the receiver when the reservation is fenced', async () => {
+    const { ledger, permitsCreation, createOnce } = fixture();
+    try {
+      // The second guard is made to pass (an attempt that reads as pending), so only the `fenced` check can stop the call.
+      const fencedLedger = { lookupAeepDispatch: (key: string) => ledger.lookupAeepDispatch(key),
+        reserveAeepPrAttempt: () => 'fenced' as const, isAeepPrAttemptPending: () => true };
+      const creation = new AeepPrCreation(fencedLedger, { permitsCreation }, { readiness: () => ({ ready: true }), createOnce });
+      expect(await creation.attempt(dispatch, 'job-1', commit)).toBe('unresolved');
+      expect(createOnce).not.toHaveBeenCalled();
+    } finally { ledger.close(); }
+  });
+
   it('should refuse another attempt after authority is revoked after reservation', async () => {
     const { ledger, permitsCreation, createOnce, creation } = fixture();
     try {
