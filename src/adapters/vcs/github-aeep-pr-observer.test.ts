@@ -6,11 +6,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { createGitHubAeepPrObserver } from './github-aeep-pr-observer';
 import type { CommandRunner } from '../../lib/run-command';
 
-const settings = { repository: 'example/widgets', repositoryId: 123, baseBranch: 'main', trustedDirectory: '/trusted',
+const settings = { repository: 'example/widgets', repositoryId: 123, gatewayAuthorId: 9001, baseBranch: 'main', trustedDirectory: '/trusted',
   token: 'fixture-only', timeoutMs: 1000 };
 const branch = 'aeep/' + 'a'.repeat(64);
 const ref = 'refs/heads/' + branch;
-const pr = { number: 12, base: { ref: 'main', sha: 'b'.repeat(40), repo: { id: 123, full_name: 'example/widgets' } },
+const pr = { number: 12, user: { id: 9001, type: 'Bot' }, base: { ref: 'main', sha: 'b'.repeat(40), repo: { id: 123, full_name: 'example/widgets' } },
   head: { ref: branch, sha: 'c'.repeat(40), repo: { id: 123, full_name: 'example/widgets' } } };
 const response = (value: unknown) => ({ exitCode: 0, stdout: JSON.stringify(value), stderr: '' });
 
@@ -48,6 +48,18 @@ describe('Pinned provider PR observer', () => {
     expect(await observer.observe(settings.repository, ref)).toBeUndefined();
   });
 
+  it('should accept only a pull request authored by the gateway App identity', async () => {
+    const runner = vi.fn<CommandRunner>();
+    const observer = createGitHubAeepPrObserver(settings, runner);
+    for (const user of [{ id: 9002, type: 'Bot' }, { id: 9001, type: 'User' }, undefined]) {
+      runner.mockResolvedValueOnce(response([{ ...pr, user }]));
+      expect(await observer.observe(settings.repository, ref)).toBeUndefined();
+    }
+    runner.mockResolvedValueOnce(response([pr]));
+    expect(await observer.observe(settings.repository, ref)).toMatchObject({ number: 12 });
+    expect(() => createGitHubAeepPrObserver({ ...settings, gatewayAuthorId: 0 }, runner)).toThrow('Invalid PR observation configuration');
+  });
+
   it('should refuse late or malformed observations and fail closed for absent credentials', async () => {
     const controller = new AbortController();
     const runner = vi.fn<CommandRunner>().mockImplementationOnce(async () => { controller.abort(); return response([pr]); });
@@ -76,5 +88,32 @@ it('should reconcile an exact provider observation into the durable inert reserv
     expect(await binding.reconcile(dispatch, 'job-1', pr.head.sha)).toBe('existing');
     expect(ledger.statusAeepDispatch('job-1')).toMatchObject({ state: 'quarantined' });
     expect(permitsRead).toHaveBeenCalledTimes(4);
+  } finally { ledger.close(); }
+});
+
+it('should leave the job unbound when the observed pull request is not the gateway\'s, then bind the genuine one', async () => {
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+  const order = { schemaVersion: 1, taskId: 'provider-task', repository: settings.repository, baseSha: pr.base.sha,
+    workflow: 'ticket-to-pr', item: { id: 'W-1', title: 'Title', description: 'Description', acceptanceCriteria: 'Criteria' } };
+  const dispatch = parseAeepDispatch({ key: sha(JSON.stringify(['aeep-dispatch-v1', order.taskId, 1])),
+    payloadSha256: sha(JSON.stringify(order)), order, lease: { taskId: order.taskId, workerId: 'worker-1', fence: 1 } });
+  const genuine = { ...pr, head: { ...pr.head, ref: 'aeep/' + dispatch.key } };
+  const rejected = [
+    { ...genuine, user: { id: 4242, type: 'User' } },
+    { ...genuine, head: { ...genuine.head, ref: 'aeep/' + 'f'.repeat(64) } },
+    { ...genuine, head: { ...genuine.head, repo: { id: 999, full_name: 'fork/widgets' } } },
+    { ...genuine, base: { ...genuine.base, repo: { id: 999, full_name: 'other/widgets' } } },
+  ];
+  const runner = vi.fn<CommandRunner>();
+  const ledger = new SqliteJobLedger(':memory:', { newId: () => 'job-1' });
+  try {
+    ledger.reserveAeepDispatch({ taskId: order.taskId, fence: 1, key: dispatch.key, payloadSha256: dispatch.payloadSha256 });
+    const binding = new AeepPrBinding(ledger, { permitsRead: async () => true }, createGitHubAeepPrObserver(settings, runner));
+    for (const observed of rejected) {
+      runner.mockResolvedValueOnce(response([observed]));
+      expect(await binding.reconcile(dispatch, 'job-1', pr.head.sha)).toBe('unresolved');
+    }
+    runner.mockResolvedValueOnce(response([genuine]));
+    expect(await binding.reconcile(dispatch, 'job-1', pr.head.sha)).toBe('bound');
   } finally { ledger.close(); }
 });

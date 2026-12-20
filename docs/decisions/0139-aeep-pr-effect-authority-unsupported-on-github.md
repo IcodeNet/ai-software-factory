@@ -1,6 +1,6 @@
-# 0139. GitHub cannot enforce AEEP pull-request authority in one mutation, so the effect stays blocked
+# 0139. GitHub cannot enforce AEEP pull-request authority in one mutation, so creation is allowed only with detect-and-repair safeguards
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-20
 
 ## Context
@@ -74,7 +74,12 @@ The REST API has no compare-and-swap on a ref, but GraphQL documents one (`updat
 
 ## Decision
 
-1. **Outcome: unsupported and blocked.** GitHub offers no supported mechanism that binds the seven items in one mutation decision. `AeepPrEffectReceiver` gets no GitHub implementation. No generic pull-request opener goes behind the port. A preflight query is never described as atomic.
+1. **Outcome: unsupported on GitHub; allowed with safeguards.** GitHub offers no supported mechanism that binds the seven items in one mutation decision. The repository owner decided on 20 December 2026 that pull-request creation is allowed anyway, with a short, bounded window in which a duplicate or stale pull request can appear. This is detect and repair, not prevention. A preflight query is never described as atomic. Three safeguards are a condition of the decision:
+   - **Draft.** Every pull request opens as a draft.
+   - **Cannot merge.** It cannot merge without the gateway's required check (see Merge safety below).
+   - **Repaired automatically.** A duplicate or stale pull request is found and closed automatically by a detect-and-repair job, not by hand.
+
+   Until the gateway exists, creation stays off in code: `AeepPrEffectReceiver` has no GitHub implementation, no generic pull-request opener goes behind the port, and `AeepPrCreation.attempt` returns `blocked` (reason `gateway-not-built`) before any authority check or ledger reservation, so the one-shot marker is not spent.
 2. **Verdicts per binding** (next section): repository is scoped by the credential; head, dispatch key and single use are documented-but-untested through GraphQL ref preconditions, and cover refs only; base commit, digest, job id and the current fence are not enforceable by GitHub at all.
 3. **What would close the gap** is a single-writer gateway: a service that holds the write credential and is itself the receiving resource. It does not make GitHub atomic. It moves the decision to a place that can read the fence. Required properties:
    - **Credential.** The gateway is a separate process from agent runs. The long-lived secret is the GitHub App's private key, not the token: whoever holds it can mint tokens outside the gateway. It lives where neither AEEP nor an agent run can read it. Agents hold read-only credentials.
@@ -84,13 +89,15 @@ The REST API has no compare-and-swap on a ref, but GraphQL documents one (`updat
    - **Started, then mint.** It records "effect started" in a local immediate transaction only if the fence is not revoked, then mints a fresh installation token limited to one repository and the narrowest permissions. The token is held in memory only and never stored or logged. Revoking it straight after is not counted as a control until tested for stateless tokens.
    - **Acknowledgement content.** Revocation is complete only when the gateway acknowledges it, and the acknowledgement says either "no effect started" or "an effect may be in flight" for that key. AEEP never reissues a task while an effect may be in flight. One effect per key is not one per task, because the key includes the lease generation: a new generation is a new key.
    - **Several calls.** The effect is several calls (push the ref, open the pull request, read back). The fence is re-read before each call. Revocation between calls stops the rest and ends `unresolved`.
-   - **Bounded window.** A maximum in-flight time is set, with cancellation. An aborted call is still `unresolved`.
+   - **Bounded window.** A maximum in-flight time is set, with cancellation. An aborted call is still `unresolved`. The window in which a duplicate or stale pull request can exist is at most that in-flight limit plus one run of the detect-and-repair job. Both values are set when the gateway and the job are built (**not yet chosen**), and the window is stated to reviewers as their sum.
    - **Failing closed.** If the gateway is unreachable, AEEP does not proceed and does not reassign. The fallback is to suspend the App installation (coarse, all-or-nothing, effect on minted tokens unverified).
    - **Merge safety.** Pull requests are opened as drafts, and a required check pinned to the gateway App must pass before merge, so a stale in-flight pull request exists but cannot merge. Merge uses `sha`.
    - Any outcome other than a confirmed read-back stays `unresolved`. Reconciliation is read-only, as today. Retry is never automatic.
-4. **What this still cannot do.** Revocation can arrive in three places the gateway cannot recall: while the GitHub call is in flight; after "started" is recorded but before the call is sent (the transaction stops a new started mark after acknowledgement, not an admitted request that has not yet gone out); and between the calls of the multi-call effect, bounded by the re-read. The guarantee is: no new effect starts after revocation is acknowledged. An admitted or in-flight effect ends `unresolved` and is handled by the read-only observer and a human or authorised compensation (close the pull request, delete the head branch). The owner must accept that residual window. This is detection and repair, not prevention. "Cannot interleave" holds only for one gateway instance on one ledger with immediate transactions.
+4. **What this still cannot do.** Revocation can arrive in three places the gateway cannot recall: while the GitHub call is in flight; after "started" is recorded but before the call is sent (the transaction stops a new started mark after acknowledgement, not an admitted request that has not yet gone out); and between the calls of the multi-call effect, bounded by the re-read. The guarantee is: no new effect starts after revocation is acknowledged. An admitted or in-flight effect ends `unresolved` and is handled by the read-only observer and a human or authorised compensation (close the pull request, delete the head branch). The owner accepts that residual window. This is detection and repair, not prevention. "Cannot interleave" holds only for one gateway instance on one ledger with immediate transactions.
 5. **Not adopted for now.** A "head branch as fence" idea: revoking by deleting the head branch might make GitHub refuse the create. GitHub documents no ordering between a delete and a concurrent create, and does not state that creation needs the head to exist. It stays **unverified** and needs an approved live experiment. Check runs and statuses can show fence state on the commit and gate merge, but they do not gate creation.
-6. **Still owed.** This record adds no code. The explicit blocked outcome in code and the adversarial tests below are not written; the tracked issue is not closed by this change. Status stays proposed.
+6. **Done and still owed.** The explicit blocked outcome in code (`blocked`, reason `gateway-not-built`) and the offline adversarial tests (restart on a file-backed ledger, mismatched payload digest, the pull-request acceptance rules, the blocked outcome) are written. Still owed, and not built: the gateway itself, the detect-and-repair job, the required check pinned to the gateway App, recording of rejected observations, and the concurrent-duplicate, base-moved and lost-acknowledgement tests. The tracked issue stays open.
+
+7. **Accepted pull request.** The observer binds a pull request only if the gateway App's bot account authored it (numeric id, type `Bot`), its head is exactly `aeep/<key>`, and it is in the pinned repository (same numeric repository id, base and head). Anything else is rejected: the job stays unbound and unresolved.
 
 ## Verdict per binding
 
@@ -111,7 +118,7 @@ Result: no binding except repository is enforced at pull-request creation by Git
 
 ## Adversarial tests
 
-These are the tests the tracked issue requires, and none is written yet. Each would run offline against an in-process fake of the receiving side and the existing ledger. A fake encodes our assumptions about GitHub; it proves our code's behaviour, not GitHub's. A live run needs approved credentials and is out of scope for this increment.
+These are the tests the tracked issue requires. The restart, mismatched-digest and blocked-outcome tests are written; the rest are still owed. Each would run offline against an in-process fake of the receiving side and the existing ledger. A fake encodes our assumptions about GitHub; it proves our code's behaviour, not GitHub's. A live run needs approved credentials and is out of scope for this increment.
 
 | Test | Offline model test | Against real GitHub |
 | --- | --- | --- |
@@ -119,15 +126,15 @@ These are the tests the tracked issue requires, and none is written yet. Each wo
 | Concurrent duplicate calls | Two simultaneous attempts on one file-backed ledger: exactly one `reserved`, the other `uncertain`; the fake receives at most one call. | Duplicate refusal by GitHub is unverified. The gateway transaction is the control. |
 | Changed base or head | Head changed: the attempt hash includes both SHAs, so a different head returns `conflict` (covered). Base moved: the fake advances the base after the read; the result is `unresolved` and the observer refuses to bind. | **Cannot pass for base.** GitHub has no expected-base field. |
 | Lost acknowledgement | **Proposed, not yet written.** The fake commits a pull request, then drops the response. Assert `unresolved`, no second call, and that a later read-only observation binds. The existing test `should leave a failed request unresolved and never retry it` only rejects `createOnce` and checks there is no retry; it does not commit a fake pull request or check the later binding. | Passes as policy: observation, not resend, recovers it. |
-| Restart | Reopen a file-backed ledger after a reservation; the next attempt is `unresolved` and the fake gets no call. Current tests use an in-memory ledger, so this is new. | Passes as policy. |
-| Mismatched digest | Same key, different digest: `denied` or `conflict` before any call. Current tests cover a foreign job id only. | **Cannot pass at GitHub.** The ledger and gateway check it. |
+| Restart (written) | Reopen a file-backed ledger after a reservation; the next attempt is `unresolved` and the fake gets no call. Current tests use an in-memory ledger, so this is new. | Passes as policy. |
+| Mismatched digest (written) | Same key, different digest: `denied` or `conflict` before any call. Current tests cover a foreign job id only. | **Cannot pass at GitHub.** The ledger and gateway check it. |
 | Expired authority | Authority returns false or the lease expired: no token minted, no call. A token minted earlier is revoked by the gateway on denial. | An already-minted token stays valid until expiry or the gateway's own revoke. |
 
 ## Consequences
 
 - The factory states plainly that GitHub-side atomic authority is unavailable, even with GraphQL ref preconditions, so no later change can quietly depend on it.
 - The one-shot ledger, preflight authority and read-only observation remain the only controls. They reduce risk but do not make the effect safe against a revocation race.
-- Pull-request creation by the factory stays disabled until the gateway above is built and independently reviewed, or the owner accepts the residual window with compensation.
+- Pull-request creation by the factory stays disabled in code until the gateway above is built and independently reviewed. The owner has accepted the residual window, on condition of the three safeguards: draft, cannot merge without the required check, and automatic repair.
 - A GitHub Enterprise Server deployment could use pre-receive hooks to check the fence on the ref push. That covers the push, not the pull-request call.
 - A live experiment is needed for the unverified items. It needs owner-approved credentials and a scratch repository.
 
@@ -135,16 +142,16 @@ These are the tests the tracked issue requires, and none is written yet. Each wo
 
 - Can the gateway read the fence only through AEEP's API (the design above copies it into the SQLite ledger by the acknowledged write), or is a shared store wanted? Moving the ledger breaks the "preserve existing ledger" requirement.
 - Is the gateway the existing factory process or a new service sharing the SQLite file? The first puts the write credential beside agent runs.
-- Does the owner accept the residual window (detect and compensate) as the maximum guarantee, or is "no pull-request creation without an atomic fence" required?
+- Which values bound the window: the gateway's in-flight limit and the detect-and-repair job's period? (The owner accepted the window itself on 20 December 2026.)
 - Does `updateRefs` with an all-zeros `beforeOid` refuse an existing ref, and with which error? Does the head-branch-as-fence idea hold under concurrent delete and create?
 - Do stateless installation tokens revoke immediately, and does suspending the installation stop a token already minted?
 - Who applies the rulesets (an organisation owner), and on which repositories? Where does the App private key live?
 
 ## Where it lives in code
 
-- `src/gateway/aeep-pr-creation.ts`: `AeepPrEffectReceiver` (no implementation by design) and `AeepPrCreation`.
-- `src/gateway/aeep-pr-creation.test.ts`: the existing one-shot and cancellation tests.
+- `src/gateway/aeep-pr-creation.ts`: `AeepPrEffectReceiver` (no GitHub implementation by design), `blockedAeepPrEffectReceiver` and `AeepPrCreation`.
+- `src/gateway/aeep-pr-creation.test.ts`: the one-shot, cancellation, blocked, restart and digest tests.
 - `src/ledger/job-ledger.ts`: `reserveAeepPrAttempt`, `isAeepPrAttemptPending`, `bindAeepPullRequest`.
-- `src/gateway/aeep-pr-binding.ts`, `src/adapters/vcs/github-aeep-pr-observer.ts`: read-only reconciliation.
+- `src/gateway/aeep-pr-binding.ts`, `src/adapters/vcs/github-aeep-pr-observer.ts`: read-only reconciliation, and the author, head and repository acceptance rules (tested in `github-aeep-pr-observer.test.ts`).
 - `src/vcs/git-workspace.ts`: `publishAeepCreateOnly`, the create-only ref push with an empty expected value.
 - `docs/architecture/aeep-receipt-receiver.md`, `docs/architecture/aeep-pr-observer.md`: the existing boundary descriptions.
