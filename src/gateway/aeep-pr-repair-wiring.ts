@@ -37,7 +37,7 @@ export function createLedgerRepairReader(ledger: Pick<SqliteJobLedger, 'listAeep
 }
 
 /** The ledger methods the close claim needs. */
-export type AeepCloseClaimLedger = Pick<SqliteJobLedger, 'claimAeepClose' | 'confirmAeepCloseClaim' | 'completeAeepCloseClaim' | 'releaseAeepCloseClaim' | 'markAeepCloseUnconfirmed'>;
+export type AeepCloseClaimLedger = Pick<SqliteJobLedger, 'claimAeepClose' | 'beginAeepClose' | 'completeAeepCloseClaim' | 'releaseAeepCloseClaim' | 'markAeepCloseUnconfirmed'>;
 
 /**
  * The close claim over the ledger. The window is the 10-minute limit for an unanswered request, and the lease is the run
@@ -47,7 +47,7 @@ export type AeepCloseClaimLedger = Pick<SqliteJobLedger, 'claimAeepClose' | 'con
 export function createLedgerCloseClaims(ledger: AeepCloseClaimLedger, nowMs: () => number): AeepCloseClaims {
   return {
     async claim(key, pullRequestNumber) { return ledger.claimAeepClose(key, pullRequestNumber, nowMs(), AEEP_PR_UNRESOLVED_WINDOW_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS); },
-    async confirm(claim) { return ledger.confirmAeepCloseClaim(claim, nowMs(), AEEP_PR_REPAIR_RUN_TIMEOUT_MS); },
+    async begin(claim) { return ledger.beginAeepClose(claim, nowMs(), AEEP_PR_REPAIR_RUN_TIMEOUT_MS); },
     async complete(claim) { ledger.completeAeepCloseClaim(claim, nowMs()); },
     async release(claim) { ledger.releaseAeepCloseClaim(claim, nowMs()); },
     async markUnconfirmed(claim) { ledger.markAeepCloseUnconfirmed(claim, nowMs()); },

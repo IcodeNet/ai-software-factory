@@ -332,6 +332,15 @@ export interface AeepRepairPullRequestSource { listOpenAeepPullRequests(): Promi
  */
 export interface AeepRepairReconciler { reconcile(): Promise<ReadonlySet<string>> }
 
+/**
+ * Thrown by a sink's `close` when it failed before the close request was sent (for example the read before the close
+ * failed). Nothing changed at the code host, so the job releases its claim and the next run tries again. Any other throw
+ * from `close` means the request was sent and the answer was lost, which the job treats as a possible close.
+ */
+export class AeepNothingSentError extends Error {
+  constructor(message = 'nothing was sent') { super(message); this.name = 'AeepNothingSentError'; }
+}
+
 export interface AeepRepairCloseRequest {
   number: number;
   reason: AeepRepairCloseReason;
@@ -343,10 +352,12 @@ export interface AeepRepairCloseRequest {
 /**
  * Sink contract. `close` re-reads the pull request and returns `skipped-changed`, without closing, when the head is
  * not `expectedHeadSha`, `requireDraft` is true and it is no longer a draft, or it is no longer open. The job re-reads
- * the ledger before every close call (see `ledgerStillAllowsClose`); a ledger with an atomic compare-and-set claim
- * would close the remaining gap between that read and the provider call.
+ * the ledger before every close call (see `ledgerStillAllowsClose`). For an `unresolved-after-window` close the atomic
+ * claim (`AeepCloseClaims`) narrows the remaining gap between that read and the provider call; the other reasons rely on
+ * the re-read, and on the re-read and reopen after the close.
  */
 export interface AeepRepairSink {
+  /** Throws `AeepNothingSentError` when it fails before the close request is sent; any other throw means the answer to a sent request was lost. */
   close(request: AeepRepairCloseRequest): Promise<'closed' | 'skipped-changed'>;
   /** Opens a pull request again after a close the job now doubts. True only when the provider's answer shows it open. */
   reopen(number: number): Promise<boolean>;
@@ -364,14 +375,16 @@ export type AeepCloseClaimRefusal = 'unknown-key' | 'in-flight' | 'within-window
  * The atomic close claim (ADR 0139, Decision 6), backed by the ledger. Before closing a pull request whose key is
  * `unresolved` past the window, the job takes a claim: the ledger checks, in one transaction, that the key is still
  * unresolved past the window, is not bound and has no live claim, and records the claim with a generation. Only the
- * holder may close. `confirm` is asked immediately before the provider call and fails if a bind has landed since.
- * `complete` follows a close; `release` follows a close that was refused or not attempted; `markUnconfirmed` follows a
- * close whose answer was lost, which blocks a new claim for that pull request until a person has looked at it.
+ * holder may close. `begin` is asked immediately before the provider call: it fails if a bind has landed since, and on
+ * success it moves the claim to `closing`, so a claim whose settling write later fails is never taken over (it is treated
+ * as an unconfirmed close). `complete` follows a close; `release` follows a close that was refused or never sent;
+ * `markUnconfirmed` follows a close whose request was sent and whose answer was lost. An unconfirmed claim blocks a new
+ * claim for that pull request for good: no code path lifts it, and a person deals with the pull request itself.
  * A job without this store never closes an unresolved stray.
  */
 export interface AeepCloseClaims {
   claim(key: string, pullRequestNumber: number): Promise<{ kind: 'claimed'; claim: AeepCloseClaimHandle } | { kind: 'refused'; reason: AeepCloseClaimRefusal }>;
-  confirm(claim: AeepCloseClaimHandle): Promise<boolean>;
+  begin(claim: AeepCloseClaimHandle): Promise<boolean>;
   complete(claim: AeepCloseClaimHandle): Promise<void>;
   release(claim: AeepCloseClaimHandle): Promise<void>;
   markUnconfirmed(claim: AeepCloseClaimHandle): Promise<void>;
@@ -428,11 +441,13 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
       try { fresh = await deps.ledger.read(); } catch { fresh = { ok: false }; }
       if (stopped()) break;
       if (!ledgerStillAllowsClose(action, fresh)) { result.skipped.push(action.number); continue; }
-      // The close that can race the observer's bind is claimed first, atomically in the ledger. Only the holder may close.
+      // The `unresolved-after-window` close is claimed first, atomically in the ledger, and only the holder may close. The other reasons take no claim: they rely on the re-read above and, after the close, on the re-read and the reopen.
       let claim: AeepCloseClaimHandle | undefined;
       const settleClaim = async (step: (claims: AeepCloseClaims, held: AeepCloseClaimHandle) => Promise<void>): Promise<void> => {
         if (claim === undefined || deps.closeClaims === undefined) return;
-        try { await step(deps.closeClaims, claim); } catch { /* the lease runs out and frees it */ }
+        // One retry. If both writes fail the claim stays `held` or `closing`: `closing` is never taken over, and `held` is only
+        // reached here when the close was refused or never sent, so the lease running out frees it with nothing lost.
+        try { await step(deps.closeClaims, claim); } catch { try { await step(deps.closeClaims, claim); } catch { /* left as it is */ } }
       };
       if (action.reason === 'unresolved-after-window') {
         if (deps.closeClaims === undefined || action.key === undefined) { result.skipped.push(action.number); continue; }
@@ -445,15 +460,21 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
         claim = granted.claim;
         if (stopped()) { await settleClaim((c, h) => c.release(h)); break; }
         let stillHeld = false;
-        try { stillHeld = await deps.closeClaims.confirm(claim); } catch { await settleClaim((c, h) => c.release(h)); result.failed.push(action.number); continue; }
+        try { stillHeld = await deps.closeClaims.begin(claim); } catch { await settleClaim((c, h) => c.release(h)); result.failed.push(action.number); continue; }
         if (!stillHeld) { await settleClaim((c, h) => c.release(h)); result.skipped.push(action.number); continue; }
       }
       let outcome: 'closed' | 'skipped-changed';
       try {
         outcome = await deps.sink.close({ number: action.number, reason: action.reason,
           expectedHeadSha: action.expectedHeadSha, requireDraft: action.requireDraft });
-      } catch {
-        // The answer was lost, so the pull request may be closed, and closed pull requests are never listed again.
+      } catch (error) {
+        if (error instanceof AeepNothingSentError) {
+          // The request never left, so nothing changed: give the claim back and let the next run try again. No flag.
+          await settleClaim((c, h) => c.release(h));
+          result.failed.push(action.number);
+          continue;
+        }
+        // The request was sent and the answer was lost, so the pull request may be closed, and closed pull requests are never listed again.
         await settleClaim((c, h) => c.markUnconfirmed(h));
         await deps.sink.flag(action.number, 'close-unconfirmed');
         result.failed.push(action.number);

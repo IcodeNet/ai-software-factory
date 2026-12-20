@@ -12,7 +12,7 @@ import { createAeepPrReconciliationHost } from './aeep-pr-reconciliation-host';
 import { AeepPrGateway } from './aeep-pr-gateway';
 import { parseAeepDispatch } from './aeep-receipt';
 import { createLedgerCloseClaims, createLedgerRepairReader, wireAeepRepair, type AeepReconcileSource } from './aeep-pr-repair-wiring';
-import { AEEP_PR_REPAIR_RUN_TIMEOUT_MS, runAeepPrRepair, type AeepRepairPullRequest, type AeepRepairSink } from './aeep-pr-repair';
+import { AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AeepNothingSentError, runAeepPrRepair, type AeepRepairPullRequest, type AeepRepairSink } from './aeep-pr-repair';
 
 /** Adversarial races from issue #47, run against the real gateway, the real ledger file and the GitHub effect over a fake host. */
 const settings = { repository: REPO, repositoryId: 123, baseBranch: 'main', trustedDirectory: '/trusted', token: 'fixture-only', timeoutMs: 1000 };
@@ -358,6 +358,41 @@ describe('AEEP close claim races (real file ledger, two connections)', () => {
     expect(restarted.readAeepCloseClaim(t.r.dispatch.key, 12)).toMatchObject({ generation: 2, state: 'completed' });
     restarted.close();
     t.second.close();
+  });
+
+  it('should try again at the next run, with no flag, when the first run failed before the close request was sent', async () => {
+    const t = await twoRuns();
+    const flag = vi.fn(async () => undefined);
+    const unsent: AeepRepairSink = { close: async () => { throw new AeepNothingSentError('the read failed'); }, reopen: async () => true, flag };
+    expect(await t.runWith(t.r.ledger, unsent)).toMatchObject({ closed: [], failed: [12], flagged: [] });
+    expect(t.r.ledger.readAeepCloseClaim(t.r.dispatch.key, 12)).toMatchObject({ state: 'released' });
+    const close = vi.fn(async () => 'closed' as const);
+    const again = await t.runWith(t.second, { close, reopen: async () => true, flag });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(again).toMatchObject({ closed: [12] });
+    expect(flag).not.toHaveBeenCalled();
+    t.done();
+  });
+
+  it('should leave the claim closing, never taken over, when the run stops after the close request was sent and nothing could be written', async () => {
+    const t = await twoRuns();
+    const flag = vi.fn(async () => undefined);
+    const store = createLedgerCloseClaims(t.r.ledger, () => t.start + 16 * MIN);
+    const broken = { ...store, markUnconfirmed: async () => { throw new Error('db locked'); }, release: async () => { throw new Error('db locked'); } };
+    const lost: AeepRepairSink = { close: async () => { throw new Error('answer lost'); }, reopen: async () => true, flag };
+    await runAeepPrRepair({ ledger: createLedgerRepairReader(t.r.ledger), closeClaims: broken,
+      pullRequests: { listOpenAeepPullRequests: async () => [stray(t.r.dispatch.key)] }, sink: lost,
+      reconcile: { reconcile: async () => new Set([t.r.dispatch.key]) }, policy, nowMs: () => t.start + 16 * MIN });
+    expect(t.r.ledger.readAeepCloseClaim(t.r.dispatch.key, 12)).toMatchObject({ state: 'closing' });
+    // A long time later another run still does not close it again.
+    const close = vi.fn(async () => 'closed' as const);
+    const later = await runAeepPrRepair({ ledger: createLedgerRepairReader(t.second), closeClaims: createLedgerCloseClaims(t.second, () => t.start + 600 * MIN),
+      pullRequests: { listOpenAeepPullRequests: async () => [stray(t.r.dispatch.key)] }, sink: { close, reopen: async () => true, flag },
+      reconcile: { reconcile: async () => new Set([t.r.dispatch.key]) }, policy, nowMs: () => t.start + 600 * MIN });
+    expect(close).not.toHaveBeenCalled();
+    expect(later).toMatchObject({ closed: [], flagged: [12] });
+    expect(flag).toHaveBeenCalledWith(12, 'close-unconfirmed');
+    t.done();
   });
 
   it('should keep an unconfirmed close blocked, and flag it again, instead of closing a second time', async () => {

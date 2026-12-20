@@ -1,5 +1,5 @@
 import { AeepPrCreation, blockedAeepPrEffectReceiver, type AeepPrEffectAuthority } from './aeep-pr-creation';
-import { AeepPrGateway, type AeepEffectPort, type AeepGatewayLedger } from './aeep-pr-gateway';
+import { AeepPrGateway, systemGatewayClock, type AeepEffectPort, type AeepGatewayLedger, type GatewayClock } from './aeep-pr-gateway';
 import type { SqliteJobLedger } from '../ledger/job-ledger';
 
 /** What a caller asks for: one attempt to open the pull request for one dispatch. The same answer set in both modes. */
@@ -14,6 +14,9 @@ export interface AeepPrEntryOptions {
   authority: AeepPrEffectAuthority;
   /** Built only when the switch is on, so an off switch never touches the provider settings. */
   buildEffect: () => AeepEffectPort;
+  /** The clock the gateway stamps the request's start and end with. The composition passes the one the repair job reads, so the
+   * 10-minute window is measured on one clock. Defaults to the system clock. */
+  clock?: GatewayClock;
 }
 
 /** The gateway as the entry point. The ledger it takes has no `reserveAeepPrAttempt`: the one-shot marker is written
@@ -30,5 +33,5 @@ export function selectAeepPrEntry(options: AeepPrEntryOptions): AeepPrAttemptEnt
   const { lookupAeepDispatch, readAeepFence, startAeepPrEffect, endAeepPrEffect } = options.ledger;
   const ledger: AeepGatewayLedger = { lookupAeepDispatch: lookupAeepDispatch.bind(options.ledger), readAeepFence: readAeepFence.bind(options.ledger),
     startAeepPrEffect: startAeepPrEffect.bind(options.ledger), endAeepPrEffect: endAeepPrEffect.bind(options.ledger) };
-  return gatewayAttemptEntry(new AeepPrGateway(ledger, options.authority, options.buildEffect()));
+  return gatewayAttemptEntry(new AeepPrGateway(ledger, options.authority, options.buildEffect(), options.clock ?? systemGatewayClock));
 }

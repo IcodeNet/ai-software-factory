@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { z } from 'zod';
-import { AEEP_REPAIR_FLAG_MEANINGS, type AeepRepairCloseRequest, type AeepRepairFlagReason, type AeepRepairPullRequest, type AeepRepairPullRequestSource, type AeepRepairSink } from '../../gateway/aeep-pr-repair';
+import { AEEP_REPAIR_FLAG_MEANINGS, AeepNothingSentError, type AeepRepairCloseRequest, type AeepRepairFlagReason, type AeepRepairPullRequest, type AeepRepairPullRequestSource, type AeepRepairSink } from '../../gateway/aeep-pr-repair';
 import type { CommandRunner } from '../../lib/run-command';
 import { cliEnv } from '../../vcs/pull-request';
 
@@ -120,8 +120,11 @@ export function createGitHubAeepRepair(settings: GitHubAeepRepairSettings, runne
       if (!Number.isSafeInteger(request.number) || request.number < 1 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(request.expectedHeadSha)) return 'skipped-changed';
       const endpoint = `repos/${scope.repository}/pulls/${request.number}`;
       const unchanged = (p: z.infer<typeof pull>): boolean => p.head.sha === request.expectedHeadSha && (!request.requireDraft || p.draft);
-      const current = pull.parse(await api('GET', endpoint));
+      // A failure here is before any change: the job is told nothing was sent, and it tries again at the next run.
+      let current: z.infer<typeof pull>;
+      try { current = pull.parse(await api('GET', endpoint)); } catch { throw new AeepNothingSentError('the read before the close failed'); }
       if (current.state !== 'open' || !unchanged(current)) return 'skipped-changed';
+      // From here the close request is sent. A failure after this point means the answer may be lost, so it is an ordinary throw.
       const closed = pull.parse(await api('PATCH', endpoint, ['-f', 'state=closed']));
       if (closed.state !== 'closed') return 'skipped-changed';
       if (unchanged(closed)) return 'closed';

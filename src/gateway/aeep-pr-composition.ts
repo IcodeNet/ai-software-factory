@@ -6,6 +6,7 @@ import type { CommandRunner } from '../lib/run-command';
 import type { AeepPrObservationAuthority } from './aeep-pr-binding';
 import type { AeepPrEffectAuthority } from './aeep-pr-creation';
 import { selectAeepPrEntry, type AeepPrAttemptEntry } from './aeep-pr-entry';
+import { systemGatewayClock } from './aeep-pr-gateway';
 import { createAeepPrReconciliationHost } from './aeep-pr-reconciliation-host';
 import { wireAeepRepair, type AeepReconcileSource, type AeepReconcileTarget } from './aeep-pr-repair-wiring';
 
@@ -66,6 +67,7 @@ export interface AeepCompositionOptions {
   ledger: SqliteJobLedger | undefined;
   host: AeepGatewayHost | undefined;
   tickEveryMs: number;
+  /** The one clock. The gateway effect stamps its start and end times with it and the repair job reads it for the 10-minute window and the claim lease. Defaults to `Date.now`. */
   nowMs?: () => number;
   /** The start-up check retries an unreadable account only. Tests inject `sleep`; production uses the defaults. */
   startupRetry?: { attempts?: number; delaysMs?: readonly number[]; sleep?: (ms: number) => Promise<void> };
@@ -115,10 +117,11 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
   const observationAuthority = host.observationAuthority as AeepPrObservationAuthority;
   const observerSettings = { ...common, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, gatewayAuthorId: authorId, token: host.credentials.observer as string };
 
+  const nowMs = options.nowMs ?? ((): number => Date.now());
   let repair: ReturnType<typeof createGitHubAeepRepair>;
   let rawEntry: AeepPrAttemptEntry;
   try {
-    rawEntry = selectAeepPrEntry({ enabled: true, ledger, authority: host.creationAuthority as AeepPrEffectAuthority,
+    rawEntry = selectAeepPrEntry({ enabled: true, ledger, clock: { nowMs, after: systemGatewayClock.after }, authority: host.creationAuthority as AeepPrEffectAuthority,
       buildEffect: () => createGitHubAeepPrEffect({ ...common, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, token: host.credentials.effect as string }, runner) });
     repair = createGitHubAeepRepair({ ...common, gatewayAuthorId: authorId, flagGuideUrl: provider.flagGuideUrl, token: host.credentials.repair as string }, runner);
   } catch (error) {
@@ -159,7 +162,7 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
       try {
         job = wireAeepRepair({ enabled: true, ledger, pullRequests: repair.source, sink: repair.sink, reconcileSource,
           policy: { repository: provider.repository, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, gatewayAuthorId: authorId },
-          nowMs: options.nowMs, tickEveryMs: options.tickEveryMs, logger });
+          nowMs, tickEveryMs: options.tickEveryMs, logger });
         logger.info({ authorId }, 'AEEP repair credential matches the gateway author, so the repair job is registered');
       } catch (error) {
         logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'AEEP repair job could not be registered, so creation and repair stay blocked');

@@ -6,7 +6,7 @@ import { AEEP_STARTUP_CHECK_ATTEMPTS, AEEP_STARTUP_CHECK_BACKOFF_MS, composeAeep
 
 const logger = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
 
-function rig(opts: { enabled?: boolean; authorId?: number | undefined; host?: Partial<AeepGatewayHost> | 'none'; accountId?: number | undefined; noLedger?: boolean; startupRetry?: AeepCompositionOptions['startupRetry']; accountIds?: Array<number | undefined | 'throw'> } = {}) {
+function rig(opts: { enabled?: boolean; authorId?: number | undefined; host?: Partial<AeepGatewayHost> | 'none'; accountId?: number | undefined; noLedger?: boolean; startupRetry?: AeepCompositionOptions['startupRetry']; accountIds?: Array<number | undefined | 'throw'>; nowMs?: () => number } = {}) {
   const dispatch = makeDispatch();
   const ledger = new SqliteJobLedger(':memory:', { newId: () => 'job-1' });
   ledger.reserveAeepDispatch({ taskId: 'wire-task', fence: 1, key: dispatch.key, payloadSha256: dispatch.payloadSha256 });
@@ -26,7 +26,7 @@ function rig(opts: { enabled?: boolean; authorId?: number | undefined; host?: Pa
     creationAuthority, observationAuthority, orders, repairAccountId, ...opts.host };
   const log = logger();
   const result = composeAeepPrGateway({ enabled: 'enabled' in opts ? opts.enabled as boolean : true, gatewayAuthorId: 'authorId' in opts ? opts.authorId : BOT_ID,
-    ledger: opts.noLedger ? undefined : ledger, host, tickEveryMs: CHECK_EVERY_MS, logger: log,
+    ledger: opts.noLedger ? undefined : ledger, host, tickEveryMs: CHECK_EVERY_MS, logger: log, nowMs: opts.nowMs,
     // No real waiting in tests unless a test asks for it.
     startupRetry: opts.startupRetry ?? { sleep: async () => undefined } });
   return { dispatch, ledger, fake, orders, creationAuthority, observationAuthority, repairAccountId, host, log, result };
@@ -101,6 +101,14 @@ describe('AEEP composition with the switch on and a fake host', () => {
     expect(await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA)).toBe('unresolved');
     expect(r.fake.state.pull).toMatchObject({ draft: true });
     expect(r.repairAccountId).toHaveBeenCalledTimes(1);
+    r.result.stop();
+  });
+
+  it('should stamp the gateway effect with the one clock the repair job reads', async () => {
+    const r = rig({ nowMs: () => 1_700_000_000_000 });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA);
+    expect(r.ledger.readAeepEffect(r.dispatch.key)).toMatchObject({ startedAtMs: 1_700_000_000_000, endedAtMs: 1_700_000_000_000 });
     r.result.stop();
   });
 

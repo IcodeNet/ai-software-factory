@@ -655,10 +655,10 @@ describe('AEEP close claim', () => {
     const ledger = makeLedger();
     unresolved(ledger);
     const held = expectClaimed(claim(ledger));
-    expect(ledger.confirmAeepCloseClaim(held, PAST_WINDOW + 1, LEASE)).toBe(true);
-    expect(ledger.confirmAeepCloseClaim({ ...held, generation: 2 }, PAST_WINDOW + 1, LEASE)).toBe(false);
-    expect(ledger.confirmAeepCloseClaim({ ...held, pullRequestNumber: 13 }, PAST_WINDOW + 1, LEASE)).toBe(false);
-    expect(ledger.confirmAeepCloseClaim(held, PAST_WINDOW + LEASE, LEASE)).toBe(false);
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + 1, LEASE)).toBe(true);
+    expect(ledger.beginAeepClose({ ...held, generation: 2 }, PAST_WINDOW + 1, LEASE)).toBe(false);
+    expect(ledger.beginAeepClose({ ...held, pullRequestNumber: 13 }, PAST_WINDOW + 1, LEASE)).toBe(false);
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + LEASE, LEASE)).toBe(false);
   });
 
   it('should void the claim when a bind lands after it, so the holder may not close', () => {
@@ -667,7 +667,7 @@ describe('AEEP close claim', () => {
     const held = expectClaimed(claim(ledger));
     expect(ledger.bindAeepPullRequest({ ...intent, pullRequestNumber: 12 })).toBe('bound');
     expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ state: 'voided' });
-    expect(ledger.confirmAeepCloseClaim(held, PAST_WINDOW + 1, LEASE)).toBe(false);
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + 1, LEASE)).toBe(false);
     expect(ledger.completeAeepCloseClaim(held, PAST_WINDOW + 2)).toBe(false);
   });
 
@@ -685,7 +685,7 @@ describe('AEEP close claim', () => {
     const settle = { completed: () => ledger.completeAeepCloseClaim(held, PAST_WINDOW + 1), released: () => ledger.releaseAeepCloseClaim(held, PAST_WINDOW + 1),
       unconfirmed: () => ledger.markAeepCloseUnconfirmed(held, PAST_WINDOW + 1) }[state];
     expect(settle()).toBe(true);
-    expect(ledger.confirmAeepCloseClaim(held, PAST_WINDOW + 2, LEASE)).toBe(false);
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + 2, LEASE)).toBe(false);
   });
 
   it('should refuse the confirmation when the key is bound even if the bind did not void the claim', () => {
@@ -700,7 +700,7 @@ describe('AEEP close claim', () => {
       raw.prepare("UPDATE job_ledger SET dispatch_pr_binding_hash = 'x', dispatch_pr_identity_hash = 'y', dispatch_pr_number = 99 WHERE dispatch_key = ?").run(identity.key);
       raw.close();
       expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ state: 'held' });
-      expect(ledger.confirmAeepCloseClaim(held, PAST_WINDOW + 1, LEASE)).toBe(false);
+      expect(ledger.beginAeepClose(held, PAST_WINDOW + 1, LEASE)).toBe(false);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -711,7 +711,7 @@ describe('AEEP close claim', () => {
     const otherKey = createHash('sha256').update(JSON.stringify(['aeep-dispatch-v1', 'other-task', 1])).digest('hex');
     ledger.reserveAeepDispatch({ ...identity, taskId: 'other-task', key: otherKey });
     expect(ledger.bindAeepPullRequest({ ...intent, dispatchKey: otherKey, jobId: 'job-2', pullRequestNumber: 41 })).toBe('bound');
-    expect(ledger.confirmAeepCloseClaim(held, PAST_WINDOW + 1, LEASE)).toBe(true);
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + 1, LEASE)).toBe(true);
   });
 
   it('should refuse the confirmation when the number became bound to another job after the claim', () => {
@@ -721,7 +721,7 @@ describe('AEEP close claim', () => {
     const otherKey = createHash('sha256').update(JSON.stringify(['aeep-dispatch-v1', 'other-task', 1])).digest('hex');
     ledger.reserveAeepDispatch({ ...identity, taskId: 'other-task', key: otherKey });
     expect(ledger.bindAeepPullRequest({ ...intent, dispatchKey: otherKey, jobId: 'job-2', pullRequestNumber: 40 })).toBe('bound');
-    expect(ledger.confirmAeepCloseClaim(held, PAST_WINDOW + 1, LEASE)).toBe(false);
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + 1, LEASE)).toBe(false);
   });
 
   it('should let the holder complete once, and let a later claim on the same key take a new generation', () => {
@@ -742,7 +742,7 @@ describe('AEEP close claim', () => {
     expect(ledger.releaseAeepCloseClaim(first, PAST_WINDOW + 1)).toBe(true);
     const second = expectClaimed(claim(ledger, 12, PAST_WINDOW + 2));
     expect(second.generation).toBe(2);
-    expect(ledger.confirmAeepCloseClaim(first, PAST_WINDOW + 3, LEASE)).toBe(false);
+    expect(ledger.beginAeepClose(first, PAST_WINDOW + 3, LEASE)).toBe(false);
     expect(ledger.releaseAeepCloseClaim(first, PAST_WINDOW + 3)).toBe(false);
     expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ generation: 2, state: 'held' });
   });
@@ -754,6 +754,83 @@ describe('AEEP close claim', () => {
     expect(ledger.markAeepCloseUnconfirmed(held, PAST_WINDOW + 1)).toBe(true);
     expect(claim(ledger, 12, PAST_WINDOW + LEASE * 10)).toEqual({ kind: 'refused', reason: 'unconfirmed' });
     expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ state: 'unconfirmed' });
+  });
+
+  it('should void the stale held claim on another pull request when a takeover happens, so its old holder is refused everywhere', () => {
+    const ledger = makeLedger();
+    unresolved(ledger);
+    const stale = expectClaimed(claim(ledger, 12));
+    const taken = expectClaimed(claim(ledger, 13, PAST_WINDOW + LEASE));
+    expect(taken.generation).toBe(2);
+    expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ generation: 1, state: 'voided' });
+    // Same clock as the takeover, so only the voiding (not the lease) can be what refuses the old holder.
+    expect(ledger.beginAeepClose(stale, PAST_WINDOW + LEASE, LEASE)).toBe(false);
+    expect(ledger.completeAeepCloseClaim(stale, PAST_WINDOW + LEASE)).toBe(false);
+    expect(ledger.releaseAeepCloseClaim(stale, PAST_WINDOW + LEASE)).toBe(false);
+    expect(ledger.markAeepCloseUnconfirmed(stale, PAST_WINDOW + LEASE)).toBe(false);
+    expect(ledger.readAeepCloseClaim(identity.key, 13)).toMatchObject({ generation: 2, state: 'held' });
+  });
+
+  it('should leave a live claim alone when a claim is refused, and not touch it when another key is claimed', () => {
+    const ledger = makeLedger();
+    unresolved(ledger);
+    expectClaimed(claim(ledger, 12));
+    expect(claim(ledger, 13, PAST_WINDOW + LEASE - 1)).toEqual({ kind: 'refused', reason: 'live-claim' });
+    expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ state: 'held' });
+    expect(ledger.readAeepCloseClaim(identity.key, 13)).toBeUndefined();
+    const otherKey = createHash('sha256').update(JSON.stringify(['aeep-dispatch-v1', 'other-task', 1])).digest('hex');
+    ledger.reserveAeepDispatch({ ...identity, taskId: 'other-task', key: otherKey });
+    expect(ledger.startAeepPrEffect({ ...intent, dispatchKey: otherKey, jobId: 'job-2' }, 'other-task', 1, 1_000)).toBe('started');
+    ledger.endAeepPrEffect(otherKey, 2_000, 'completed');
+    expectClaimed(ledger.claimAeepClose(otherKey, 14, PAST_WINDOW + LEASE, WINDOW, LEASE));
+    expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ state: 'held' });
+  });
+
+  it('should move a claim to closing when the close begins, so the same key and pull request cannot begin again', () => {
+    const ledger = makeLedger();
+    unresolved(ledger);
+    const held = expectClaimed(claim(ledger));
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + 1, LEASE)).toBe(true);
+    expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ generation: 1, state: 'closing' });
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + 2, LEASE)).toBe(false);
+  });
+
+  it('should refuse a claim on the key while a claim is closing inside its lease', () => {
+    const ledger = makeLedger();
+    unresolved(ledger);
+    expect(ledger.beginAeepClose(expectClaimed(claim(ledger, 12)), PAST_WINDOW + 1, LEASE)).toBe(true);
+    expect(claim(ledger, 13, PAST_WINDOW + LEASE - 1)).toEqual({ kind: 'refused', reason: 'live-claim' });
+  });
+
+  it('should never take over a closing claim past its lease, and treat it as an unconfirmed close for that pull request', () => {
+    const ledger = makeLedger();
+    unresolved(ledger);
+    expect(ledger.beginAeepClose(expectClaimed(claim(ledger, 12)), PAST_WINDOW + 1, LEASE)).toBe(true);
+    expect(claim(ledger, 12, PAST_WINDOW + LEASE * 100)).toEqual({ kind: 'refused', reason: 'unconfirmed' });
+    expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ generation: 1, state: 'closing' });
+    // Another pull request on the key is still claimable, and the closing row is not voided by that takeover.
+    expectClaimed(claim(ledger, 13, PAST_WINDOW + LEASE * 100));
+    expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ state: 'closing' });
+  });
+
+  it.each(['completed', 'released', 'unconfirmed'] as const)('should let the holder settle a closing claim as %s', state => {
+    const ledger = makeLedger();
+    unresolved(ledger);
+    const held = expectClaimed(claim(ledger));
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + 1, LEASE)).toBe(true);
+    const settle = { completed: () => ledger.completeAeepCloseClaim(held, PAST_WINDOW + 2), released: () => ledger.releaseAeepCloseClaim(held, PAST_WINDOW + 2),
+      unconfirmed: () => ledger.markAeepCloseUnconfirmed(held, PAST_WINDOW + 2) }[state];
+    expect(settle()).toBe(true);
+    expect(ledger.readAeepCloseClaim(identity.key, 12)).toMatchObject({ state });
+  });
+
+  it('should let a closing claim that was released (nothing was sent) be claimed again at once', () => {
+    const ledger = makeLedger();
+    unresolved(ledger);
+    const held = expectClaimed(claim(ledger));
+    expect(ledger.beginAeepClose(held, PAST_WINDOW + 1, LEASE)).toBe(true);
+    expect(ledger.releaseAeepCloseClaim(held, PAST_WINDOW + 2)).toBe(true);
+    expect(expectClaimed(claim(ledger, 12, PAST_WINDOW + 3)).generation).toBe(2);
   });
 
   it('should keep a claim across a crash, refuse a second run inside the lease and let it take over after', () => {
@@ -770,8 +847,8 @@ describe('AEEP close claim', () => {
       expect(claim(restarted, 12, PAST_WINDOW + LEASE - 1)).toEqual({ kind: 'refused', reason: 'live-claim' });
       const taken = expectClaimed(claim(restarted, 12, PAST_WINDOW + LEASE));
       expect(taken.generation).toBe(2);
-      expect(restarted.confirmAeepCloseClaim(dead, PAST_WINDOW + LEASE + 1, LEASE)).toBe(false);
-      expect(restarted.confirmAeepCloseClaim(taken, PAST_WINDOW + LEASE + 1, LEASE)).toBe(true);
+      expect(restarted.beginAeepClose(dead, PAST_WINDOW + LEASE + 1, LEASE)).toBe(false);
+      expect(restarted.beginAeepClose(taken, PAST_WINDOW + LEASE + 1, LEASE)).toBe(true);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
