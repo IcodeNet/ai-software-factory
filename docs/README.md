@@ -33,6 +33,7 @@ Living docs for the AI Software Factory. Each page states only what the code doe
 - [architecture/standins.md](architecture/standins.md): the local model server, git sandbox, ticket sender and UI launcher used to test without a paid service. Start with `npm run standins`.
 - [architecture/risk-capture.md](architecture/risk-capture.md): the two-gate risk workflow, its taxonomy and privacy controls.
 - [architecture/aeep-pr-gateway.md](architecture/aeep-pr-gateway.md): the offline core of the AEEP pull-request gateway: fence, order of operations, revocation, the 10-minute window. Not mounted; creation stays off.
+- [architecture/aeep-pr-repair-job.md](architecture/aeep-pr-repair-job.md): the offline decision core of the AEEP detect-and-repair job for stray pull requests: its 15-minute interval, what it closes, flags or leaves, and its fail-safe rules.
 - [architecture/factory-definition.md](architecture/factory-definition.md): `factory.json`, one versioned definition of what the factory runs, its fields and the settings each fills. Checked by `definition validate`; the gateway reads it when `FACTORY_DEFINITION` names it.
 
 ### Decisions
