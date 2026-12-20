@@ -92,7 +92,7 @@ These come from the revision's `server/tools` and `basic/authorization` pages. M
 
 None of these is built in this change.
 
-1. **Move to an SDK release that implements `2026-07-28`** (closes M2, M3, M5, M8, m5, the unknown-tool rule and the `listChanged` note in one step). Needs its own decision on whether to keep serving `2025-11-25` clients, since a legacy client cannot reach a server that has dropped `initialize`. That decision would be an ADR.
+1. **Move to an SDK release that implements `2026-07-28`** (closes M2, M3, M5, M8, m5, the unknown-tool rule and the `listChanged` note in one step). Needs its own decision on whether to keep serving `2025-11-25` clients, since a legacy client cannot reach a server that has dropped `initialize`. That decision is proposed in [ADR 0142](../decisions/0142-mcp-protocol-revision-2026-07-28.md).
 2. Rate-limit tool calls in `readGateway`.
 3. Cap the size of a returned gateway body.
 4. Set `openWorldHint: false` on `waiting_on_you`, `metrics_summary` and `job_status`, and close the no-parameter schema. Both are small and safe; they are left out only to keep this change to tests and docs.
