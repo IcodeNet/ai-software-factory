@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { AeepDispatchReceipt, AeepReservation, AeepDispatchIdentity } from '../ledger/job-ledger';
+import { AEEP_MAX_FENCE, type AeepDispatchReceipt, type AeepReservation, type AeepDispatchIdentity } from '../ledger/job-ledger';
 import type { WorkItem } from '../ports/work-item';
 
 // Wire contract v1: canonical property order and hashing must match AEEP.
@@ -53,8 +53,10 @@ function parseWorkOrder(input: unknown): WorkOrderV1 {
 }
 function buildDispatch(input: unknown, lease: ExecutionLease): Dispatch {
   const order = parseWorkOrder(input);
-  if (lease.taskId !== order.taskId || typeof lease.workerId !== 'string' || !lease.workerId.trim() ||
-      !Number.isSafeInteger(lease.fence) || lease.fence < 1)
+  // The same two bounds as the ledger and the revocation check: a task id equal to its trimmed form, and a generation
+  // no larger than AEEP_MAX_FENCE. Otherwise a dispatch could be reserved that no revocation could ever name.
+  if (lease.taskId !== order.taskId || lease.taskId !== lease.taskId.trim() || typeof lease.workerId !== 'string' || !lease.workerId.trim() ||
+      !Number.isSafeInteger(lease.fence) || lease.fence < 1 || lease.fence > AEEP_MAX_FENCE)
     throw new Error('Invalid execution lease');
   // Generation identity is independent of payload. A changed payload for the same
   // task/fence must conflict, not create a second external dispatch.

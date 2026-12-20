@@ -99,6 +99,25 @@ export type AeepPrAttemptResult = 'reserved' | 'uncertain' | 'already-bound' | '
 
 export type AeepPrBindingResult = 'bound' | 'existing' | 'conflict' | 'missing';
 
+/** What the fence store says about a lease generation (ADR 0139 Decision 3, "Fence"). */
+export type AeepFenceStatus = 'ok' | 'stale' | 'revoked';
+
+/** The highest generation the fence accepts (2,147,483,647). The cap only bounds the number. A correctly signed
+ * message at exactly this value still revokes the task for good, because no later generation can exceed it. A
+ * message above it is refused as invalid. */
+export const AEEP_MAX_FENCE = 2_147_483_647;
+
+/** The revocation acknowledgement (ADR 0139 Decision 3, "Acknowledgement content"). It covers every generation the
+ * revocation reaches: an effect started at or below the revoked generation counts as possibly in flight. */
+export type AeepRevocationEffectState = 'no-effect-started' | 'effect-may-be-in-flight';
+
+export type AeepRevocationResult = { kind: 'revoked' | 'replayed'; effect: AeepRevocationEffectState };
+
+export type AeepEffectStartResult = 'started' | 'fenced' | 'conflict' | 'already-bound' | 'uncertain' | 'missing';
+
+/** Why the gateway's effect ended. Fixed vocabulary, so the column needs no redaction. */
+export type AeepEffectEndReason = 'completed' | 'revoked' | 'deadline' | 'failed' | 'authority-lost';
+
 export interface JobLedgerPort {
   /** Writes a `queued` row and returns its id. Throws when the write fails, so the caller can refuse the job. */
   record(key: string, input: JobRecordInput): string;
@@ -137,6 +156,25 @@ const SCHEMA = `
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS steering_notes_created ON steering_notes (created_at);
+  CREATE TABLE IF NOT EXISTS aeep_fence (
+    task_hash TEXT PRIMARY KEY,
+    highest_fence INTEGER NOT NULL,
+    revoked_through INTEGER NOT NULL DEFAULT 0
+  );
+  -- Spent nonces are kept for now; pruning those older than the message-age limit is owed.
+  CREATE TABLE IF NOT EXISTS aeep_revocation_nonce (
+    nonce_hash TEXT PRIMARY KEY,
+    seen_at_ms INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS aeep_effect (
+    dispatch_key TEXT PRIMARY KEY,
+    task_hash TEXT NOT NULL,
+    fence INTEGER NOT NULL,
+    job_id TEXT NOT NULL,
+    started_at_ms INTEGER NOT NULL,
+    ended_at_ms INTEGER,
+    end_reason TEXT
+  );
 `;
 
 /** Held rows with no newer row for the same key; the inner lookup uses `job_ledger_key`. Exported so a test can read its query plan. */
@@ -268,8 +306,8 @@ export class SqliteJobLedger implements JobLedgerPort {
 
   /** Internal reservation only. The authenticated fenced ingress must validate the order and its digest before calling this method. */
   reserveAeepDispatch(input: AeepDispatchIdentity): AeepReservation {
-    if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128 ||
-        !Number.isSafeInteger(input.fence) || input.fence < 1 ||
+    if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128 || input.taskId !== input.taskId.trim() ||
+        !Number.isSafeInteger(input.fence) || input.fence < 1 || input.fence > AEEP_MAX_FENCE ||
         typeof input.payloadSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(input.payloadSha256)) throw new Error('Invalid dispatch identity');
     const hash = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
     const expectedKey = hash(JSON.stringify(['aeep-dispatch-v1', input.taskId, input.fence]));
@@ -349,6 +387,110 @@ export class SqliteJobLedger implements JobLedgerPort {
         .run(prIdentity, binding, input.jobId).changes;
       return changed === 1 ? 'bound' : 'conflict';
     }).immediate();
+  }
+
+  private aeepHash(value: unknown): string {
+    return createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value), 'utf8').digest('hex');
+  }
+
+  private aeepTaskHash(taskId: string): string {
+    if (typeof taskId !== 'string' || !taskId.trim() || taskId !== taskId.trim() || taskId.length > 128) throw new Error('Invalid task identity');
+    return this.aeepHash(['aeep-task-v1', taskId]);
+  }
+
+  private static checkFence(fence: number): void {
+    if (!Number.isSafeInteger(fence) || fence < 1 || fence > AEEP_MAX_FENCE) throw new Error('Invalid fence');
+  }
+
+  /** Pure read of the monotonic fence (ADR 0139 Decision 3, "Fence"): `stale` is lower than the highest generation
+   * seen, `revoked` is at or below the highest revoked one. Never writes, so a re-read between calls cannot move it. */
+  readAeepFence(taskId: string, fence: number): AeepFenceStatus {
+    SqliteJobLedger.checkFence(fence);
+    return this.fenceStatus(this.aeepTaskHash(taskId), fence);
+  }
+
+  private fenceStatus(taskHash: string, fence: number): AeepFenceStatus {
+    const row = this.db.prepare<[string], { highest_fence: number; revoked_through: number }>(
+      'SELECT highest_fence, revoked_through FROM aeep_fence WHERE task_hash = ?').get(taskHash);
+    if (row === undefined) return 'ok';
+    if (fence <= row.revoked_through) return 'revoked';
+    return fence < row.highest_fence ? 'stale' : 'ok';
+  }
+
+  /** Records a grant. It can only raise the highest generation seen. It never lowers it and never clears a
+   * revocation, so a late or replayed grant is refused (ADR 0139 Decision 3, "Fence"). The gateway does not call
+   * it: it is the intake that AEEP's lease handling will use (owed), and only the tests call it today. */
+  observeAeepGrant(taskId: string, fence: number): AeepFenceStatus {
+    SqliteJobLedger.checkFence(fence);
+    const taskHash = this.aeepTaskHash(taskId);
+    return this.db.transaction((): AeepFenceStatus => {
+      const status = this.fenceStatus(taskHash, fence);
+      if (status === 'ok') this.raiseFence(taskHash, fence, 0);
+      return status;
+    }).immediate();
+  }
+
+  private raiseFence(taskHash: string, highest: number, revokedThrough: number): void {
+    this.db.prepare(`INSERT INTO aeep_fence (task_hash, highest_fence, revoked_through) VALUES (?, ?, ?)
+      ON CONFLICT (task_hash) DO UPDATE SET highest_fence = MAX(highest_fence, excluded.highest_fence),
+      revoked_through = MAX(revoked_through, excluded.revoked_through)`).run(taskHash, highest, revokedThrough);
+  }
+
+  /** The acknowledged revocation write: one immediate transaction that raises the fence, spends the nonce and
+   * reads whether an effect for generation N's key may have started. The raise is applied on every authenticated
+   * message, because it is monotonic and so repeating it is harmless; the nonce only sets the `replayed` flag. A
+   * nonce reused for another task or generation therefore still revokes. The caller must have authenticated the
+   * message already. */
+  revokeAeepFence(taskId: string, fence: number, nonce: string, nowMs: number): AeepRevocationResult {
+    SqliteJobLedger.checkFence(fence);
+    if (typeof nonce !== 'string' || !nonce.trim() || nonce.length > 256) throw new Error('Invalid nonce');
+    const taskHash = this.aeepTaskHash(taskId);
+    return this.db.transaction((): AeepRevocationResult => {
+      const nonceHash = this.aeepHash(['aeep-revocation-nonce-v1', nonce]);
+      const replay = this.db.prepare('SELECT 1 FROM aeep_revocation_nonce WHERE nonce_hash = ?').get(nonceHash) !== undefined;
+      if (!replay) this.db.prepare('INSERT INTO aeep_revocation_nonce (nonce_hash, seen_at_ms) VALUES (?, ?)').run(nonceHash, nowMs);
+      this.raiseFence(taskHash, fence, fence);
+      // Any started marker for the task at or below the revoked generation counts, whether the gateway's effect row or
+      // the one-shot attempt marker: the ledger keeps one dispatch row per task, and only the read-only observer can
+      // show the effect did not land.
+      const started = this.db.prepare('SELECT 1 FROM aeep_effect WHERE task_hash = ? AND fence <= ?').get(taskHash, fence) !== undefined ||
+        this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_task_hash = ? AND dispatch_fence <= ? AND dispatch_pr_attempt_hash IS NOT NULL').get(taskHash, fence) !== undefined;
+      return { kind: replay ? 'replayed' : 'revoked', effect: started ? 'effect-may-be-in-flight' : 'no-effect-started' };
+    }).immediate();
+  }
+
+  /** Check the fence, then record "started" (ADR 0139 Decision 3, "Started, then mint"), in one immediate
+   * transaction. The fence is copied into the effect row. Nothing is recorded when the fence is refused. */
+  startAeepPrEffect(input: AeepPrIntent, taskId: string, fence: number, nowMs: number): AeepEffectStartResult {
+    SqliteJobLedger.checkFence(fence);
+    const taskHash = this.aeepTaskHash(taskId);
+    return this.db.transaction((): AeepEffectStartResult => {
+      const row = this.db.prepare<[string, string], { dispatch_fence: number | null; dispatch_task_hash: string | null }>(
+        'SELECT dispatch_fence, dispatch_task_hash FROM job_ledger WHERE id = ? AND dispatch_key = ?').get(input.jobId, input.dispatchKey);
+      if (!row || row.dispatch_fence !== fence || row.dispatch_task_hash !== taskHash ||
+          input.dispatchKey !== this.aeepHash(['aeep-dispatch-v1', taskId, fence])) return 'missing';
+      if (this.fenceStatus(taskHash, fence) !== 'ok') return 'fenced';
+      const reservation = this.reserveAeepPrAttempt(input);
+      if (reservation !== 'reserved') return reservation;
+      this.raiseFence(taskHash, fence, 0);
+      this.db.prepare('INSERT INTO aeep_effect (dispatch_key, task_hash, fence, job_id, started_at_ms) VALUES (?, ?, ?, ?, ?)')
+        .run(input.dispatchKey, taskHash, fence, input.jobId, nowMs);
+      return 'started';
+    }).immediate();
+  }
+
+  /** Marks the gateway's calls as ended. It does not say the effect failed or landed: the outcome stays unresolved. */
+  endAeepPrEffect(dispatchKey: string, nowMs: number, reason: AeepEffectEndReason): void {
+    this.db.prepare('UPDATE aeep_effect SET ended_at_ms = ?, end_reason = ? WHERE dispatch_key = ? AND ended_at_ms IS NULL')
+      .run(nowMs, reason, dispatchKey);
+  }
+
+  /** Test and inspection read: the fence copied into the effect row, with how it ended. */
+  readAeepEffect(dispatchKey: string): { fence: number; startedAtMs: number; endedAtMs?: number; endReason?: AeepEffectEndReason } | undefined {
+    const row = this.db.prepare<[string], { fence: number; started_at_ms: number; ended_at_ms: number | null; end_reason: AeepEffectEndReason | null }>(
+      'SELECT fence, started_at_ms, ended_at_ms, end_reason FROM aeep_effect WHERE dispatch_key = ?').get(dispatchKey);
+    return row === undefined ? undefined : { fence: row.fence, startedAtMs: row.started_at_ms,
+      ...(row.ended_at_ms === null ? {} : { endedAtMs: row.ended_at_ms }), ...(row.end_reason === null ? {} : { endReason: row.end_reason }) };
   }
 
   /** No ticket payload or internal error text is returned. */
