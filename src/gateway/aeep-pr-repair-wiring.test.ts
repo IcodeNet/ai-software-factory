@@ -37,59 +37,42 @@ describe('AEEP repair ledger reader', () => {
 });
 
 describe('AEEP repair reconciler', () => {
-  const now = 100 * 60 * 1000;
   const dispatch = makeDispatch();
   const other = makeDispatch('other-task');
   const target = (d = dispatch) => ({ dispatch: d, jobId: 'j', headSha: HEAD_SHA });
-  const unresolved = (d = dispatch) => ({ key: d.key, state: 'unresolved' as const, sinceMs: now - 11 * 60 * 1000 });
-  const ledgerWith = (...jobs: ReturnType<typeof unresolved>[]) => ({ listAeepRepairJobs: () => jobs });
-  const make = (results: Record<string, AeepPrReconcileResult | 'throw'>, targets = [target()], ledger = ledgerWith(unresolved())) =>
+  const make = (results: Record<string, AeepPrReconcileResult | 'throw'>, targets = [target()]) =>
     createAeepRepairReconciler({ pending: async () => targets, reconcile: async t => {
       const result = results[parseAeepDispatch(t.dispatch).key] ?? 'unresolved';
       if (result === 'throw') throw new Error('x');
       return result;
-    } }, ledger, () => now);
+    } });
 
-  it('should confirm when every look completed a read, whether or not it bound', async () => {
-    for (const result of ['bound', 'existing', 'conflict', 'missing', 'unresolved'] as const)
-      expect(await make({ [dispatch.key]: result }).reconcile()).toBe(true);
+  it('should include a key whose look completed a read, whether or not it bound', async () => {
+    for (const result of ['bound', 'existing', 'unresolved'] as const)
+      expect([...await make({ [dispatch.key]: result }).reconcile()]).toEqual([dispatch.key]);
   });
 
-  it('should not confirm when a look could not read, was denied, threw or answered something unknown', async () => {
-    expect(await make({ [dispatch.key]: 'unreadable' }).reconcile()).toBe(false);
-    expect(await make({ [dispatch.key]: 'denied' }).reconcile()).toBe(false);
-    expect(await make({ [dispatch.key]: 'throw' }).reconcile()).toBe(false);
-    expect(await make({ [dispatch.key]: 'surprise' as unknown as 'bound' }).reconcile()).toBe(false);
+  it('should leave out a key whose look could not read, was denied, threw or answered something unknown', async () => {
+    for (const result of ['unreadable', 'denied', 'throw', 'surprise'] as const)
+      expect((await make({ [dispatch.key]: result as AeepPrReconcileResult }).reconcile()).size).toBe(0);
   });
 
-  it('should still look at every target after one could not be read', async () => {
-    const reconcile = vi.fn(async (t: { dispatch: unknown }) => (parseAeepDispatch(t.dispatch).key === dispatch.key ? 'unreadable' as const : 'bound' as const));
-    const reconciler = createAeepRepairReconciler({ pending: async () => [target(), target(other)], reconcile }, ledgerWith(), () => now);
-    expect(await reconciler.reconcile()).toBe(false);
+  it('should leave out a key whose look found the ledger inconsistent (conflict or missing)', async () => {
+    expect((await make({ [dispatch.key]: 'conflict' }).reconcile()).size).toBe(0);
+    expect((await make({ [dispatch.key]: 'missing' }).reconcile()).size).toBe(0);
+  });
+
+  it('should still look at every target after one could not be read, and keep the ones that completed', async () => {
+    const reconcile = vi.fn(async (t: { dispatch: unknown }) => (parseAeepDispatch(t.dispatch).key === dispatch.key ? 'denied' as const : 'bound' as const));
+    const looked = await createAeepRepairReconciler({ pending: async () => [target(), target(other)], reconcile }).reconcile();
     expect(reconcile).toHaveBeenCalledTimes(2);
+    expect([...looked]).toEqual([other.key]);
   });
 
-  it('should not confirm when the list of pending targets is empty but a key is unresolved past the window', async () => {
-    expect(await make({}, []).reconcile()).toBe(false);
-  });
-
-  it('should confirm an empty list when no key is unresolved past the window', async () => {
-    expect(await make({}, [], ledgerWith()).reconcile()).toBe(true);
-    expect(await make({}, [], { listAeepRepairJobs: () => [{ ...unresolved(), sinceMs: now - 60_000 }] }).reconcile()).toBe(true);
-  });
-
-  it('should not confirm when an unresolved key past the window is missing from the pending list', async () => {
-    expect(await make({}, [target()], ledgerWith(unresolved(), unresolved(other))).reconcile()).toBe(false);
-    expect(await make({}, [target(), target(other)], ledgerWith(unresolved(), unresolved(other))).reconcile()).toBe(true);
-  });
-
-  it('should not confirm when the ledger cannot be read or the pending list cannot be produced', async () => {
-    expect(await make({}, [target()], { listAeepRepairJobs: () => { throw new Error('locked'); } }).reconcile()).toBe(false);
-    expect(await createAeepRepairReconciler({ pending: async () => { throw new Error('x'); }, reconcile: async () => 'bound' }, ledgerWith(), () => now).reconcile()).toBe(false);
-  });
-
-  it('should not confirm a target whose dispatch cannot be parsed', async () => {
-    expect(await make({}, [{ dispatch: { nonsense: true } as unknown as ReturnType<typeof makeDispatch>, jobId: 'j', headSha: HEAD_SHA }], ledgerWith()).reconcile()).toBe(false);
+  it('should return an empty set when the pending list is empty or cannot be produced, and for a dispatch that cannot be parsed', async () => {
+    expect((await make({}, []).reconcile()).size).toBe(0);
+    expect((await createAeepRepairReconciler({ pending: async () => { throw new Error('x'); }, reconcile: async () => 'bound' }).reconcile()).size).toBe(0);
+    expect((await make({}, [{ dispatch: { nonsense: true } as unknown as ReturnType<typeof makeDispatch>, jobId: 'j', headSha: HEAD_SHA }]).reconcile()).size).toBe(0);
   });
 });
 
@@ -105,6 +88,15 @@ describe('AEEP repair wiring switch and logging', () => {
     expect(list).not.toHaveBeenCalled();
     expect(() => wireAeepRepair({ ...base, enabled: false, tickEveryMs: 1, pullRequests: { listOpenAeepPullRequests: list }, logger: { warn: vi.fn() } })).not.toThrow();
   });
+
+  it.each([[true, 1], ['true', 0], [1, 0], ['yes', 0], [{}, 0], [[], 0], [null, 0], [undefined, 0], [0, 0], ['', 0]])(
+    'should register the job only for the boolean true, not for %j', async (enabled, listed) => {
+      const list = vi.fn(async () => []);
+      const wired = wireAeepRepair({ ...base, enabled: enabled as unknown as boolean, pullRequests: { listOpenAeepPullRequests: list }, logger: { warn: vi.fn() } });
+      await wired.tick();
+      expect(list).toHaveBeenCalledTimes(listed);
+      wired.stop();
+    });
 
   it('should run the job on the tick when the switch is on', async () => {
     const list = vi.fn(async () => []);
@@ -133,5 +125,39 @@ describe('AEEP repair wiring switch and logging', () => {
     await wired.tick();
     expect(warn).toHaveBeenCalledWith({ failed: [4] }, 'AEEP repair could not finish some pull requests');
     wired.stop();
+  });
+});
+
+describe('AEEP repair wiring: a key that crosses the window after the observer ran', () => {
+  const dispatch = makeDispatch();
+  const startedAt = 7_000_000;
+  const minute = 60_000;
+  const genuine = { number: 12, state: 'open', draft: true, headSha: 'c'.repeat(40), author: { id: 9001, type: 'Bot', login: 'gateway[bot]' },
+    base: { ref: 'main', repositoryId: 123, repository: REPO }, head: { ref: 'aeep/' + dispatch.key, repositoryId: 123, repository: REPO } };
+  const run = async (pendingKeys: 'none' | 'looked') => {
+    // The clock reads 9 minutes 59 seconds while the observer works and 10 minutes 1 second once it has finished.
+    let observed = false;
+    const nowMs = () => startedAt + (observed ? 10 * minute + 1_000 : 9 * minute + 59_000);
+    const close = vi.fn(async () => 'closed' as const);
+    const flag = vi.fn(async () => undefined);
+    const wired = wireAeepRepair({ enabled: true, ledger: { listAeepRepairJobs: () => [{ key: dispatch.key, state: 'unresolved', sinceMs: startedAt }] },
+      pullRequests: { listOpenAeepPullRequests: async () => [genuine] }, sink: { close, reopen: async () => true, flag }, nowMs,
+      reconcileSource: { pending: async () => { observed = true; return pendingKeys === 'none' ? [] : [{ dispatch, jobId: 'j', headSha: HEAD_SHA }]; }, reconcile: async () => 'unresolved' },
+      policy: { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 }, tickEveryMs: CHECK_EVERY_MS, logger: { warn: vi.fn() } });
+    await wired.tick();
+    wired.stop();
+    return { close, flag };
+  };
+
+  it('should leave the pull request open and flag it when the pending list is empty', async () => {
+    const { close, flag } = await run('none');
+    expect(close).not.toHaveBeenCalled();
+    expect(flag).toHaveBeenCalledWith(12, 'reconcile-not-confirmed');
+  });
+
+  it('should close it once the observer really did look at that key', async () => {
+    const { close, flag } = await run('looked');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(flag).not.toHaveBeenCalled();
   });
 });

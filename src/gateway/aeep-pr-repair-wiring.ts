@@ -1,4 +1,4 @@
-import { AEEP_PR_REPAIR_INTERVAL_MS, startAeepPrRepairJob, unresolvedKeysPastWindow, type AeepRepairJobDeps, type AeepRepairLedgerReader,
+import { AEEP_PR_REPAIR_INTERVAL_MS, startAeepPrRepairJob, type AeepRepairJobDeps, type AeepRepairLedgerReader,
   type AeepRepairLedgerSnapshot, type AeepRepairPolicy, type AeepRepairPullRequestSource, type AeepRepairReconciler,
   type AeepRepairScheduler, type AeepRepairSink } from './aeep-pr-repair';
 import type { SqliteJobLedger } from '../ledger/job-ledger';
@@ -45,35 +45,31 @@ export interface AeepReconcileSource {
   reconcile(target: AeepReconcileTarget, signal?: AbortSignal): Promise<AeepPrReconcileResult>;
 }
 
-/** The answers that mean the read completed. `unresolved` is "read, and nothing matched"; `unreadable` and `denied` are not. */
-const COMPLETED_LOOKS: ReadonlySet<string> = new Set(['bound', 'existing', 'conflict', 'missing', 'unresolved']);
+/** The answers that mean the read completed and the ledger is consistent. `unresolved` is "read, and nothing matched".
+ * `unreadable` and `denied` are not completed reads, and `conflict` (a match the ledger refused to record) and `missing`
+ * (no such job in the ledger) mean something is inconsistent, so none of those counts. */
+const COMPLETED_LOOKS: ReadonlySet<string> = new Set(['bound', 'existing', 'unresolved']);
 
 /**
- * True only when both hold, so the job may close a stray as `unresolved-after-window`:
- * (a) every pending target was looked at and each look completed a read. `unreadable` (a failed request, an expired
- *     credential, a timeout, a full page, a read still pending), `denied`, a throw and any unknown answer do not count;
- * (b) every ledger key that is `unresolved` past the window is one of those targets. An empty or incomplete list of
- *     targets therefore never confirms.
- * The ledger is read after the looks, on the job's clock. Anything else returns false and the job flags instead of closing.
+ * Returns the ledger keys whose look completed a read. The job closes an `unresolved` stray only for a key in this set,
+ * so an empty or short pending list, a key that was never looked at and one refused look each affect only their own
+ * keys, and a key that crosses the window after this runs is still never closed unlooked. A target that is looked at
+ * fails alone: every target is still looked at, so the ones that can bind do.
  */
-export function createAeepRepairReconciler(source: AeepReconcileSource, ledger: Pick<SqliteJobLedger, 'listAeepRepairJobs'>,
-  nowMs: () => number): AeepRepairReconciler {
-  return { async reconcile(): Promise<boolean> {
+export function createAeepRepairReconciler(source: AeepReconcileSource): AeepRepairReconciler {
+  return { async reconcile(): Promise<ReadonlySet<string>> {
+    const looked = new Set<string>();
     try {
       const targets = await source.pending();
-      if (!Array.isArray(targets)) return false;
-      const looked = new Set<string>();
-      let complete = true;
-      // Every target is still looked at after a failure, so the ones that can bind do.
+      if (!Array.isArray(targets)) return new Set();
       for (const target of targets) {
         try {
           const key = parseAeepDispatch(target.dispatch).key;
-          if (COMPLETED_LOOKS.has(await source.reconcile(target))) looked.add(key); else complete = false;
-        } catch { complete = false; }
+          if (COMPLETED_LOOKS.has(await source.reconcile(target))) looked.add(key);
+        } catch { /* this key is not looked at */ }
       }
-      if (!complete) return false;
-      return unresolvedKeysPastWindow(ledger.listAeepRepairJobs(), nowMs()).every(key => looked.has(key));
-    } catch { return false; }
+    } catch { /* nothing more was looked at */ }
+    return looked;
   } };
 }
 
@@ -83,7 +79,7 @@ export interface AeepRepairWiringOptions {
   ledger: Pick<SqliteJobLedger, 'listAeepRepairJobs'>;
   pullRequests: AeepRepairPullRequestSource;
   sink: AeepRepairSink;
-  /** Where the observer's pending dispatches come from. The wiring builds the reconciler from it and the ledger, so the coverage check cannot be skipped. */
+  /** Where the observer's pending dispatches come from. The wiring builds the reconciler from it, and the plan closes only for keys it looked at, so the coverage check cannot be skipped. */
   reconcileSource: AeepReconcileSource;
   policy: AeepRepairJobDeps['policy'];
   nowMs?: () => number;
@@ -102,8 +98,8 @@ export function wireAeepRepair(options: AeepRepairWiringOptions): { tick: () => 
   const nowMs = options.nowMs ?? (() => Date.now());
   const job = startAeepPrRepairJob(scheduler, {
     ledger: createLedgerRepairReader(options.ledger), pullRequests: options.pullRequests, sink: options.sink,
-    reconcile: createAeepRepairReconciler(options.reconcileSource, options.ledger, nowMs),
-    policy: options.policy satisfies Omit<AeepRepairPolicy, 'nowMs' | 'reconcileSucceeded'>, nowMs,
+    reconcile: createAeepRepairReconciler(options.reconcileSource),
+    policy: options.policy satisfies Omit<AeepRepairPolicy, 'nowMs' | 'reconciledKeys'>, nowMs,
   }, result => {
     if (result.outcome === 'listing-failed') options.logger.warn({ reconciled: result.reconciled }, 'AEEP repair could not list pull requests, so it did nothing this run');
     if (result.failed.length > 0) options.logger.warn({ failed: result.failed }, 'AEEP repair could not finish some pull requests');

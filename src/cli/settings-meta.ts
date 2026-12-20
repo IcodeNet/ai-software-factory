@@ -82,7 +82,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
   VCS_ORG_URL: { group: 'vcs', type: 'url', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Organisation URL.' },
   VCS_PROJECT: { group: 'vcs', type: 'string', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Project name.' },
   VCS_REPOSITORY: { group: 'vcs', type: 'string', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Repository name.' },
-  AEEP_PR_GATEWAY_ENABLED: { group: 'vcs', type: 'boolean', description: 'False (default) keeps AEEP pull-request creation blocked. True lets the gateway open draft pull requests; keep it false until the required gateway check and the ruleset exist.' },
+  AEEP_PR_GATEWAY_ENABLED: { group: 'vcs', type: 'boolean', description: 'False (default) keeps AEEP pull-request creation blocked. Nothing reads this switch in production yet, so turning it on changes nothing today. True will let the gateway open draft pull requests; keep it false until the required gateway check and the ruleset exist.' },
 
   EVENTS_READ_TOKEN: { group: 'events', type: 'string', secret: true, description: 'Turns on the read-only event routes; differs from WEBHOOK_SECRET.' },
   EVENTS_RETENTION_DAYS: { group: 'events', type: 'integer', description: 'Run events older than this are purged at startup and every JOB_LEDGER_PURGE_HOURS.' },

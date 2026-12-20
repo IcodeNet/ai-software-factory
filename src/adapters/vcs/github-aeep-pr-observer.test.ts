@@ -120,7 +120,8 @@ describe('Pinned provider PR observer', () => {
     ['a short base commit', { base: { ...pr.base, sha: 'abc' } }],
   ])('should never bind a gateway pull request with %s', async (_name, broken) => {
     const runner = vi.fn<CommandRunner>().mockResolvedValue(response([{ ...pr, ...broken }]));
-    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBeUndefined();
+    // The one gateway pull request cannot be read in full, so nothing can be said: unreadable, never "found nothing".
+    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBe('unreadable');
     runner.mockResolvedValueOnce(response([{ ...pr, ...broken }, { ...pr, number: 15 }]));
     expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBeUndefined();
   });

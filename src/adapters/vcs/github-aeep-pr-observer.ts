@@ -68,7 +68,8 @@ export function createGitHubAeepPrObserver(settings: GitHubAeepObserverSettings,
         });
         if (mine.length !== 1) return undefined;
         const strict = observation.safeParse(mine[0]);
-        if (!strict.success) return undefined;
+        // The one gateway pull request could not be read in full, so nothing can be said about it: not "found nothing".
+        if (!strict.success) return 'unreadable';
         const pr = strict.data;
         if (pr.base.repo.id !== scope.repositoryId || pr.head.repo.id !== scope.repositoryId ||
             pr.base.repo.full_name !== scope.repository || pr.head.repo.full_name !== scope.repository ||

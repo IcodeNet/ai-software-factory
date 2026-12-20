@@ -76,10 +76,12 @@ export interface AeepRepairPolicy {
   /** The current time on the same clock as the ledger's `sinceMs`. */
   nowMs: number;
   /**
-   * True only when the read-only observer ran successfully in this run before the ledger was read, so a lost
-   * acknowledgement has had its chance to bind. Without it, an `unresolved` key past the window is flagged, not closed.
+   * The ledger keys the read-only observer looked at in this run, each with a completed read, so a lost acknowledgement
+   * has had its chance to bind. An `unresolved` key past the window is closed only when it is in this set; any other key
+   * is flagged. The check is per key, so it holds even when a key crosses the window, or turns `unresolved`, after the
+   * observer ran. Absent means no key was looked at.
    */
-  reconcileSucceeded?: boolean;
+  reconciledKeys?: ReadonlySet<string>;
 }
 
 export type AeepRepairCloseReason = 'foreign-author' | 'duplicate-of-bound' | 'revoked-or-cancelled' | 'unresolved-after-window';
@@ -89,7 +91,7 @@ export type AeepRepairFlagReason =
   | 'bound-but-revoked' | 'bound-number-missing' | 'started-past-window' | 'unresolved-time-unknown'
   | 'ledger-ambiguous' | 'inconsistent-listing' | 'unknown-state' | 'close-cap-exceeded'
   | 'bound-elsewhere' | 'invalid-head-sha' | 'malformed-pull-request' | 'reconcile-not-confirmed'
-  | 'foreign-author-key-active' | 'reopen-failed';
+  | 'foreign-author-key-active' | 'reopen-failed' | 'close-unconfirmed';
 
 /** What each flag means, in plain English. The sink writes this into the comment so a reader needs no code table. */
 export const AEEP_REPAIR_FLAG_MEANINGS: Readonly<Record<AeepRepairFlagReason, string>> = {
@@ -109,9 +111,10 @@ export const AEEP_REPAIR_FLAG_MEANINGS: Readonly<Record<AeepRepairFlagReason, st
   'bound-elsewhere': 'The gateway record says this is a real pull request, so the job will not close it. Check the ledger and the bot account setting.',
   'invalid-head-sha': 'The head commit id is not a full commit id, so the job will not close it. Check the pull request.',
   'malformed-pull-request': 'The code host sent this pull request in a shape the job could not read, so it was left alone. Look at it by hand.',
-  'reconcile-not-confirmed': 'The read-only check that matches lost answers to pull requests did not finish cleanly, so the job closed nothing. Fix that check; the next run closes this pull request if it is still a stray.',
+  'reconcile-not-confirmed': 'The read-only check that matches lost answers to pull requests did not complete a read for this pull request\'s branch, so the job left it open. The next run closes it if the check then completes and it is still a stray.',
   'foreign-author-key-active': 'Another author opened this pull request on a branch the gateway still treats as live. First check the gateway bot account setting. If it is right, this is a stray: close it by hand or withdraw the request so the next run closes it.',
   'reopen-failed': 'The job closed this pull request and then found it should stay open, but could not open it again. Reopen it by hand if it is genuine.',
+  'close-unconfirmed': 'The job asked for this pull request to be closed, but then could not confirm what happened: either the answer to the close request was lost, or the gateway record could not be read afterwards to check that the pull request is not the genuine one. It may be closed. Look at it, and reopen it if it is genuine.',
 };
 
 export type AeepRepairLeaveReason = 'not-open' | 'not-aeep-head' | 'bound-genuine' | 'in-flight-window' | 'unresolved-within-window';
@@ -274,8 +277,8 @@ function planGatewayPullRequest(pr: AeepRepairPullRequest, index: LedgerIndex | 
       const age = windowAge(job, policy.nowMs);
       if (age === undefined) return flag('unresolved-time-unknown');
       if (age < AEEP_PR_UNRESOLVED_WINDOW_MS) return { kind: 'leave', number: pr.number, reason: 'unresolved-within-window' };
-      // The observer must have had its chance to bind this very pull request before the job closes it.
-      return policy.reconcileSucceeded === true ? close('unresolved-after-window') : flag('reconcile-not-confirmed');
+      // The observer must have completed a read for this very key before the job closes its pull request.
+      return policy.reconciledKeys?.has(key) === true ? close('unresolved-after-window') : flag('reconcile-not-confirmed');
     }
     default:
       return flag('unknown-state');
@@ -290,18 +293,6 @@ export function windowAge(job: AeepRepairJobView, nowMs: number): number | undef
   const since = job.sinceMs;
   if (typeof since !== 'number' || !Number.isFinite(since) || since <= 0 || !Number.isFinite(nowMs) || since > nowMs) return undefined;
   return nowMs - since;
-}
-
-/**
- * The ledger keys the job could close as `unresolved-after-window` at `nowMs`: every `unresolved` key whose age is at
- * least the window or cannot be told. The reconciler must have looked at each of them before it confirms.
- */
-export function unresolvedKeysPastWindow(jobs: readonly AeepRepairJobView[], nowMs: number): string[] {
-  return jobs.filter(job => {
-    if (job.state !== 'unresolved') return false;
-    const age = windowAge(job, nowMs);
-    return age === undefined || age >= AEEP_PR_UNRESOLVED_WINDOW_MS;
-  }).map(job => job.key);
 }
 
 function capCloses(plan: AeepRepairPlan): AeepRepairPlan {
@@ -334,11 +325,12 @@ export interface AeepRepairLedgerReader { read(): Promise<AeepRepairLedgerSnapsh
 export interface AeepRepairPullRequestSource { listOpenAeepPullRequests(): Promise<readonly AeepRepairPullRequest[]> }
 
 /**
- * Runs the read-only observer so that a lost acknowledgement binds before the job repairs. Returns true only when every
- * look completed a read ("could not read" is not "found nothing") and every `unresolved` key past the window was looked
- * at. A throw or false means "not confirmed".
+ * Runs the read-only observer so that a lost acknowledgement binds before the job repairs. Returns the ledger keys it
+ * looked at, each with a completed read ("could not read" is not "found nothing"; a refused, inconsistent or failed look
+ * leaves its key out). The job closes an `unresolved` stray only for a key in this set. A throw, or anything that is not
+ * a set, means no key was looked at.
  */
-export interface AeepRepairReconciler { reconcile(): Promise<boolean> }
+export interface AeepRepairReconciler { reconcile(): Promise<ReadonlySet<string>> }
 
 export interface AeepRepairCloseRequest {
   number: number;
@@ -366,9 +358,9 @@ export interface AeepRepairJobDeps {
   ledger: AeepRepairLedgerReader;
   pullRequests: AeepRepairPullRequestSource;
   sink: AeepRepairSink;
-  /** Runs before the listing and the ledger read. Missing or failed means `unresolved-after-window` is flagged. */
+  /** Runs before the listing and the ledger read. Missing or failed means no key was looked at, so `unresolved-after-window` is flagged. */
   reconcile?: AeepRepairReconciler;
-  policy: Omit<AeepRepairPolicy, 'nowMs' | 'reconcileSucceeded'>;
+  policy: Omit<AeepRepairPolicy, 'nowMs' | 'reconciledKeys'>;
   nowMs: () => number;
 }
 
@@ -385,9 +377,13 @@ export interface AeepRepairRunResult {
 /** Reconcile first, then repair: the job closes only what reconciliation could not bind. */
 export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readonly aborted: boolean }): Promise<AeepRepairRunResult> {
   const emptyPlan: AeepRepairPlan = { actions: [], ledgerAvailable: false, unnumberedMalformed: 0 };
+  let looked: ReadonlySet<string> = new Set();
   let reconciled = false;
   if (deps.reconcile !== undefined) {
-    try { reconciled = (await deps.reconcile.reconcile()) === true; } catch { reconciled = false; }
+    try {
+      const answer: unknown = await deps.reconcile.reconcile();
+      if (answer instanceof Set) { looked = new Set([...answer].filter((k): k is string => typeof k === 'string')); reconciled = looked.size > 0; }
+    } catch { looked = new Set(); reconciled = false; }
   }
   const empty = (outcome: AeepRepairRunResult['outcome']): AeepRepairRunResult =>
     ({ outcome, plan: emptyPlan, reconciled, closed: [], skipped: [], flagged: [], failed: [] });
@@ -395,7 +391,7 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
   try { pullRequests = await deps.pullRequests.listOpenAeepPullRequests(); } catch { return empty('listing-failed'); }
   let ledger: AeepRepairLedgerSnapshot;
   try { ledger = await deps.ledger.read(); } catch { ledger = { ok: false }; }
-  const plan = planAeepPrRepair(ledger, pullRequests, { ...deps.policy, nowMs: deps.nowMs(), reconcileSucceeded: reconciled });
+  const plan = planAeepPrRepair(ledger, pullRequests, { ...deps.policy, nowMs: deps.nowMs(), reconciledKeys: looked });
   const result: AeepRepairRunResult = { outcome: 'completed', plan, reconciled, closed: [], skipped: [], flagged: [], failed: [] };
   const stopped = (): boolean => signal?.aborted === true;
   for (const action of plan.actions) {
@@ -407,13 +403,27 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
       try { fresh = await deps.ledger.read(); } catch { fresh = { ok: false }; }
       if (stopped()) break;
       if (!ledgerStillAllowsClose(action, fresh)) { result.skipped.push(action.number); continue; }
-      const outcome = await deps.sink.close({ number: action.number, reason: action.reason,
-        expectedHeadSha: action.expectedHeadSha, requireDraft: action.requireDraft });
+      let outcome: 'closed' | 'skipped-changed';
+      try {
+        outcome = await deps.sink.close({ number: action.number, reason: action.reason,
+          expectedHeadSha: action.expectedHeadSha, requireDraft: action.requireDraft });
+      } catch {
+        // The answer was lost, so the pull request may be closed, and closed pull requests are never listed again.
+        await deps.sink.flag(action.number, 'close-unconfirmed');
+        result.failed.push(action.number);
+        continue;
+      }
       if (outcome !== 'closed') { result.skipped.push(action.number); continue; }
       // The ledger can change between the re-read and the provider call. If the number is bound now, give it back.
       let after: AeepRepairLedgerSnapshot;
       try { after = await deps.ledger.read(); } catch { after = { ok: false }; }
-      if (after.ok && boundNumbers(after.jobs).has(action.number)) {
+      if (!after.ok) {
+        // Without the ledger the job cannot tell whether the number is bound now, so it must not record a clean close.
+        await deps.sink.flag(action.number, 'close-unconfirmed');
+        result.failed.push(action.number);
+        continue;
+      }
+      if (boundNumbers(after.jobs).has(action.number)) {
         const reopened = await deps.sink.reopen(action.number).catch(() => false);
         if (reopened) { result.skipped.push(action.number); continue; }
         // A bound pull request stays closed: only a person can put it right, and only open ones are listed next run.
