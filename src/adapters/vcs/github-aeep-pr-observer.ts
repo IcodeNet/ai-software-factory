@@ -12,7 +12,9 @@ const repositorySchema = z.object({ id: positive, full_name: z.string() });
 const author = z.object({ id: positive, type: z.string() });
 const maxObservations = 10;
 const side = z.object({ ref: z.string(), sha, repo: repositorySchema });
-const observations = z.array(z.object({ number: positive, state: z.string(), user: author, base: side, head: side })).max(maxObservations);
+const observation = z.object({ number: positive, state: z.string(), user: author, base: side, head: side });
+/** Cheap, safe selection fields only. A malformed entry that fails this is ignored and can never be selected. */
+const selector = z.object({ state: z.literal('open'), user: author });
 
 export interface GitHubAeepObserverSettings {
   repository: string;
@@ -46,19 +48,29 @@ export function createGitHubAeepPrObserver(settings: GitHubAeepObserverSettings,
       if (signal?.aborted || repository !== scope.repository || !ref.test(headRef)) return undefined;
       const branch = headRef.slice('refs/heads/'.length);
       const owner = scope.repository.split('/')[0];
-      const endpoint = 'repos/' + scope.repository + '/pulls?state=all&per_page=' + maxObservations + '&head=' + encodeURIComponent(owner + ':' + branch);
+      const endpoint = 'repos/' + scope.repository + '/pulls?state=open&base=' + encodeURIComponent(scope.baseBranch) + '&per_page=' + maxObservations +
+        '&head=' + encodeURIComponent(owner + ':' + branch);
       try {
         const response = await runner('gh', ['api', '--hostname', 'github.com', '--method', 'GET', endpoint],
           { cwd: scope.trustedDirectory, timeoutMs: scope.timeoutMs, env: childEnv });
         if (response.exitCode !== 0 || signal?.aborted || response.stdout.length > 1_000_000) return undefined;
-        const parsed = observations.safeParse(JSON.parse(response.stdout));
-        if (!parsed.success) return undefined;
-        // Pull requests by other authors, and closed ones (for example a duplicate the repair job closed), are not the
-        // live pull request, so they neither bind nor block binding. Exactly one open gateway pull request must remain.
-        const mine = parsed.data.filter(o => o.user.id === scope.gatewayAuthorId && o.user.type === 'Bot' && o.state === 'open');
+        const entries: unknown = JSON.parse(response.stdout);
+        // GitHub allows one open pull request per head and base pair, so the query (open, approved base, exact head)
+        // normally returns at most one entry. A full page means the list may be cut off and the genuine pull request
+        // may be missing from it, so the observer cannot tell and fails closed. It does not page.
+        if (!Array.isArray(entries) || entries.length >= maxObservations) return undefined;
+        // Filter first by the cheap fields, then validate strictly only the selected candidate. Pull requests by other
+        // authors, and any entry that is malformed in a way that excludes it, are ignored and never bind. Exactly one
+        // open gateway pull request must remain, and it must pass the strict schema.
+        const mine = entries.flatMap(e => {
+          const cheap = selector.safeParse(e);
+          return cheap.success && cheap.data.user.id === scope.gatewayAuthorId && cheap.data.user.type === 'Bot' ? [e] : [];
+        });
         if (mine.length !== 1) return undefined;
-        const pr = mine[0];
-        if (!pr || pr.base.repo.id !== scope.repositoryId || pr.head.repo.id !== scope.repositoryId ||
+        const strict = observation.safeParse(mine[0]);
+        if (!strict.success) return undefined;
+        const pr = strict.data;
+        if (pr.base.repo.id !== scope.repositoryId || pr.head.repo.id !== scope.repositoryId ||
             pr.base.repo.full_name !== scope.repository || pr.head.repo.full_name !== scope.repository ||
             pr.base.ref !== scope.baseBranch || pr.head.ref !== branch || pr.base.sha === pr.head.sha) return undefined;
         return { repository: scope.repository, headRepository: scope.repository, headRef,
