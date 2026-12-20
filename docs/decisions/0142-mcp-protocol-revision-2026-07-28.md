@@ -12,7 +12,7 @@
 - A **protocol revision** is a dated version of the MCP specification.
 - `initialize` is the opening handshake that older revisions require before any other request.
 - `-32601` (method not found), `-32602` (invalid parameters) and `-32022` (unsupported protocol version) are JSON-RPC error codes, the numbers a server sends back when it refuses a request.
-- Audit ids such as M2 or m5 are row names on [the audit page](../architecture/mcp-spec-audit.md): a capital M marks a MUST rule and a small m a SHOULD or MAY rule.
+- Audit ids such as M2 or m5 are row names on [the audit page](../architecture/mcp-spec-audit.md): a capital M marks a major change in the revision's changelog and a small m a minor one.
 - `it.todo` marks a test that is planned but not yet written; it shows in every test run.
 
 The factory MCP server (`factory mcp`, [ADR 0133](0133-read-only-factory-mcp-server.md)) speaks revision `2025-11-25` of the Model Context Protocol (MCP). The newest dated revision is `2026-07-28`. [The audit](../architecture/mcp-spec-audit.md) checked the server against it and found five rules that apply to a stdio, tools-only server and are not met. These five are the gaps this ADR is about; options (b) and (c) also close three smaller audit items (M5, the `listChanged` note and the unknown-tool row), listed under each option:
@@ -109,7 +109,7 @@ As (b), with `serveStdio(factory, { legacy: 'reject' })`.
 
 Choose **(b)**, and build it now, because a release that supports the revision exists (`@modelcontextprotocol/server` 2.6.0; first stable release 2.0.0).
 
-- It closes the four required gaps (M2, M3, M8 and m5) in one change, and the fifth (m2, trace context) too if tracing is turned on, and leaves no client behind. Option (a) closes none, and its cost only grows as hosts move. Option (c) trades a smaller test matrix for a failure that users would meet before the team did.
+- It closes four of the five gaps (M2, M3, M8 and m5) in one change, and the fifth (m2, trace context) too if tracing is turned on, while leaving no client behind. Option (a) closes none, and its cost only grows as hosts move. Option (c) trades a smaller test matrix for a failure that users would meet before the team did.
 - The factory's server is read-only, has four fixed tools and holds no session state, so it has little to lose by serving two eras. The SDK keeps each era's behaviour behind one factory, so the tool code does not change.
 - Do (b) in one pull request that changes the dependency, the command's wiring and the tests together, with the tools untouched. Keep trace context (m2) out of it unless the tracing export is already on, so the pull request stays small.
 - Before the ADR is accepted, run one real client of each kind the team uses against a build of (b) over stdio, and write down what each sent first. That turns the **unverified** lines above into facts.
