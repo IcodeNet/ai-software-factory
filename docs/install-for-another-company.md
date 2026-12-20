@@ -47,7 +47,7 @@ The longer story is in [the software factory in six parts](software-factory/READ
 
 Hardware, disk and model size are not stated anywhere in the repository, so this page does not state them.
 
-## 4. Install and first run, locally (verified)
+## 4. Install and first run, locally (verified except steps 6 and 10)
 
 Run these from the repository root. Each command is a script in `package.json` or a command of the `factory` tool.
 
@@ -100,7 +100,7 @@ Run these from the repository root. Each command is a script in `package.json` o
 
    A value already in your shell wins over `.env`. The `factory` tool never writes a secret for you.
 
-6. Point it at your repository. By default the factory works on its own checkout (ADR 0091). To work on your code, set `REPO_PATH` (a clone you already have) or `REPO_URL` (the gateway clones it at start):
+6. Point it at your repository. **Not verified:** these settings exist and are read at start, but no run of this guide or CI job has used a real `REPO_URL`; the sample ticket uses a throwaway repository. By default the factory works on its own checkout (ADR 0091). To work on your code, set `REPO_PATH` (a clone you already have) or `REPO_URL` (the gateway clones it at start):
 
    ```sh
    npm run factory -- config set REPO_URL=https://github.com/acme-co/acme-orders-web.git
@@ -142,7 +142,7 @@ Run these from the repository root. Each command is a script in `package.json` o
 
    `/healthz` says the process is alive. `/readyz` says the gateway can take work.
 
-10. Optional: the local console, a web page on your own computer (it listens on `127.0.0.1` only) for setup, the doctor, and watching runs.
+10. Optional (**not verified:** no CI job starts it and it was not run for this page): the local console, a web page on your own computer (it listens on `127.0.0.1` only) for setup, the doctor, and watching runs.
 
     ```sh
     npm run ui
@@ -172,7 +172,7 @@ Other ways in: the **Send a ticket** form in the console, and signed doors for J
 
 Skip this section for branch-only delivery (`VCS_PROVIDER=none`).
 
-1. **Install the `gh` command** (GitHub's own command-line tool) where the gateway runs. The Docker image installs it when built with `VCS_CLI=github`, which is the default.
+1. **Install the `gh` command** (GitHub's own command-line tool) where the gateway runs. The Docker image installs it when built with `VCS_CLI=github`. That is the default for a plain `docker build`, but `docker compose` defaults it to `none`, so with compose set `VCS_CLI=github` yourself or `doctor` reports that `gh` is missing.
 2. **Make a token** that can push a branch and open a pull request on the target repository only. On a fine-grained personal access token (a GitHub token limited to chosen repositories) that means read and write on **Contents** and **Pull requests** for `acme-co/acme-orders-web`. These are GitHub's permission names; this exact set has not been checked by a live factory run.
 3. **Give it to the gateway as a secret**, in the shell that starts it, never in a committed file:
 
