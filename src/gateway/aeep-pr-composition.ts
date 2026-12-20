@@ -38,6 +38,13 @@ export function createLedgerPendingSource(ledger: Pick<SqliteJobLedger, 'listAee
   };
 }
 
+/** How many times the start-up check reads the repair credential's account before it gives up. */
+export const AEEP_STARTUP_CHECK_ATTEMPTS = 3;
+
+/** How long to wait after the first and then each later failed read, in milliseconds (5 and 30 seconds). Design defaults in
+ * code, not owner decisions. The last value repeats if more attempts are asked for. */
+export const AEEP_STARTUP_CHECK_BACKOFF_MS: readonly number[] = [5_000, 30_000];
+
 /** What the embedding host provides. Production passes none until the real credentials and authority checks exist. */
 export interface AeepGatewayHost {
   runner: CommandRunner;
@@ -60,6 +67,8 @@ export interface AeepCompositionOptions {
   host: AeepGatewayHost | undefined;
   tickEveryMs: number;
   nowMs?: () => number;
+  /** The start-up check retries an unreadable account only. Tests inject `sleep`; production uses the defaults. */
+  startupRetry?: { attempts?: number; delaysMs?: readonly number[]; sleep?: (ms: number) => Promise<void> };
   logger: { info(fields: Record<string, unknown>, message: string): void; warn(fields: Record<string, unknown>, message: string): void; error(fields: Record<string, unknown>, message: string): void };
 }
 
@@ -122,26 +131,69 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
     headSha: target.headSha, timeoutMs: provider.timeoutMs }).reconcile(signal));
   const accountId = host.repairAccountId ?? (() => readGitHubCredentialAccountId({ token: host.credentials.repair as string, trustedDirectory: provider.trustedDirectory, timeoutMs: provider.timeoutMs }, runner));
 
-  let started: Promise<ReturnType<typeof wireAeepRepair> | undefined> | undefined;
-  const ensure = (): Promise<ReturnType<typeof wireAeepRepair> | undefined> => (started ??= (async () => {
+  // The start-up check. A mismatch is permanent and is never retried. An unreadable account (a failed or thrown read) may be
+  // transient, so it is read again up to `attempts` times with a back-off. Until the check passes every answer is "blocked"
+  // (failed closed), the retries run in the background and never hold up a caller, and once it has given up the result is
+  // kept until the gateway restarts, with a log line that says so.
+  const attempts = Math.max(1, Math.floor(options.startupRetry?.attempts ?? AEEP_STARTUP_CHECK_ATTEMPTS));
+  const delaysMs = options.startupRetry?.delaysMs ?? AEEP_STARTUP_CHECK_BACKOFF_MS;
+  const sleep = options.startupRetry?.sleep ?? ((ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms).unref(); }));
+  let job: ReturnType<typeof wireAeepRepair> | undefined;
+  let stopped = false;
+  let firstAttempt: Promise<void> | undefined;
+  let finish: () => void = () => undefined;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+
+  const readAccount = async (): Promise<{ kind: 'match' } | { kind: 'mismatch'; found: number } | { kind: 'unreadable' }> => {
     let found: number | undefined;
-    try { found = await accountId(); } catch { found = undefined; }
-    if (found !== authorId) {
-      logger.error({ expected: authorId, found: found ?? 'unreadable', fix: 'use a repair credential for the gateway bot account, or correct AEEP_GATEWAY_AUTHOR_ID' },
-        'AEEP repair job refused to start: the repair credential does not act as the account AEEP_GATEWAY_AUTHOR_ID names');
-      return undefined;
+    try { found = await accountId(); } catch { return { kind: 'unreadable' }; }
+    if (found === undefined) return { kind: 'unreadable' };
+    return found === authorId ? { kind: 'match' } : { kind: 'mismatch', found };
+  };
+
+  const step = async (attempt: number): Promise<void> => {
+    if (stopped) { finish(); return; }
+    const read = await readAccount();
+    if (stopped) { finish(); return; }
+    if (read.kind === 'match') {
+      try {
+        job = wireAeepRepair({ enabled: true, ledger, pullRequests: repair.source, sink: repair.sink, reconcileSource,
+          policy: { repository: provider.repository, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, gatewayAuthorId: authorId },
+          nowMs: options.nowMs, tickEveryMs: options.tickEveryMs, logger });
+        logger.info({ authorId }, 'AEEP repair credential matches the gateway author, so the repair job is registered');
+      } catch (error) {
+        logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'AEEP repair job could not be registered, so creation and repair stay blocked');
+      }
+      finish();
+      return;
     }
-    logger.info({ authorId }, 'AEEP repair credential matches the gateway author, so the repair job is registered');
-    return wireAeepRepair({ enabled: true, ledger, pullRequests: repair.source, sink: repair.sink, reconcileSource,
-      policy: { repository: provider.repository, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, gatewayAuthorId: authorId },
-      nowMs: options.nowMs, tickEveryMs: options.tickEveryMs, logger });
-  })());
+    if (read.kind === 'mismatch') {
+      logger.error({ expected: authorId, found: read.found, fix: 'use a repair credential for the gateway bot account, or correct AEEP_GATEWAY_AUTHOR_ID, then restart the gateway' },
+        'AEEP repair job refused to start: the repair credential does not act as the account AEEP_GATEWAY_AUTHOR_ID names');
+      finish();
+      return;
+    }
+    if (attempt >= attempts) {
+      logger.error({ expected: authorId, found: 'unreadable', attempts, fix: 'restart the gateway once the code host is reachable, or replace the repair credential if it has expired; the check is not tried again until then' },
+        `AEEP repair job refused to start: the repair credential's account could not be read after ${attempts} attempts, so creation and repair stay blocked until the gateway is restarted`);
+      finish();
+      return;
+    }
+    const retryInMs = delaysMs[Math.min(attempt, delaysMs.length) - 1] ?? 0;
+    logger.warn({ attempt, of: attempts, retryInMs }, 'AEEP repair credential check could not read the account, so creation and repair stay blocked while it is tried again');
+    void sleep(retryInMs).then(() => step(attempt + 1)).catch(() => {
+      logger.error({}, 'AEEP repair credential check stopped unexpectedly, so creation and repair stay blocked until the gateway is restarted');
+      finish();
+    });
+  };
+
+  const ensure = async (): Promise<ReturnType<typeof wireAeepRepair> | undefined> => { await (firstAttempt ??= step(1)); return job; };
 
   const entry: AeepPrAttemptEntry = { async attempt(input, jobId, headSha, signal) {
     // Blocked, with no ledger write and no provider call, until the start-up check has passed.
     return (await ensure()) === undefined ? 'blocked' : rawEntry.attempt(input, jobId, headSha, signal);
   } };
-  return { status: 'on', entry, ready: async () => (await ensure()) !== undefined,
+  return { status: 'on', entry, ready: async () => { await ensure(); await finished; return job !== undefined; },
     tick: async () => { await (await ensure())?.tick(); },
-    stop: () => { void started?.then(job => job?.stop()); } };
+    stop: () => { stopped = true; job?.stop(); } };
 }

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AEEP_PR_REPAIR_INTERVAL_MS, AEEP_PR_REPAIR_MAX_CLOSES_PER_RUN, AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AEEP_PR_UNRESOLVED_WINDOW_MS,
   ledgerStillAllowsClose, planAeepPrRepair, runAeepPrRepair, startAeepPrRepairJob,
-  type AeepRepairJobDeps, type AeepRepairJobView, type AeepRepairLedgerSnapshot, type AeepRepairPolicy,
+  type AeepCloseClaimHandle, type AeepCloseClaims, type AeepRepairJobDeps, type AeepRepairJobView, type AeepRepairLedgerSnapshot, type AeepRepairPolicy,
   type AeepRepairPullRequest, type AeepRepairScheduler, type AeepRepairSink,
 } from './aeep-pr-repair';
 import { sinkContract } from './__mocks__/aeepSinkContract.mock';
@@ -328,6 +328,21 @@ function fakeSink(over: Partial<AeepRepairSink> = {}) {
   const reopen = vi.fn(async () => true);
   return { close, flag, reopen, sink: { close, flag, reopen, ...over } as AeepRepairSink };
 }
+
+/** A recording claim store. `claim` grants generation 1 unless told otherwise; every call is logged in order. */
+function fakeClaims(over: Partial<AeepCloseClaims> = {}) {
+  const calls: string[] = [];
+  const handle: AeepCloseClaimHandle = { key: keyA, pullRequestNumber: 0, generation: 1 };
+  const store: AeepCloseClaims = {
+    claim: async (key, pullRequestNumber) => { calls.push('claim'); return { kind: 'claimed', claim: { ...handle, key, pullRequestNumber } }; },
+    confirm: async () => { calls.push('confirm'); return true; },
+    complete: async () => { calls.push('complete'); },
+    release: async () => { calls.push('release'); },
+    markUnconfirmed: async () => { calls.push('unconfirmed'); },
+    ...over,
+  };
+  return { calls, store };
+}
 function deps(over: Partial<AeepRepairJobDeps> & { sink: AeepRepairSink }, prs: AeepRepairPullRequest[], ledger: () => Promise<AeepRepairLedgerSnapshot>): AeepRepairJobDeps {
   return { ledger: { read: ledger }, pullRequests: { listOpenAeepPullRequests: async () => prs },
     policy: { repository: policy.repository, repositoryId: 77, baseBranch: 'main', gatewayAuthorId: botId }, nowMs: () => now, ...over };
@@ -385,7 +400,7 @@ describe('AEEP repair run', () => {
     const order: string[] = [];
     const { sink, close, flag } = fakeSink();
     const l = ledgerOf({ key: keyA, state: 'unresolved', sinceMs: now - AEEP_PR_UNRESOLVED_WINDOW_MS });
-    const d = deps({ sink, reconcile: { reconcile: async () => { order.push('reconcile'); return new Set([keyA]); } },
+    const d = deps({ sink, closeClaims: fakeClaims().store, reconcile: { reconcile: async () => { order.push('reconcile'); return new Set([keyA]); } },
       pullRequests: { listOpenAeepPullRequests: async () => { order.push('list'); return [pr({ number: 8 })]; } } }, [],
     async () => { order.push('ledger'); return l; });
     const r = await runAeepPrRepair(d);
@@ -426,11 +441,141 @@ describe('AEEP repair run: a key that crosses the window after the observer ran'
   it('should flag a key that turns unresolved after the observer ran, and close one the observer did look at', async () => {
     const l = ledgerOf({ key: keyA, state: 'unresolved', sinceMs: now - AEEP_PR_UNRESOLVED_WINDOW_MS }, { key: keyB, state: 'unresolved', sinceMs: now - AEEP_PR_UNRESOLVED_WINDOW_MS });
     const { sink, close, flag } = fakeSink();
-    const r = await runAeepPrRepair(deps({ sink, reconcile: { reconcile: async () => new Set([keyA]) } }, [pr({ number: 8 }), pr({ number: 9 }, keyB)], async () => l));
+    const r = await runAeepPrRepair(deps({ sink, closeClaims: fakeClaims().store, reconcile: { reconcile: async () => new Set([keyA]) } }, [pr({ number: 8 }), pr({ number: 9 }, keyB)], async () => l));
     expect(close).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledWith(expect.objectContaining({ number: 8 }));
     expect(flag).toHaveBeenCalledWith(9, 'reconcile-not-confirmed');
     expect(r).toMatchObject({ closed: [8], flagged: [9] });
+  });
+});
+
+describe('AEEP repair run: the atomic close claim', () => {
+  const stray = (): AeepRepairJobView => ({ key: keyA, state: 'unresolved', sinceMs: now - AEEP_PR_UNRESOLVED_WINDOW_MS });
+  const looked = { reconcile: async () => new Set([keyA]) };
+  const run = (sink: AeepRepairSink, closeClaims: AeepCloseClaims | undefined, prs = [pr({ number: 8 })]) =>
+    runAeepPrRepair(deps({ sink, closeClaims, reconcile: looked }, prs, async () => ledgerOf(stray())));
+
+  it('should claim, confirm, close and complete, in that order, for an unresolved stray', async () => {
+    const order: string[] = [];
+    const { calls, store } = fakeClaims();
+    const { sink } = fakeSink({ close: async () => { order.push('close'); return 'closed'; } });
+    const r = await run(sink, { ...store, claim: async (k, n) => { order.push('claim'); return store.claim(k, n); }, confirm: async c => { order.push('confirm'); return store.confirm(c); },
+      complete: async c => { order.push('complete'); return store.complete(c); } });
+    expect(order).toEqual(['claim', 'confirm', 'close', 'complete']);
+    expect(calls).toEqual(['claim', 'confirm', 'complete']);
+    expect(r.closed).toEqual([8]);
+  });
+
+  it('should claim the exact key and pull request number', async () => {
+    const claim = vi.fn(async (key: string, pullRequestNumber: number) => ({ kind: 'claimed' as const, claim: { key, pullRequestNumber, generation: 3 } }));
+    const { store } = fakeClaims({ claim });
+    const confirm = vi.fn(async () => true);
+    await run(fakeSink().sink, { ...store, claim, confirm });
+    expect(claim).toHaveBeenCalledWith(keyA, 8);
+    expect(confirm).toHaveBeenCalledWith({ key: keyA, pullRequestNumber: 8, generation: 3 });
+  });
+
+  it('should not close, and count a skip, when no claim store is supplied', async () => {
+    const { sink, close } = fakeSink();
+    const r = await run(sink, undefined);
+    expect(close).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ closed: [], skipped: [8], failed: [] });
+  });
+
+  it.each(['live-claim', 'within-window', 'bound', 'number-bound-elsewhere', 'in-flight', 'revoked', 'unknown-key'] as const)(
+    'should not close, and count a skip, when the claim is refused as %s', async reason => {
+      const { sink, close } = fakeSink();
+      const { calls, store } = fakeClaims({ claim: async () => ({ kind: 'refused', reason }) });
+      const r = await run(sink, store);
+      expect(close).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+      expect(r).toMatchObject({ closed: [], skipped: [8], failed: [] });
+    });
+
+  it('should flag close-unconfirmed, and not close, when the claim is refused because an earlier close was unconfirmed', async () => {
+    const { sink, close, flag } = fakeSink();
+    const { store } = fakeClaims({ claim: async () => ({ kind: 'refused', reason: 'unconfirmed' }) });
+    const r = await run(sink, store);
+    expect(close).not.toHaveBeenCalled();
+    expect(flag).toHaveBeenCalledWith(8, 'close-unconfirmed');
+    expect(r).toMatchObject({ closed: [], flagged: [8] });
+  });
+
+  it('should not close, and fail that pull request alone, when taking the claim throws', async () => {
+    const { sink, close } = fakeSink();
+    const { store } = fakeClaims({ claim: async () => { throw new Error('db locked'); } });
+    const r = await run(sink, store);
+    expect(close).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ closed: [], failed: [8] });
+  });
+
+  it('should release the claim and not close when the confirmation says it is no longer held', async () => {
+    const { sink, close } = fakeSink();
+    const { calls, store } = fakeClaims({ confirm: async () => false });
+    const r = await run(sink, store);
+    expect(close).not.toHaveBeenCalled();
+    expect(calls).toEqual(['claim', 'release']);
+    expect(r).toMatchObject({ closed: [], skipped: [8], failed: [] });
+  });
+
+  it('should release the claim and not close when the confirmation throws', async () => {
+    const { sink, close } = fakeSink();
+    const { calls, store } = fakeClaims({ confirm: async () => { throw new Error('db locked'); } });
+    const r = await run(sink, store);
+    expect(close).not.toHaveBeenCalled();
+    expect(calls).toEqual(['claim', 'release']);
+    expect(r).toMatchObject({ closed: [], failed: [8] });
+  });
+
+  it('should release the claim when the provider refuses because the pull request changed', async () => {
+    const { sink } = fakeSink({ close: async () => 'skipped-changed' });
+    const { calls, store } = fakeClaims();
+    const r = await run(sink, store);
+    expect(calls).toEqual(['claim', 'confirm', 'release']);
+    expect(r).toMatchObject({ closed: [], skipped: [8] });
+  });
+
+  it('should mark the claim unconfirmed and flag, not release it, when the answer to the close is lost', async () => {
+    const { sink, flag } = fakeSink({ close: async () => { throw new Error('answer lost'); } });
+    const { calls, store } = fakeClaims();
+    const r = await run(sink, store);
+    expect(calls).toEqual(['claim', 'confirm', 'unconfirmed']);
+    expect(flag).toHaveBeenCalledWith(8, 'close-unconfirmed');
+    expect(r).toMatchObject({ closed: [], failed: [8] });
+  });
+
+  it('should not let a failing completion turn a made close into a failure', async () => {
+    const { sink } = fakeSink();
+    const { store } = fakeClaims({ complete: async () => { throw new Error('db locked'); } });
+    const r = await run(sink, store);
+    expect(r).toMatchObject({ closed: [8], failed: [] });
+  });
+
+  it('should release the claim and stop, with no close, when the run is aborted after the claim', async () => {
+    const { sink, close } = fakeSink();
+    const signal = { aborted: false };
+    const { calls, store } = fakeClaims({ claim: async (key, pullRequestNumber) => { signal.aborted = true; return { kind: 'claimed', claim: { key, pullRequestNumber, generation: 1 } }; } });
+    const r = await runAeepPrRepair(deps({ sink, closeClaims: { ...store, release: async () => { calls.push('release'); } }, reconcile: looked }, [pr({ number: 8 })], async () => ledgerOf(stray())), signal);
+    expect(close).not.toHaveBeenCalled();
+    expect(calls).toEqual(['release']);
+    expect(r.closed).toEqual([]);
+  });
+
+  it('should not ask for a claim for closes that are not for an unresolved key', async () => {
+    const { sink } = fakeSink();
+    const claim = vi.fn(async () => ({ kind: 'refused' as const, reason: 'bound' as const }));
+    const r = await runAeepPrRepair(deps({ sink, closeClaims: { ...fakeClaims().store, claim } }, [foreign(1), pr({ number: 7 }, keyB)], async () => ledgerOf({ key: keyB, state: 'revoked' })));
+    expect(claim).not.toHaveBeenCalled();
+    expect(r.closed).toEqual([1, 7]);
+  });
+
+  it('should claim once per pull request when two strays sit on one unresolved key', async () => {
+    const { sink, close } = fakeSink();
+    const { calls, store } = fakeClaims();
+    const r = await run(sink, store, [pr({ number: 8 }), pr({ number: 9 })]);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(calls).toEqual(['claim', 'confirm', 'complete', 'claim', 'confirm', 'complete']);
+    expect(r.closed).toEqual([8, 9]);
   });
 });
 

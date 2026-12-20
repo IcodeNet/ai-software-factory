@@ -3,8 +3,52 @@ import { HEAD_SHA, REPO, makeDispatch } from './__mocks__/makeMockAeepWiring.moc
 import type { AeepPrReconcileResult } from './aeep-pr-binding';
 import { parseAeepDispatch } from './aeep-receipt';
 import { CHECK_EVERY_MS } from '../scan/wire';
-import { AEEP_PR_REPAIR_INTERVAL_MS } from './aeep-pr-repair';
-import { createAeepRepairReconciler, createLedgerRepairReader, createTickScheduler, wireAeepRepair } from './aeep-pr-repair-wiring';
+import { AEEP_PR_REPAIR_INTERVAL_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AEEP_PR_UNRESOLVED_WINDOW_MS, type AeepRepairJobView } from './aeep-pr-repair';
+import { createAeepRepairReconciler, createLedgerCloseClaims, createLedgerRepairReader, createTickScheduler, wireAeepRepair } from './aeep-pr-repair-wiring';
+
+/** A ledger stand-in that lists the given jobs and grants every claim, so a test can reach the close. */
+function grantingLedger(jobs: AeepRepairJobView[] = []) {
+  return { listAeepRepairJobs: () => jobs,
+    claimAeepClose: vi.fn((key: string, pullRequestNumber: number) => ({ kind: 'claimed' as const, claim: { key, pullRequestNumber, generation: 1 } })),
+    confirmAeepCloseClaim: vi.fn(() => true), completeAeepCloseClaim: vi.fn(() => true), releaseAeepCloseClaim: vi.fn(() => true), markAeepCloseUnconfirmed: vi.fn(() => true) };
+}
+
+describe('AEEP close claim over the ledger', () => {
+  const handle = { key: 'a'.repeat(64), pullRequestNumber: 12, generation: 4 };
+
+  it('should pass the 10-minute window, the run-timeout lease and the job clock to the ledger', async () => {
+    const ledger = grantingLedger();
+    const claims = createLedgerCloseClaims(ledger, () => 777);
+    await claims.claim(handle.key, 12);
+    expect(ledger.claimAeepClose).toHaveBeenCalledWith(handle.key, 12, 777, AEEP_PR_UNRESOLVED_WINDOW_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS);
+    expect(AEEP_PR_UNRESOLVED_WINDOW_MS).toBe(600_000);
+    await expect(claims.confirm(handle)).resolves.toBe(true);
+    expect(ledger.confirmAeepCloseClaim).toHaveBeenCalledWith(handle, 777, AEEP_PR_REPAIR_RUN_TIMEOUT_MS);
+  });
+
+  it('should answer a confirmation with the ledger answer, so a voided claim is false', async () => {
+    const ledger = grantingLedger();
+    ledger.confirmAeepCloseClaim.mockReturnValue(false);
+    await expect(createLedgerCloseClaims(ledger, () => 1).confirm(handle)).resolves.toBe(false);
+  });
+
+  it('should pass complete, release and unconfirmed to the matching ledger method with the clock', async () => {
+    const ledger = grantingLedger();
+    const claims = createLedgerCloseClaims(ledger, () => 55);
+    await claims.complete(handle);
+    await claims.release(handle);
+    await claims.markUnconfirmed(handle);
+    expect(ledger.completeAeepCloseClaim).toHaveBeenCalledWith(handle, 55);
+    expect(ledger.releaseAeepCloseClaim).toHaveBeenCalledWith(handle, 55);
+    expect(ledger.markAeepCloseUnconfirmed).toHaveBeenCalledWith(handle, 55);
+  });
+
+  it('should let a ledger error reach the job, which treats it as a failed item', async () => {
+    const ledger = grantingLedger();
+    ledger.claimAeepClose.mockImplementation(() => { throw new Error('db locked'); });
+    await expect(createLedgerCloseClaims(ledger, () => 1).claim(handle.key, 12)).rejects.toThrow('db locked');
+  });
+});
 
 describe('AEEP repair shared tick', () => {
   it('should use the existing 15-minute tick, not a timer of its own', () => {
@@ -78,7 +122,7 @@ describe('AEEP repair reconciler', () => {
 
 describe('AEEP repair wiring switch and logging', () => {
   const sink = { close: vi.fn(async () => 'skipped-changed' as const), reopen: async () => true, flag: async () => undefined };
-  const base = { ledger: { listAeepRepairJobs: () => [] }, sink, reconcileSource: { pending: async () => [], reconcile: async () => 'bound' as const },
+  const base = { ledger: grantingLedger(), sink, reconcileSource: { pending: async () => [], reconcile: async () => 'bound' as const },
     policy: { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 }, tickEveryMs: CHECK_EVERY_MS };
 
   it('should register nothing and run nothing when the switch is off', async () => {
@@ -140,7 +184,7 @@ describe('AEEP repair wiring: a key that crosses the window after the observer r
     const nowMs = () => startedAt + (observed ? 10 * minute + 1_000 : 9 * minute + 59_000);
     const close = vi.fn(async () => 'closed' as const);
     const flag = vi.fn(async () => undefined);
-    const wired = wireAeepRepair({ enabled: true, ledger: { listAeepRepairJobs: () => [{ key: dispatch.key, state: 'unresolved', sinceMs: startedAt }] },
+    const wired = wireAeepRepair({ enabled: true, ledger: grantingLedger([{ key: dispatch.key, state: 'unresolved', sinceMs: startedAt }]),
       pullRequests: { listOpenAeepPullRequests: async () => [genuine] }, sink: { close, reopen: async () => true, flag }, nowMs,
       reconcileSource: { pending: async () => { observed = true; return pendingKeys === 'none' ? [] : [{ dispatch, jobId: 'j', headSha: HEAD_SHA }]; }, reconcile: async () => 'unresolved' },
       policy: { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 }, tickEveryMs: CHECK_EVERY_MS, logger: { warn: vi.fn() } });
