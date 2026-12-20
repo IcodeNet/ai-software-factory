@@ -100,6 +100,8 @@ More detail is in [docs/architecture/overview.md](docs/architecture/overview.md)
 
 ## Quick start (local, free)
 
+Installing in your own company? Read [Install the factory in your own company](docs/install-for-another-company.md) first. It marks what is verified and what is not.
+
 You need Node 22 (see `.nvmrc`), git, and a C++ toolchain only if no prebuilt SQLite binary fits your platform.
 
 ```sh
@@ -318,6 +320,8 @@ docker compose ps                                  # health should become "healt
 - The target repo is bind-mounted from `TARGET_REPO_PATH`.
 
 ## Deploy to Azure
+
+**Not verified; do not rely on it yet.** The template compiles in CI, but no deploy has been run against a real Azure subscription. See [what is verified](docs/install-for-another-company.md#8-the-azure-deploy-path-not-verified-do-not-rely-on-it-yet).
 
 `infra/main.bicep` creates:
 
