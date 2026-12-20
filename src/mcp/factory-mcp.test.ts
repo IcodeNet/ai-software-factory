@@ -157,6 +157,84 @@ describe('factory MCP server', () => {
   });
 });
 
+describe('factory MCP server rate limit', () => {
+  const connectLimited = async (toolCallsPerMinute: number, fetchImpl: ReturnType<typeof makeMockFetch>) => {
+    let time = 5_000_000;
+    const context = makeMockCliContext({ env: { EVENTS_READ_TOKEN: MOCK_SECRET_VALUE } });
+    const client = await makeMockMcpClient(createFactoryMcpServer({ context, gatewayUrl: GATEWAY, fetchImpl, toolCallsPerMinute, now: () => time }, '0.0.0-test'));
+    return { client, advance: (ms: number) => { time += ms; } };
+  };
+
+  it('should return a tool error that names the limit and the retry time, and not call the gateway, when the limit is used up', async () => {
+    const fetchImpl = makeMockFetch({ items: [] });
+    const { client } = await connectLimited(2, fetchImpl);
+    await client.callTool({ name: 'waiting_on_you', arguments: {} });
+    await client.callTool({ name: 'waiting_on_you', arguments: {} });
+
+    const result = await client.callTool({ name: 'waiting_on_you', arguments: {} });
+
+    expect([result.isError, textOf(result).split('\n'), fetchImpl.calls.length]).toEqual([true, ['This server allows 2 tool calls per minute and that limit is used up. Retry in 30 seconds.', 'Fix: wait 30 seconds, then call the tool again; MCP_TOOL_CALLS_PER_MINUTE sets the limit'], 2]);
+  });
+
+  it('should count all four tools against one limit', async () => {
+    const fetchImpl = makeMockFetch({ items: [], jobs: [] });
+    const { client } = await connectLimited(3, fetchImpl);
+    await client.callTool({ name: 'waiting_on_you', arguments: {} });
+    await client.callTool({ name: 'metrics_summary', arguments: {} });
+    await client.callTool({ name: 'definition_validate', arguments: {} });
+
+    const results = await Promise.all([
+      client.callTool({ name: 'job_status', arguments: { ticket: 'ACME-1' } }),
+      client.callTool({ name: 'definition_validate', arguments: {} }),
+    ]);
+
+    expect([results.map((result) => result.isError), fetchImpl.calls.length]).toEqual([[true, true], 2]);
+  });
+
+  it('should answer again after the clock has moved on by the retry time', async () => {
+    const fetchImpl = makeMockFetch({ items: [] });
+    const { client, advance } = await connectLimited(2, fetchImpl);
+    for (let i = 0; i < 3; i += 1) await client.callTool({ name: 'waiting_on_you', arguments: {} });
+    advance(30_000);
+
+    const result = await client.callTool({ name: 'waiting_on_you', arguments: {} });
+
+    expect([result.isError, fetchImpl.calls.length]).toEqual([undefined, 3]);
+  });
+
+  it('should round the retry time up to a whole second and say "1 second" in the singular', async () => {
+    const fetchImpl = makeMockFetch({ items: [] });
+    const { client, advance } = await connectLimited(60, fetchImpl);
+    for (let i = 0; i < 60; i += 1) await client.callTool({ name: 'waiting_on_you', arguments: {} });
+    advance(400);
+
+    const result = await client.callTool({ name: 'waiting_on_you', arguments: {} });
+
+    expect(textOf(result)).toContain('Retry in 1 second.');
+  });
+
+  it('should not spend a call on a request that fails input validation', async () => {
+    const fetchImpl = makeMockFetch({ items: [] });
+    const { client } = await connectLimited(1, fetchImpl);
+    await client.callTool({ name: 'metrics_summary', arguments: { days: 0 } });
+
+    const result = await client.callTool({ name: 'waiting_on_you', arguments: {} });
+
+    expect([result.isError, fetchImpl.calls.length]).toEqual([undefined, 1]);
+  });
+
+  it('should allow 60 calls a minute when no limit is given', async () => {
+    const fetchImpl = makeMockFetch({ items: [] });
+    const context = makeMockCliContext({ env: { EVENTS_READ_TOKEN: MOCK_SECRET_VALUE } });
+    const client = await makeMockMcpClient(createFactoryMcpServer({ context, gatewayUrl: GATEWAY, fetchImpl, now: () => 5_000_000 }, '0.0.0-test'));
+
+    for (let i = 0; i < 60; i += 1) await client.callTool({ name: 'waiting_on_you', arguments: {} });
+    const refused = await client.callTool({ name: 'waiting_on_you', arguments: {} });
+
+    expect([fetchImpl.calls.length, refused.isError, textOf(refused)]).toEqual([60, true, expect.stringContaining('allows 60 tool calls per minute')]);
+  });
+});
+
 describe('matchesJob', () => {
   it.each([
     ['ACME-42', true],
