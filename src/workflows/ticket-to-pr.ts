@@ -7,7 +7,7 @@ import { classifyStop, type Fault } from '../fault/taxonomy';
 import { z } from 'zod';
 import type { HookRunner } from '../hooks/runner';
 import type { Episode, MemoryStore } from '../memory/sqlite-store';
-import type { AgentRunnerPort } from '../ports/agent-runner';
+import type { AgentRunnerPort, AgentUsage } from '../ports/agent-runner';
 import type { PersonaRegistry } from '../ports/persona';
 import type { Workflow } from '../ports/workflow';
 import type { WorkEvent } from '../ports/work-event';
@@ -22,6 +22,7 @@ import { changeRiskNote, measureChangeRisk, type ChangeRisk } from '../change-ri
 import type { ChangeRiskMode } from '../change-risk/modes';
 import { ticketSlug } from '../lib/ticket-slug';
 import type { PrTemplate } from '../pr-templates/loader';
+import { renderProvenanceBlock, type RunProvenance } from '../pr-templates/provenance';
 import { renderPrTemplate } from '../pr-templates/render';
 import { runWorkflow, type RunResult } from './engine';
 import type { RunRegistry } from './run-registry';
@@ -37,6 +38,8 @@ export interface Workspace {
   createReadOnly?(workspacePath: string): Promise<string>;
   /** Files changed or added in that checkout since `head`, and a moved HEAD. Required with `createReadOnly`. */
   readOnlyChanges?(workspacePath: string, head: string): Promise<string[]>;
+  /** The base and head commit ids of the work, for the pull request's provenance. Optional: without it those fields read "not recorded". */
+  commitIds?(workspacePath: string): Promise<{ base: string; head: string }>;
   diffAgainstBase(workspacePath: string): Promise<string>;
   commitAll(workspacePath: string, message: string): Promise<boolean>;
   push(workspacePath: string, localBranch: string, remoteBranch: string): Promise<void>;
@@ -86,6 +89,10 @@ export interface PipelineDeps extends Omit<EngineDeps, 'diff'> {
   blindTests?: (item: WorkItem, workspacePath: string) => Promise<{ note: string }>;
   /** Replaces the built-in PR body with a loaded company template, filling its `{{token}}` placeholders. Unset means the built-in body. */
   prTemplate?: PrTemplate;
+  /** The factory definition name or prompt version in use, shown in the pull request's provenance. Unset reads "not recorded". */
+  configVersion?: string;
+  /** The clock for the provenance times; tests pass their own. */
+  now?: () => Date;
 }
 
 export type TicketOutcome =
@@ -214,6 +221,17 @@ export function initialPrompt(item: WorkItem, lessons: Episode[], context = ''):
     .join('\n');
 }
 
+/** A failed git lookup must not stop the pull request: the commit fields then read "not recorded". */
+async function commitIdsOrUndefined(deps: PipelineDeps, workspacePath: string, log: Pick<Logger, 'warn'>): Promise<{ base: string; head: string } | undefined> {
+  if (deps.workspace.commitIds === undefined) return undefined;
+  try {
+    return await deps.workspace.commitIds(workspacePath);
+  } catch (error) {
+    log.warn({ reason: error instanceof Error ? error.message : 'unknown' }, 'commit ids not read; provenance will not record them');
+    return undefined;
+  }
+}
+
 /** Independent tests never block or repair a ticket (option B); a crash in the blind run or its agent must not take the PR down with it. */
 async function runBlindTestsIfEnabled(deps: PipelineDeps, item: WorkItem, workspacePath: string, log: Pick<Logger, 'warn'>): Promise<string | undefined> {
   if (!deps.blindTests) return undefined;
@@ -226,11 +244,12 @@ async function runBlindTestsIfEnabled(deps: PipelineDeps, item: WorkItem, worksp
 }
 
 /** The keyword adapter cannot judge acceptance criteria, so its approvals ask for a full human review. */
-export function pullRequestBody(item: WorkItem, outcome: Extract<LoopOutcome, { success: true }>, annotations: readonly string[] = [], risk?: ChangeRisk, blindTestNote?: string, template?: PrTemplate, evidence = ''): string {
+export function pullRequestBody(item: WorkItem, outcome: Extract<LoopOutcome, { success: true }>, annotations: readonly string[] = [], risk?: ChangeRisk, blindTestNote?: string, template?: PrTemplate, evidence = '', provenance?: RunProvenance): string {
   const reviewNote = outcome.reviewProvider === 'keyword' ? '\n\n> The review gate ran rule-based checks only. A human must review this change in full.' : '';
   const hookNotes = annotations.length === 0 ? '' : `\n\nHook notes:\n${annotations.map((note) => `- ${note}`).join('\n')}`;
   const riskNote = risk === undefined ? '' : `\n\n${changeRiskNote(risk)}`;
   const blindTestLine = blindTestNote === undefined ? '' : `\n\n> ${blindTestNote}`;
+  const provenanceSection = provenance === undefined ? '' : `\n\n${renderProvenanceBlock(provenance)}\n`;
   if (template !== undefined) {
     return renderPrTemplate(template, {
       ticketId: item.id,
@@ -243,7 +262,7 @@ export function pullRequestBody(item: WorkItem, outcome: Extract<LoopOutcome, { 
       riskNote,
       hookNotes,
       blindTestNote: blindTestLine,
-    }) + evidence;
+    }) + evidence + provenanceSection;
   }
   return (
     [
@@ -257,7 +276,8 @@ export function pullRequestBody(item: WorkItem, outcome: Extract<LoopOutcome, { 
     riskNote +
     hookNotes +
     blindTestLine +
-    evidence
+    evidence +
+    provenanceSection
   );
 }
 
@@ -280,6 +300,10 @@ interface RunState {
   attemptsUsed: number;
   /** An agent program (coder, repair or reviewer) could not be launched, or the spending limit refused it; set for the whole run. */
   agentNotStarted?: boolean;
+  /** What the coding agent reported using, from its latest implement or repair run; the pull request names it. */
+  agentUsage?: AgentUsage;
+  /** When the run's first step began, as the provenance start time. */
+  startedAt?: Date;
 }
 
 function diffHash(diff: string): string {
@@ -362,6 +386,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
   const launchAgent: AgentRunnerPort = async (request) => {
     const result = await deps.launchAgent(request);
     if (result.status === 'failed' && result.notStarted === true) state.agentNotStarted = true;
+    if (result.status === 'ok' && result.usage !== undefined && (request.role === undefined || request.role === 'implement' || request.role === 'repair')) state.agentUsage = result.usage;
     return result;
   };
   const review: EngineDeps['review'] = async (diff, criteria, context) => {
@@ -375,7 +400,10 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
   const attemptState: AttemptState = { lastTestFailure: '' };
   const planOn = options.plan !== undefined && options.resumeFromBranch === undefined;
 
+  const now = deps.now ?? (() => new Date());
+
   const triage = async (input: StepContext): Promise<EngineStepResult> => {
+    state.startedAt ??= now();
     const before = await input.hook('beforeTriage');
     if (before.blocked) return blockedBy(before);
     if (options.resumeFromBranch !== undefined) {
@@ -390,6 +418,19 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     if (after.blocked) return blockedBy(after);
     return { status: 'done', output: result };
   };
+
+  /** Only what the run holds: a missing commit, time or usage stays unset and prints as "not recorded". */
+  const runProvenance = (runId: string, commits: { base: string; head: string } | undefined): RunProvenance => ({
+    agent: state.agentUsage?.runner,
+    model: state.agentUsage?.model,
+    runId,
+    ticket: item.id,
+    baseSha: commits?.base,
+    headSha: commits?.head,
+    configVersion: deps.configVersion,
+    startedAt: state.startedAt?.toISOString(),
+    endedAt: now().toISOString(),
+  });
 
   const recall = async (): Promise<EngineStepResult> => {
     return { status: 'done', output: { lessons: deps.memory.retrieveRelevantMemories(`${item.title} ${item.acceptanceCriteria || item.description}`, 2) } };
@@ -482,7 +523,8 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
       return { status: 'done', output: { status: 'branch_pushed', ticketId: item.id, attempts: verified.attempts, branch: branches.work } satisfies TicketOutcome };
     }
     const blindTestNote = await runBlindTestsIfEnabled(deps, item, workspacePath, log);
-    const pullRequest = await deps.openPullRequest({ workspacePath, branchName: branches.work, title: `feat(${item.id}): ${item.title}`, body: pullRequestBody(item, verified, input.annotations(), risk, blindTestNote, deps.prTemplate, evidenceSection(state.passingCheck, state.approvedDiffHash)) });
+    const provenance = await runProvenance(input.runId, await commitIdsOrUndefined(deps, workspacePath, log));
+    const pullRequest = await deps.openPullRequest({ workspacePath, branchName: branches.work, title: `feat(${item.id}): ${item.title}`, body: pullRequestBody(item, verified, input.annotations(), risk, blindTestNote, deps.prTemplate, evidenceSection(state.passingCheck, state.approvedDiffHash), provenance) });
     log.info({ attempts: verified.attempts, pullRequest }, 'pull request opened');
     return { status: 'done', output: { status: 'pr_created', ticketId: item.id, attempts: verified.attempts, pullRequest } satisfies TicketOutcome, ...(risk === undefined ? {} : { eventPayload: { changeRisk: risk.tier, blastRadius: risk.blast.tier, verificationComplexity: risk.complexity.tier, files: risk.blast.files, lines: risk.blast.lines } }) };
   };

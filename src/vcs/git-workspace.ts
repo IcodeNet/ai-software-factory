@@ -89,6 +89,13 @@ export class GitWorkspace {
     await this.git(['worktree', 'add', '--force', '-B', branchName, workspacePath, `origin/${fromRemoteBranch}`], this.settings.repoPath);
   }
 
+  /** The commit the branch started from (where it meets the base branch) and the commit it is at now, for the pull request's provenance. */
+  async commitIds(workspacePath: string): Promise<{ base: string; head: string }> {
+    const head = (await this.git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    const base = (await this.git(['merge-base', 'HEAD', this.baseRef], workspacePath)).stdout.trim();
+    return { base, head };
+  }
+
   /** Staging first makes new files show up in the diff. */
   async diffAgainstBase(workspacePath: string): Promise<string> {
     await this.git(['add', '-A'], workspacePath);

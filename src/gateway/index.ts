@@ -128,7 +128,8 @@ function main(): void {
     }
     throw error;
   }
-  const { memory, workspace, pipelineDeps, decisionId, models, cost } = wired;
+  const { memory, workspace, decisionId, models, cost } = wired;
+  const pipelineDeps = definition.state === 'loaded' ? { ...wired.pipelineDeps, configVersion: definition.name } : wired.pipelineDeps;
   const durability = wireIntakeDurability(config, logger);
   const queue = new JobQueue(logger, { ledger: durability.ledger, scaleSignal: scaleSignalFor(config) });
   const intake = wireIntakeExtras(config, logger);
