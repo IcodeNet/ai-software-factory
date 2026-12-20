@@ -19,15 +19,18 @@ export interface RunProvenance {
 
 type Field = keyof RunProvenance;
 
+/** How a value is checked: `id` and `sha` are strict identifiers, `text` is a short safe phrase, `time` is ISO 8601. */
+type FieldKind = 'id' | 'text' | 'sha' | 'time';
+
 /** Label for the readable list, key for the machine-readable lines, and how each value is checked. */
-const FIELDS: ReadonlyArray<{ field: Field; label: string; key: string; kind: 'text' | 'sha' | 'time' }> = [
+const FIELDS: ReadonlyArray<{ field: Field; label: string; key: string; kind: FieldKind }> = [
   { field: 'agent', label: 'Agent', key: 'agent', kind: 'text' },
   { field: 'model', label: 'Model', key: 'model', kind: 'text' },
-  { field: 'runId', label: 'Run id', key: 'run_id', kind: 'text' },
-  { field: 'ticket', label: 'Ticket', key: 'ticket', kind: 'text' },
+  { field: 'runId', label: 'Run id', key: 'run_id', kind: 'id' },
+  { field: 'ticket', label: 'Ticket', key: 'ticket', kind: 'id' },
   { field: 'baseSha', label: 'Base commit', key: 'base_sha', kind: 'sha' },
   { field: 'headSha', label: 'Head commit', key: 'head_sha', kind: 'sha' },
-  { field: 'configVersion', label: 'Configuration version', key: 'config_version', kind: 'text' },
+  { field: 'configVersion', label: 'Configuration version', key: 'config_version', kind: 'id' },
   { field: 'startedAt', label: 'Started (UTC)', key: 'started_at', kind: 'time' },
   { field: 'endedAt', label: 'Ended (UTC)', key: 'ended_at', kind: 'time' },
 ];
@@ -40,22 +43,36 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d
 /** A local path, a home path or a file link: starts as one, or holds a well-known system or home folder. A model id such as `vendor/model` is not one. */
 const PATH_LIKE = /^(?:[/~\\]|[A-Za-z]:[\\/]|file:)|(?:^|[\s=:])\/(?:home|Users|root|tmp|var|mnt|etc|opt|private|srv)\/|[A-Za-z]:\\/;
 
-/** Returns the value to print, or undefined when it is empty, unsafe or not in the expected shape. */
-function clean(value: string | undefined, kind: 'text' | 'sha' | 'time'): string | undefined {
+/** An id: letters, digits and `. _ : / -` only. No space, `@`, brackets, `#`, `!` or anything else Markdown or GitHub acts on. */
+const ID_CHARS = /^[A-Za-z0-9._:/-]+$/;
+/** Short free text such as an agent or model name: the id characters plus a space, `+`, `,` and round brackets. Square and angle brackets, `@`, `!`, `#`, `|` and `*` stay out. */
+const TEXT_CHARS = /^[A-Za-z0-9._:/+,() -]+$/;
+/** A `..` path step, or a link scheme such as `https://`, which GitHub would turn into a link. */
+const RELATIVE_OR_LINK = /\.\.|:\/\//;
+/** A control, format (zero-width or direction mark), or Unicode line or paragraph separator character. */
+const HIDDEN_CHAR = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
+/**
+ * Returns the value to print, or undefined when it is empty, unsafe or not in the expected shape.
+ * A long value is cut first, so every check runs on the exact text that would print and a cut cannot split a token afterwards.
+ */
+function clean(value: string | undefined, kind: FieldKind): string | undefined {
   if (value === undefined) return undefined;
-  const text = value.trim();
-  if (text === '') return undefined;
-  if (kind === 'sha') return COMMIT_ID.test(text) ? text : undefined;
+  const trimmed = value.trim();
+  if (trimmed === '') return undefined;
+  if (kind === 'sha') return COMMIT_ID.test(trimmed) ? trimmed : undefined;
   if (kind === 'time') {
-    if (!ISO_TIME.test(text)) return undefined;
-    const parsed = new Date(text);
+    if (!ISO_TIME.test(trimmed)) return undefined;
+    const parsed = new Date(trimmed);
     return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
   }
-  // A line break, a comment end, markup or a code fence would break the list or the comment, so such a value is dropped, not repaired.
-  if (/[\p{Cc}<>`]/u.test(text) || text.includes('-->')) return undefined;
-  if (PATH_LIKE.test(text)) return undefined;
+  const text = (trimmed.length > MAX_VALUE_CHARS ? trimmed.slice(0, MAX_VALUE_CHARS) : trimmed).trim();
+  // A line break, a comment end, markup, a mention, a link or a hidden character would break the list or the comment, so such a value is dropped, not repaired.
+  if (HIDDEN_CHAR.test(text) || text.includes('-->')) return undefined;
+  if (!(kind === 'id' ? ID_CHARS : TEXT_CHARS).test(text)) return undefined;
+  if (RELATIVE_OR_LINK.test(text) || PATH_LIKE.test(text)) return undefined;
   if (redactText(text) !== text) return undefined;
-  return text.length > MAX_VALUE_CHARS ? text.slice(0, MAX_VALUE_CHARS) : text;
+  return text;
 }
 
 /**
@@ -77,7 +94,8 @@ export function renderProvenanceBlock(provenance: RunProvenance): string {
 
 /** Reads the machine-readable lines back. A field that said "not recorded" is left unset. Undefined when the body has no block. */
 export function parseProvenanceBlock(body: string): RunProvenance | undefined {
-  const start = body.indexOf(`<!-- ${MARKER}`);
+  // The real block is always appended last, so the last marker wins; one earlier in the body (a template, review feedback) is ignored.
+  const start = body.lastIndexOf(`<!-- ${MARKER}`);
   if (start === -1) return undefined;
   const end = body.indexOf('-->', start);
   if (end === -1) return undefined;
