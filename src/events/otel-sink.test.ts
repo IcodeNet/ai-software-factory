@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeMockRunEventInput } from './__mocks__/makeMockRunEventInput.mock';
 import { parseOtlpHeaders } from './otel-headers';
-import { createOtelSink, otelSinkFromConfig, tracesUrl, type OtelSinkOptions } from './otel-sink';
+import { createOtelSink, MAX_SHUTDOWN_MS, otelSinkFromConfig, tracesUrl, type OtelSinkOptions } from './otel-sink';
 import { fanOutSink } from './sink';
 import type { RunEventInput } from '../ports/run-event';
 
@@ -51,12 +51,19 @@ describe('tracesUrl', () => {
     ['http://collector:4318/', 'http://collector:4318/v1/traces'],
     ['http://collector:4318/mycollector/', 'http://collector:4318/mycollector/v1/traces'],
     ['https://otel.example.com/prefix', 'https://otel.example.com/prefix/v1/traces'],
+    ['https://h.example/a//', 'https://h.example/a/v1/traces'],
+    ['https://h.example/?key=abc', 'https://h.example/v1/traces?key=abc'],
+    ['https://h.example/team?key=abc#frag', 'https://h.example/team/v1/traces?key=abc'],
   ])('should add v1/traces to %s', (base, expected) => {
     expect(tracesUrl(base)).toBe(expected);
   });
 });
 
 describe('parseOtlpHeaders', () => {
+  it.each(['x-key=%C4%80', 'x-key=%E2%82%AC', 'x-key=ok%00'])('should reject a decoded value that fetch cannot send: %s', (raw) => {
+    expect(parseOtlpHeaders(raw)).toBeUndefined();
+  });
+
   it('should read name=value pairs and decode percent-encoding', () => {
     expect(parseOtlpHeaders('x-team=a, x-key=b%20c')).toEqual({ 'x-team': 'a', 'x-key': 'b c' });
   });
@@ -263,12 +270,11 @@ describe('what is sent', () => {
     expect(step.attributes).toContainEqual({ key: 'factory.step.skipped', value: { boolValue: true } });
   });
 
-  it('should add a gate waiting event to the open step span', async () => {
+  it('should add a gate waiting event to the step span', async () => {
     const { sink, calls } = make();
 
     sink.emit(stepStarted());
     sink.emit(makeMockRunEventInput({ type: 'gate.waiting', payload: { gateId: 'gate-7' }, timestamp: T1 }));
-    sink.emit(stepFinished('run-1', 'triage', T2));
     await sink.flush();
 
     const step = spansOf(calls[0] as Call)[0] as JsonSpan;
@@ -509,3 +515,208 @@ describe('the bounds', () => {
     expect(calls.flatMap(spansOf)).toHaveLength(1);
   });
 });
+
+describe('redirects', () => {
+  it('should send with redirect error so the body and custom headers never follow a redirect', async () => {
+    const { sink, calls } = make({ headers: { 'x-api-key': 'k' } });
+
+    sink.emit(runStarted());
+    sink.emit(runFinished());
+    await sink.flush();
+
+    expect(calls[0]?.init.redirect).toBe('error');
+  });
+
+  it('should log and drop the batch when the request is refused because of a redirect', async () => {
+    const { sink, log } = make({}, () => { throw new TypeError('fetch failed'); });
+
+    sink.emit(runStarted());
+    sink.emit(runFinished());
+    await sink.flush();
+
+    expect(sink.stats().dropped).toBe(1);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the shutdown deadline', () => {
+  /** A collector that answers each request after `ms`, and honours the abort signal as the real fetch does. */
+  function slowCollector(ms: number) {
+    const state = { started: 0, answered: 0 };
+    const fetchFn = vi.fn((_url: string | URL | Request, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+      state.started += 1;
+      const timer = setTimeout(() => { state.answered += 1; resolve(new Response('{}', { status: 200 })); }, ms);
+      init?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('aborted', 'AbortError')); });
+    })) as unknown as typeof fetch;
+    return { fetchFn, state };
+  }
+
+  it('should spend one deadline on the whole queue, cancel the active request and count and drop the rest', async () => {
+    const { fetchFn, state } = slowCollector(60);
+    const log = logger();
+    // Each request would finish well inside its own timeout (150 ms), so only a total deadline can stop six of them.
+    const sink = createOtelSink({ endpoint: ENDPOINT, fetch: fetchFn, logger: log, timeoutMs: 150, maxBatch: 1, flushIntervalMs: 3_600_000 });
+    for (let i = 0; i < 6; i += 1) {
+      sink.emit(runStarted(`run-${i}`));
+      sink.emit(runFinished(`run-${i}`));
+    }
+
+    const started = Date.now();
+    await sink.close();
+
+    expect(Date.now() - started).toBeLessThan(330);
+    expect(state.started).toBeLessThan(6);
+    expect(sink.stats().queued).toBe(0);
+    expect(sink.stats().dropped).toBe(6 - state.answered);
+  });
+
+  it('should cap the deadline at MAX_SHUTDOWN_MS however long the request timeout is', async () => {
+    vi.useFakeTimers();
+    try {
+      const { fetchFn } = slowCollector(10 * 60_000);
+      const sink = createOtelSink({ endpoint: ENDPOINT, fetch: fetchFn, logger: logger(), timeoutMs: 60_000, flushIntervalMs: 3_600_000 });
+      sink.emit(runStarted());
+      sink.emit(runFinished());
+      let settled = false;
+      const closing = sink.close().then(() => { settled = true; });
+
+      await vi.advanceTimersByTimeAsync(MAX_SHUTDOWN_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      await closing;
+
+      expect(settled).toBe(true);
+      expect(sink.stats().dropped).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('should keep the cap inside the 30 second termination grace of the compose file and the bicep template', () => {
+    expect(MAX_SHUTDOWN_MS).toBeLessThanOrEqual(10_000);
+  });
+});
+
+describe('a flush that is already settling', () => {
+  it('should send a span queued after an unawaited flush when close follows', async () => {
+    const { sink, calls } = make();
+
+    void sink.flush();
+    sink.emit(runStarted());
+    sink.emit(runFinished());
+    await sink.close();
+
+    expect(calls.flatMap(spansOf)).toHaveLength(1);
+    expect(sink.stats().queued).toBe(0);
+  });
+
+  it('should send a span queued after an unawaited flush when flush follows', async () => {
+    const { sink, calls } = make();
+
+    void sink.flush();
+    sink.emit(runStarted());
+    sink.emit(runFinished());
+    await sink.flush();
+
+    expect(calls.flatMap(spansOf)).toHaveLength(1);
+  });
+});
+
+describe('a gate that pauses a run', () => {
+  const gateWaiting = (step = 'approve', timestamp = T1): RunEventInput => makeMockRunEventInput({ type: 'gate.waiting', runId: 'run-1', step, payload: { gateId: 'gate-7' }, ...at(timestamp) });
+
+  it('should export the step and run spans as paused, with the gate event, when the engine sends gate.waiting and no end event', async () => {
+    const { sink, calls } = make();
+
+    // The engine's real sequence for a pause: no step.finished and no run.finished follow (src/workflows/engine.ts).
+    sink.emit(runStarted('run-1', T0));
+    sink.emit(stepStarted('run-1', 'approve', T0));
+    sink.emit(gateWaiting());
+    await sink.flush();
+
+    const spans = calls.flatMap(spansOf);
+    const step = spans.find((span) => span.name === 'factory.step approve') as JsonSpan;
+    const run = spans.find((span) => span.name.startsWith('invoke_workflow')) as JsonSpan;
+    expect(spans).toHaveLength(2);
+    expect(step.events?.[0]).toMatchObject({ name: 'factory.gate.waiting' });
+    expect(JSON.stringify(step.events?.[0]?.attributes)).toContain('gate-7');
+    expect(step.attributes).toContainEqual({ key: 'factory.step.paused', value: { boolValue: true } });
+    expect(run.attributes).toContainEqual({ key: 'factory.run.paused', value: { boolValue: true } });
+    expect(step.parentSpanId).toBe(run.spanId);
+    expect(step.endTimeUnixNano).toBe(String(BigInt(Date.parse(T1)) * 1_000_000n));
+    expect(run.endTimeUnixNano).toBe(step.endTimeUnixNano);
+    expect(step.status).toBeUndefined();
+    expect(run.status).toBeUndefined();
+    expect(sink.stats().open).toBe(0);
+  });
+
+  it('should not mark a run that finishes normally as paused', async () => {
+    const { sink, calls } = make();
+
+    sink.emit(runStarted());
+    sink.emit(stepStarted());
+    sink.emit(stepFinished());
+    sink.emit(runFinished());
+    await sink.flush();
+
+    expect(JSON.stringify(calls.flatMap(spansOf))).not.toContain('paused');
+  });
+
+  it('should ignore a gate event for a step it did not see start, without failing', async () => {
+    const { sink, calls } = make();
+
+    sink.emit(gateWaiting());
+    await sink.flush();
+
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('a partly refused batch', () => {
+  const partial = (body: unknown) => () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status: 200 });
+
+  it('should count rejected spans as dropped and warn without the collector message', async () => {
+    const { sink, log } = make({}, partial({ partialSuccess: { rejectedSpans: '2', errorMessage: 'secret-detail-from-collector' } }));
+
+    for (let i = 0; i < 3; i += 1) {
+      sink.emit(runStarted(`run-${i}`));
+      sink.emit(runFinished(`run-${i}`));
+    }
+    await sink.flush();
+
+    expect(sink.stats().dropped).toBe(2);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain('secret-detail-from-collector');
+    expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ rejected: 2 }), expect.any(String));
+  });
+
+  it.each([
+    ['an empty object', {}],
+    ['zero rejected', { partialSuccess: { rejectedSpans: 0 } }],
+    ['an empty partialSuccess (a warning only)', { partialSuccess: { errorMessage: 'note' } }],
+    ['not JSON', 'not json'],
+    ['a negative number', { partialSuccess: { rejectedSpans: -4 } }],
+  ])('should not count anything as dropped for %s', async (_label, body) => {
+    const { sink, log } = make({}, partial(body));
+
+    sink.emit(runStarted());
+    sink.emit(runFinished());
+    await sink.flush();
+
+    expect(sink.stats().dropped).toBe(0);
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
+  it('should read no more than the bounded size of a response body', async () => {
+    const big = JSON.stringify({ partialSuccess: { rejectedSpans: 1 }, pad: 'x'.repeat(200_000) });
+    const { sink } = make({}, partial(big));
+
+    sink.emit(runStarted());
+    sink.emit(runFinished());
+    await sink.flush();
+
+    // Cut off before the JSON is whole, so it is not read as a rejection.
+    expect(sink.stats().dropped).toBe(0);
+  });
+});
+

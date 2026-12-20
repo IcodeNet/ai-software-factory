@@ -85,8 +85,8 @@ describe('mapRunEvent names', () => {
     expect(mapRunEvent(makeMockRunEventInput({ type: 'step.failed', payload: { cause: 'something new' } }))?.attributes['error.type']).toBe('_OTHER');
   });
 
-  it('should add a span event when a gate is waiting', () => {
-    expect(mapRunEvent(makeMockRunEventInput({ type: 'gate.waiting', payload: { gateId: 'gate-7' } }))).toMatchObject({ signal: 'span.event', name: 'factory.gate.waiting', attributes: { 'factory.gate.id': 'gate-7' } });
+  it('should add a span event and pause the spans when a gate is waiting', () => {
+    expect(mapRunEvent(makeMockRunEventInput({ type: 'gate.waiting', payload: { gateId: 'gate-7' } }))).toMatchObject({ signal: 'span.pause', name: 'factory.gate.waiting', attributes: { 'factory.gate.id': 'gate-7' } });
   });
 });
 

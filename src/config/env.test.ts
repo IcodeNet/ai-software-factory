@@ -615,9 +615,32 @@ describe('OpenTelemetry export settings', () => {
     expect(config.OTEL_EXPORTER_OTLP_TIMEOUT).toBe(10_000);
   });
 
-  it('should turn on only when set to true and reject a nonsense value', () => {
+  it('should turn on only for the lower-case word true, and read false, blank and unset as off', () => {
     expect(loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: 'true' }).OTEL_EXPORT_ENABLED).toBe(true);
-    expect(() => loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: 'maybe' })).toThrow(ConfigError);
+    expect(loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: 'false' }).OTEL_EXPORT_ENABLED).toBe(false);
+    expect(loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: '' }).OTEL_EXPORT_ENABLED).toBe(false);
+    expect(loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: '  ' }).OTEL_EXPORT_ENABLED).toBe(false);
+  });
+
+  it.each(['TRUE', 'True', '1', 'yes', 'on', 'enabled', 'maybe', '0', 'FALSE'])('should reject %s instead of reading it as a switch', (value) => {
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: value })).toThrow(ConfigError);
+  });
+
+  it.each(['http://collector.example:4318/?key=abc', 'http://collector.example:4318/v1?x=1', 'http://collector.example:4318/#frag', 'http://collector.example:4318?'])('should reject an endpoint with a query or fragment: %s', (endpoint) => {
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_ENDPOINT: endpoint })).toThrow(ConfigError);
+  });
+
+  it('should reject a header value that fetch cannot send, without printing it', () => {
+    let message = '';
+    try {
+      loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_HEADERS: 'x-team=%C4%80' });
+    } catch (error) {
+      message = String(error);
+    }
+
+    expect(message).toContain('OTEL_EXPORTER_OTLP_HEADERS');
+    expect(message).not.toContain('%C4%80');
+    expect(message).not.toContain('Ā');
   });
 
   it('should read an http or https endpoint and treat blank as unset', () => {

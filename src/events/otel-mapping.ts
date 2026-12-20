@@ -37,6 +37,9 @@ export const FACTORY_ATTRIBUTES = [
   'factory.step.skipped',
   'factory.gate.id',
   'factory.run.outcome',
+  /** Set by the exporter, not the mapping, on the step and run spans it ends when a gate pauses the run. */
+  'factory.step.paused',
+  'factory.run.paused',
 ] as const;
 
 export type FactoryAttributeName = (typeof FACTORY_ATTRIBUTES)[number];
@@ -58,8 +61,8 @@ export type OtelSignal =
   | 'span.start'
   /** Close the span named by `correlation`. */
   | 'span.end'
-  /** Add a named event to the span named by `correlation`. */
-  | 'span.event';
+  /** Add a named event to the step span named by `correlation`, then end that span and its run span as paused: the engine sends nothing more for this run id. */
+  | 'span.pause';
 
 export interface OtelMapping {
   signal: OtelSignal;
@@ -92,7 +95,7 @@ export const EVENT_MAPPING: Record<RunEventType, Mapped | Skipped> = {
   'step.started': { signal: 'span.start', basis: 'factory name: the conventions have no span for a plain workflow step' },
   'step.finished': { signal: 'span.end', basis: 'ends the span step.started opened' },
   'step.failed': { signal: 'span.end', basis: 'ends the step span with error.type' },
-  'gate.waiting': { signal: 'span.event', basis: 'factory name: a pause for a person is an event on the step span' },
+  'gate.waiting': { signal: 'span.pause', basis: 'factory name: a pause for a person is an event on the step span; the engine ends neither span, so the exporter ends both as paused' },
 };
 
 /** The `cause` values the workflow engine puts on step.failed; anything else is reported as `_OTHER`, the conventions' catch-all. */
