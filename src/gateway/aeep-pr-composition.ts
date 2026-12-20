@@ -123,7 +123,7 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
   try {
     rawEntry = selectAeepPrEntry({ enabled: true, ledger, clock: { nowMs, after: systemGatewayClock.after }, authority: host.creationAuthority as AeepPrEffectAuthority,
       buildEffect: () => createGitHubAeepPrEffect({ ...common, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, token: host.credentials.effect as string }, runner) });
-    repair = createGitHubAeepRepair({ ...common, gatewayAuthorId: authorId, flagGuideUrl: provider.flagGuideUrl, token: host.credentials.repair as string }, runner);
+    repair = createGitHubAeepRepair({ ...common, repositoryId: provider.repositoryId, gatewayAuthorId: authorId, flagGuideUrl: provider.flagGuideUrl, token: host.credentials.repair as string }, runner);
   } catch (error) {
     logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'AEEP gateway pieces are invalid, so nothing was registered');
     return { status: 'failed-closed', missing: ['valid provider settings'] };

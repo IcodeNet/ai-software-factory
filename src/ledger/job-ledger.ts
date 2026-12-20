@@ -87,6 +87,8 @@ export interface AeepRepairJobRow {
   state: 'started' | 'bound' | 'unresolved' | 'revoked' | 'cancelled';
   boundPullRequestNumber?: number;
   sinceMs?: number;
+  /** True when a close claim for this key is `unconfirmed` (a close whose answer was lost) or `closing` (never taken over). */
+  closeClaimOpen?: true;
 }
 
 export type AeepReservation = { kind: 'reserved' | 'existing'; receipt: AeepDispatchReceipt } | { kind: 'conflict' };
@@ -566,9 +568,10 @@ export class SqliteJobLedger implements JobLedgerPort {
   listAeepRepairJobs(): AeepRepairJobRow[] {
     const rows = this.db.prepare<[], { dispatch_key: string; dispatch_fence: number; dispatch_pr_attempt_hash: string | null;
       dispatch_pr_binding_hash: string | null; dispatch_pr_number: number | null; revoked_through: number | null;
-      started_at_ms: number | null; ended_at_ms: number | null }>(
+      started_at_ms: number | null; ended_at_ms: number | null; close_claim_open: number }>(
       `SELECT j.dispatch_key, j.dispatch_fence, j.dispatch_pr_attempt_hash, j.dispatch_pr_binding_hash, j.dispatch_pr_number,
-              f.revoked_through, e.started_at_ms, e.ended_at_ms
+              f.revoked_through, e.started_at_ms, e.ended_at_ms,
+              EXISTS (SELECT 1 FROM aeep_close_claim c WHERE c.dispatch_key = j.dispatch_key AND c.state IN ('unconfirmed', 'closing')) AS close_claim_open
        FROM job_ledger j LEFT JOIN aeep_fence f ON f.task_hash = j.dispatch_task_hash
        LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key WHERE j.dispatch_key IS NOT NULL`).all();
     return rows.flatMap((row): AeepRepairJobRow[] => {
@@ -578,7 +581,8 @@ export class SqliteJobLedger implements JobLedgerPort {
       const state: AeepRepairJobRow['state'] = revoked ? 'revoked' : row.dispatch_pr_binding_hash !== null ? 'bound'
         : row.started_at_ms !== null && row.ended_at_ms === null ? 'started' : 'unresolved';
       return [{ key: row.dispatch_key, state, ...(row.dispatch_pr_number === null ? {} : { boundPullRequestNumber: row.dispatch_pr_number }),
-        ...(row.started_at_ms === null ? {} : { sinceMs: row.started_at_ms }) }];
+        ...(row.started_at_ms === null ? {} : { sinceMs: row.started_at_ms }),
+        ...(row.close_claim_open === 1 ? { closeClaimOpen: true as const } : {}) }];
     });
   }
 

@@ -76,6 +76,17 @@ describe('stray branch plan: guard on open pull requests', () => {
     }
   });
 
+  it('should leave a branch that is the base of an open pull request, whatever its head', () => {
+    const stacked = openPr(`aeep/${keyB}`, { base: { ref: `aeep/${keyA}`, repositoryId: 77, repository: 'example/widgets' } });
+    expect(first({ prs: [stacked] })).toEqual({ kind: 'leave', name: `aeep/${keyA}`, reason: 'is-base-of-open-pull-request' });
+    expect(first({ prs: [{ ...stacked, base: null } as unknown as AeepRepairPullRequest] }).kind).toBe('delete');
+  });
+
+  it('should leave a branch whose key has an unconfirmed or closing close claim', () => {
+    expect(first({ ledger: ledgerOf({ ...revoked(), closeClaimOpen: true }) })).toEqual({ kind: 'leave', name: `aeep/${keyA}`, reason: 'close-claim-open' });
+    expect(first({ ledger: ledgerOf({ key: keyA, state: 'unresolved', sinceMs: old, closeClaimOpen: true }) }).kind).toBe('leave');
+  });
+
   it('should still delete one branch when the open pull request is on another branch, and survive a null head', () => {
     expect(first({ prs: [openPr(`aeep/${keyB}`)] }).kind).toBe('delete');
     expect(first({ prs: [{ ...openPr('x'), head: null } as unknown as AeepRepairPullRequest] }).kind).toBe('delete');
@@ -214,6 +225,14 @@ describe('stray branch plan: the per-run limit', () => {
   });
 });
 
+describe('stray branch delete-time ledger check: close claim', () => {
+  it('should refuse the delete when a close claim has become unconfirmed or closing since the plan', () => {
+    const action = { kind: 'delete', name: `aeep/${keyA}`, key: keyA, expectedHeadSha: head, keyState: 'revoked' } as const;
+    expect(ledgerStillAllowsBranchDelete(action, ledgerOf(revoked()))).toBe(true);
+    expect(ledgerStillAllowsBranchDelete(action, ledgerOf({ ...revoked(), closeClaimOpen: true }))).toBe(false);
+  });
+});
+
 describe('stray branch delete-time ledger check', () => {
   const action = { kind: 'delete', name: `aeep/${keyA}`, key: keyA, expectedHeadSha: head, keyState: 'revoked' } as const;
   it('should allow only an unchanged, unbound key', () => {
@@ -263,7 +282,7 @@ describe('stray branch run', () => {
     f.deleteBranch.mockImplementation(async () => { order.push('delete'); return 'deleted'; });
     expect(f.listBranches).toHaveBeenCalledWith('aeep/');
     expect(f.deleteBranch).toHaveBeenCalledWith({ name: `aeep/${keyA}`, expectedHeadSha: head });
-    expect(r.branches).toEqual({ listingFailed: false, deleted: [`aeep/${keyA}`], skipped: [], failed: [], flagged: [] });
+    expect(r.branches).toEqual({ listingFailed: false, deleted: [`aeep/${keyA}`], deletedHeads: [{ name: `aeep/${keyA}`, headSha: head }], skipped: [], failed: [], flagged: [] });
     expect(order[0]).toBe('reconcile');
   });
 
@@ -407,6 +426,21 @@ describe('stray branch run: evidence lookups', () => {
     const r = await runAeepPrRepair(runDeps({ branches: f.port }, async () => ledger));
     expect(f.readBranchPushes).toHaveBeenCalledTimes(AEEP_STRAY_BRANCH_LOOKUPS_PER_RUN);
     expect(r.branches?.flagged.filter(x => x.reason === 'head-evidence-missing')).toHaveLength(5);
+  });
+
+  it('should rotate the lookups so branches flagged run after run cannot starve the ones behind them', async () => {
+    const total = AEEP_STRAY_BRANCH_LOOKUPS_PER_RUN + 5;
+    const keys = Array.from({ length: total }, (_, i) => i.toString(16).padStart(64, '0'));
+    const ledger = ledgerOf(...keys.map(k => revoked(k)));
+    const looked = new Set<string>();
+    for (let slot = 0; slot < 6; slot += 1) {
+      const f = fakePort(keys.map(k => branch(k)));
+      f.readBranchPushes.mockImplementation(async () => ({ complete: true, actors: [{ id: 1, type: 'User' }], latestSha: head }));
+      await runAeepPrRepair(runDeps({ branches: f.port, nowMs: () => now + slot * AEEP_PR_REPAIR_INTERVAL_MS }, async () => ledger));
+      expect(f.readBranchPushes).toHaveBeenCalledTimes(AEEP_STRAY_BRANCH_LOOKUPS_PER_RUN);
+      for (const c of f.readBranchPushes.mock.calls) looked.add((c as unknown as [string])[0]);
+    }
+    expect(looked.size).toBe(total);
   });
 
   it('should make no lookup for a branch that fails an earlier guard', async () => {

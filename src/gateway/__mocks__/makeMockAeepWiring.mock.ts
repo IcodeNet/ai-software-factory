@@ -26,7 +26,7 @@ export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; 
   const comments: Array<{ body: string; user: { id: number; type: string } }> = [];
   const state = { refs: new Map<string, string>(), pull: undefined as undefined | Record<string, unknown>, baseSha: opts.baseSha ?? BASE_SHA,
     // For the branch calls: who pushed each ref (by full ref name; the gateway bot unless set), protected branches and the default branch.
-    pushers: new Map<string, Array<{ id: number; type: string } | null>>(), protectedBranches: new Set<string>(), defaultBranch: 'main' };
+    pushers: new Map<string, Array<{ id: number; type: string } | null>>(), protectedBranches: new Set<string>(), defaultBranch: 'main', repositoryId: 123 };
   const side = (ref: string, sha: string) => ({ ref, sha, repo: { id: 123, full_name: REPO } });
   const runner = vi.fn<CommandRunner>(async (_cmd, args) => {
     const at = args.indexOf('--method');
@@ -36,7 +36,7 @@ export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; 
     calls.push({ method, endpoint, fields });
     const field = (name: string) => fields.find(f => f.startsWith(name + '='))?.slice(name.length + 1) ?? '';
     const branchPrefix = `repos/${REPO}/git/matching-refs/heads/`;
-    if (method === 'GET' && endpoint === `repos/${REPO}`) return ok({ default_branch: state.defaultBranch });
+    if (method === 'GET' && endpoint === `repos/${REPO}`) return ok({ id: state.repositoryId, default_branch: state.defaultBranch });
     if (method === 'GET' && endpoint.startsWith(branchPrefix)) {
       const prefix = 'refs/heads/' + (endpoint.slice(branchPrefix.length).split('?')[0] ?? '');
       return ok([...state.refs].filter(([ref]) => ref.startsWith(prefix)).map(([ref, sha]) => ({ ref, object: { sha, type: 'commit' } })));
@@ -55,10 +55,16 @@ export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; 
       const ref = 'refs/heads/' + endpoint.slice(`repos/${REPO}/git/refs/heads/`.length);
       return state.refs.delete(ref) ? { exitCode: 0, stdout: '', stderr: '' } : fail;
     }
-    if (method === 'GET' && endpoint.includes('/pulls?') && endpoint.includes('&head=')) {
-      const head = decodeURIComponent(endpoint.split('&head=')[1]?.split('&')[0] ?? '').split(':').slice(1).join(':');
-      const open = state.pull !== undefined && state.pull.state === 'open' && (state.pull.head as { ref: string }).ref === head;
-      return ok(open ? [state.pull] : []);
+    if (method === 'GET' && endpoint.includes('/pulls?') && (endpoint.includes('&head=') || endpoint.includes('&base='))) {
+      // Respects `state` (as the code host does), and filters on `head=<owner>:<ref>` or `base=<ref>`.
+      const query = new URLSearchParams(endpoint.split('?')[1] ?? '');
+      const wanted = query.get('state') ?? 'open';
+      const head = query.get('head')?.split(':').slice(1).join(':');
+      const base = query.get('base');
+      const pull = state.pull;
+      const matches = pull !== undefined && (wanted === 'all' || pull.state === wanted) &&
+        (head === undefined || (pull.head as { ref: string }).ref === head) && (base === null || (pull.base as { ref: string } | undefined)?.ref === base);
+      return ok(matches ? [pull] : []);
     }
     if (method === 'GET' && endpoint.includes('/git/ref/heads/')) return ok({ ref: 'refs/heads/main', object: { sha: state.baseSha } });
     if (method === 'POST' && endpoint.endsWith('/git/refs')) {

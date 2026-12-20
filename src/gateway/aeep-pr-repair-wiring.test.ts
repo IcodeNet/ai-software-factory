@@ -115,9 +115,13 @@ describe('AEEP repair reconciler', () => {
     expect([...looked]).toEqual([other.key]);
   });
 
-  it('should return an empty set when the pending list is empty or cannot be produced, and for a dispatch that cannot be parsed', async () => {
+  it('should throw when the pending list cannot be read or is not a list, so the run counts the reconcile step as failed', async () => {
+    await expect(createAeepRepairReconciler({ pending: async () => { throw new Error('order store down'); }, reconcile: async () => 'bound' }).reconcile()).rejects.toThrow('order store down');
+    await expect(createAeepRepairReconciler({ pending: async () => ({}) as never, reconcile: async () => 'bound' }).reconcile()).rejects.toThrow('not a list');
+  });
+
+  it('should return an empty set when the pending list is empty, and for a dispatch that cannot be parsed', async () => {
     expect((await make({}, []).reconcile()).size).toBe(0);
-    expect((await createAeepRepairReconciler({ pending: async () => { throw new Error('x'); }, reconcile: async () => 'bound' }).reconcile()).size).toBe(0);
     expect((await make({}, [{ dispatch: { nonsense: true } as unknown as ReturnType<typeof makeDispatch>, jobId: 'j', headSha: HEAD_SHA }]).reconcile()).size).toBe(0);
   });
 });
@@ -253,7 +257,21 @@ describe('AEEP repair wiring: housekeeping and stray branches', () => {
     await wired.tick();
     expect(approvedHeadSha).toHaveBeenCalledWith(key);
     expect(port.deleteBranch).toHaveBeenCalledWith({ name: `aeep/${key}`, expectedHeadSha: sha });
-    expect(info).toHaveBeenCalledWith({ deleted: [`aeep/${key}`] }, 'AEEP repair removed stray branches');
+    expect(info).toHaveBeenCalledWith({ deleted: [`aeep/${key}`], deletedHeads: [{ name: `aeep/${key}`, headSha: sha }] }, 'AEEP repair removed stray branches');
+    wired.stop();
+  });
+
+  it('should delete no branch, and still log the run, when the pending read throws (reconcile step failed)', async () => {
+    const sha = 'd'.repeat(40);
+    const port = { listBranches: vi.fn(async () => [{ name: `aeep/${key}`, headSha: sha }]), readBranchPushes: vi.fn(), deleteBranch: vi.fn(async () => 'deleted' as const) } as unknown as RemoteBranchPort;
+    const warn = vi.fn();
+    const onResult = vi.fn();
+    const down = { pending: async () => { throw new Error('order store down'); }, reconcile: async () => 'bound' as const };
+    const wired = wireAeepRepair({ enabled: true, ledger: grantingLedger([{ key, state: 'revoked', sinceMs: 1_000 }]), sink, reconcileSource: down, policy, tickEveryMs: CHECK_EVERY_MS,
+      branches: port, approvedHeadSha: async () => sha, pullRequests: { listOpenAeepPullRequests: async () => [] }, nowMs: () => 1_000 + 30 * 60_000, logger: { warn }, onResult });
+    await wired.tick();
+    expect(port.deleteBranch).not.toHaveBeenCalled();
+    expect(onResult.mock.calls[0]?.[0].branches.flagged).toEqual([{ name: `aeep/${key}`, reason: 'reconcile-not-confirmed' }]);
     wired.stop();
   });
 

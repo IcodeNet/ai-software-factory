@@ -4,7 +4,8 @@ import type { BranchDeleteOutcome, BranchPushRecord, RemoteBranch, RemoteBranchP
  * Offline decision core of the AEEP detect-and-repair job. It reads a ledger view and a list of open pull requests and
  * returns a plan. It makes no network call and holds no credential. The scheduler, the ledger read and every provider
  * call sit behind the interfaces below. The ledger read, the tick, the GitHub listing, close and flag are built in
- * `aeep-pr-repair-wiring.ts` and `src/adapters/vcs/github-aeep-pr-repair.ts`, and nothing in the gateway starts them yet.
+ * `aeep-pr-repair-wiring.ts` and `src/adapters/vcs/github-aeep-pr-repair.ts`. The composition (`aeep-pr-composition.ts`) starts
+ * them on the shared tick, only when `AEEP_PR_GATEWAY_ENABLED` is on, which it is not by default.
  */
 
 /** How often the repair job runs. The repository owner chose 15 minutes on 20 December 2026; ADR 0139, Decision 3. */
@@ -74,6 +75,8 @@ export interface AeepRepairJobView {
   state: AeepRepairJobState;
   boundPullRequestNumber?: number;
   sinceMs?: number;
+  /** True when a close claim for this key is `unconfirmed` or `closing`: a pull request on this key may have been closed by the job and may need reopening, so its branch is kept. */
+  closeClaimOpen?: true;
 }
 
 /** A failed ledger read is its own value, never an empty list: an empty ledger and an unreadable one differ. */
@@ -369,7 +372,7 @@ export const AEEP_BRANCH_FLAG_MEANINGS: Readonly<Record<AeepBranchFlagReason, st
   'delete-cap-exceeded': 'The job planned more changes than its safety limit in one run, which is probably a bad read. Nothing more was deleted; the next run continues.',
 };
 
-export type AeepBranchLeaveReason = 'has-open-pull-request' | 'bound-genuine' | 'in-flight-window' | 'within-stray-window';
+export type AeepBranchLeaveReason = 'has-open-pull-request' | 'is-base-of-open-pull-request' | 'close-claim-open' | 'bound-genuine' | 'in-flight-window' | 'within-stray-window';
 
 export type AeepBranchAction =
   | { kind: 'delete'; name: string; key: string; expectedHeadSha: string; keyState: AeepRepairJobState }
@@ -385,7 +388,7 @@ export interface AeepBranchEvidence {
 
 export interface AeepStrayBranchInput {
   ledger: AeepRepairLedgerSnapshot;
-  /** The open pull requests listed in this run. A branch that is the head of any of them is never a stray. */
+  /** The open pull requests listed in this run. A branch that is the head or the base of any of them is never a stray. (The listing holds the pull requests on `aeep/` heads, so a stacked pull request on another head is caught only by the code host's own check at delete time.) */
   pullRequests: readonly AeepRepairPullRequest[];
   branches: readonly RemoteBranch[];
   policy: AeepRepairPolicy;
@@ -401,7 +404,8 @@ function sameCommit(a: string, b: string): boolean { return commitIdPattern.test
  * Plans what to do with each branch `aeep/<key>` (ADR 0139, Decision 6). Pure. A branch is deleted only when every one of
  * these holds, and anything else is left or flagged for a person:
  * - the name is exactly `aeep/` and a 64-character lower-case key, and is not the base branch;
- * - no open pull request listed in this run has it as its head;
+ * - no open pull request listed in this run has it as its head or as its base;
+ * - no close claim for its key is `unconfirmed` or `closing`;
  * - the ledger is readable and knows the key, and the key is not bound to any pull request;
  * - the key was revoked or cancelled, or its request has stayed unresolved with the observer's completed read for that key;
  * - this run's reconcile step succeeded;
@@ -414,9 +418,12 @@ export function planAeepStrayBranches(input: AeepStrayBranchInput): AeepBranchAc
   const { ledger, pullRequests, policy } = input;
   const index = ledger.ok ? indexLedger(ledger.jobs) : undefined;
   const openHeads = new Set<string>();
+  const openBases = new Set<string>();
   for (const pr of pullRequests) {
-    const ref = (pr as { head?: { ref?: unknown } } | null)?.head?.ref;
-    if (typeof ref === 'string') openHeads.add(ref);
+    const head = (pr as { head?: { ref?: unknown } } | null)?.head?.ref;
+    if (typeof head === 'string') openHeads.add(head);
+    const base = (pr as { base?: { ref?: unknown } } | null)?.base?.ref;
+    if (typeof base === 'string') openBases.add(base);
   }
   const actions = [...input.branches].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map((branch): AeepBranchAction => {
     const flag = (reason: AeepBranchFlagReason): AeepBranchAction => ({ kind: 'flag', name: branch.name, reason });
@@ -425,12 +432,14 @@ export function planAeepStrayBranches(input: AeepStrayBranchInput): AeepBranchAc
     if (branch.name === policy.baseBranch) return flag('protected-branch');
     if (!headPattern.test(branch.name)) return flag('unrecognised-branch');
     if (openHeads.has(branch.name)) return leave('has-open-pull-request');
+    if (openBases.has(branch.name)) return leave('is-base-of-open-pull-request');
     if (index === undefined) return flag('ledger-unavailable');
     const key = branch.name.slice('aeep/'.length);
     const job = index.get(key);
     if (job === undefined) return flag('unknown-key');
     if (job === 'ambiguous') return flag('ledger-ambiguous');
     if (job.state === 'bound' || job.boundPullRequestNumber !== undefined) return leave('bound-genuine');
+    if (job.closeClaimOpen === true) return leave('close-claim-open');
     const age = windowAge(job, policy.nowMs);
     if (job.state === 'started') {
       if (age === undefined) return flag('unresolved-time-unknown');
@@ -466,13 +475,15 @@ export function ledgerStillAllowsBranchDelete(action: Extract<AeepBranchAction, 
   if (!fresh.ok) return false;
   const current = indexLedger(fresh.jobs).get(action.key);
   if (current === undefined || current === 'ambiguous') return false;
-  return current.state === action.keyState && current.boundPullRequestNumber === undefined;
+  return current.state === action.keyState && current.boundPullRequestNumber === undefined && current.closeClaimOpen !== true;
 }
 
 export interface AeepBranchRunResult {
   /** True when the code host could not list the branches, so none was looked at. */
   listingFailed: boolean;
   deleted: string[];
+  /** The commit each deleted branch pointed at, so a person can restore it (`git push origin <commit>:refs/heads/<branch>`). */
+  deletedHeads: Array<{ name: string; headSha: string }>;
   /** Left alone at delete time: the ledger changed, or the code host refused (moved, gone, protected, now has a pull request). */
   skipped: string[];
   failed: string[];
@@ -700,7 +711,7 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
 /** The branch step: list, plan, look up what the plan lacks, plan again, then delete one by one with a ledger re-check. */
 async function runStrayBranches(deps: AeepRepairJobDeps, port: RemoteBranchPort, pullRequests: readonly AeepRepairPullRequest[],
   looked: ReadonlySet<string>, reconcileSucceeded: boolean, budget: number, stopped: () => boolean): Promise<AeepBranchRunResult> {
-  const out: AeepBranchRunResult = { listingFailed: false, deleted: [], skipped: [], failed: [], flagged: [] };
+  const out: AeepBranchRunResult = { listingFailed: false, deleted: [], deletedHeads: [], skipped: [], failed: [], flagged: [] };
   let branches: readonly RemoteBranch[];
   try { branches = await port.listBranches('aeep/'); } catch { out.listingFailed = true; return out; }
   if (!Array.isArray(branches)) { out.listingFailed = true; return out; }
@@ -709,10 +720,13 @@ async function runStrayBranches(deps: AeepRepairJobDeps, port: RemoteBranchPort,
   const ledger = await readLedger();
   const evidence = new Map<string, AeepBranchEvidence>();
   const first = planAeepStrayBranches({ ledger, pullRequests, branches, policy, budget });
+  // The candidates start at a different place each run (one step per interval), so branches that stay flagged run after run,
+  // such as one pushed by someone else, cannot use up every lookup and starve the ones behind them.
+  const candidates = first.filter(a => a.kind === 'flag' && a.reason === 'head-evidence-missing');
+  const offset = candidates.length === 0 ? 0 : Math.floor(Math.max(0, policy.nowMs) / AEEP_PR_REPAIR_INTERVAL_MS) % candidates.length;
   let lookups = 0;
-  for (const action of first) {
+  for (const action of [...candidates.slice(offset), ...candidates.slice(0, offset)]) {
     if (stopped() || lookups >= AEEP_STRAY_BRANCH_LOOKUPS_PER_RUN) break;
-    if (action.kind !== 'flag' || action.reason !== 'head-evidence-missing') continue;
     lookups += 1;
     const headSha = branches.find(b => b.name === action.name)?.headSha ?? '';
     const found: AeepBranchEvidence = {};
@@ -733,7 +747,7 @@ async function runStrayBranches(deps: AeepRepairJobDeps, port: RemoteBranchPort,
       if (!ledgerStillAllowsBranchDelete(action, await readLedger())) { out.skipped.push(action.name); continue; }
       if (stopped()) break;
       const outcome: BranchDeleteOutcome = await port.deleteBranch({ name: action.name, expectedHeadSha: action.expectedHeadSha });
-      (outcome === 'deleted' ? out.deleted : out.skipped).push(action.name);
+      if (outcome === 'deleted') { out.deleted.push(action.name); out.deletedHeads.push({ name: action.name, headSha: action.expectedHeadSha }); } else out.skipped.push(action.name);
     } catch { out.failed.push(action.name); }
   }
   return out;

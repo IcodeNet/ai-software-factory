@@ -14,7 +14,7 @@ const comment = z.object({ body: z.string().nullable(), user: z.object({ id: pos
 const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const matchingRef = z.object({ ref: z.string(), object: z.object({ sha: z.string() }) });
 const branchRecord = z.object({ protected: z.boolean(), commit: z.object({ sha: z.string() }) });
-const repoRecord = z.object({ default_branch: z.string() });
+const repoRecord = z.object({ id: positive, default_branch: z.string() });
 const activity = z.object({ activity_type: z.string(), after: z.string(), actor: z.object({ id: positive, type: z.string() }).nullable() });
 /** The only branch names this adapter reads pushes for or deletes: the gateway's own, `aeep/` and a 64-character key. */
 const strayBranchName = /^aeep\/[a-f0-9]{64}$/;
@@ -23,6 +23,8 @@ const MAX_PAGES = 10;
 
 export interface GitHubAeepRepairSettings {
   repository: string;
+  /** Numeric id of the repository. A branch is deleted only when the code host reports this id for the configured slug, so a renamed, moved or mistyped repository is never touched. */
+  repositoryId: number;
   /** Numeric id of the gateway App's bot account. A flag marker counts only when this account wrote the comment, and the
    * repair credential must act as this account, or each run posts the flag again. */
   gatewayAuthorId: number;
@@ -49,7 +51,7 @@ export function createGitHubAeepRepair(settings: GitHubAeepRepairSettings, runne
   if (!slug.test(settings.repository) || settings.repository.split('/').some(s => s === '.' || s === '..') ||
       settings.repository.length > 200 || !path.isAbsolute(settings.trustedDirectory) ||
       typeof settings.token !== 'string' || !settings.token.trim() ||
-      !Number.isSafeInteger(settings.gatewayAuthorId) || settings.gatewayAuthorId < 1 ||
+      !Number.isSafeInteger(settings.repositoryId) || settings.repositoryId < 1 || !Number.isSafeInteger(settings.gatewayAuthorId) || settings.gatewayAuthorId < 1 ||
       typeof settings.flagGuideUrl !== 'string' || !/^https:\/\/\S+$/.test(settings.flagGuideUrl) || settings.flagGuideUrl.length > 500 ||
       !Number.isSafeInteger(settings.timeoutMs) || settings.timeoutMs < 1 || settings.timeoutMs > 30_000)
     throw new Error('Invalid PR repair configuration');
@@ -180,14 +182,17 @@ export function createGitHubAeepRepair(settings: GitHubAeepRepairSettings, runne
 
     async deleteBranch(request: { name: string; expectedHeadSha: string }): Promise<'deleted' | 'skipped-changed'> {
       if (!strayBranchName.test(request.name) || !sha.safeParse(request.expectedHeadSha).success) return 'skipped-changed';
-      // Never the default branch, whatever its name.
+      // The repository must be the one this adapter was configured for, by id, and the branch is never its default branch.
       const repository = repoRecord.parse(await api('GET', `repos/${scope.repository}`));
-      if (repository.default_branch === request.name) return 'skipped-changed';
+      if (repository.id !== scope.repositoryId || repository.default_branch === request.name) return 'skipped-changed';
       const branch = branchRecord.parse(await api('GET', `repos/${scope.repository}/branches/${request.name}`));
       if (branch.protected || branch.commit.sha !== request.expectedHeadSha) return 'skipped-changed';
-      // A pull request opened since the plan was made keeps its branch.
-      const open = await api('GET', `repos/${scope.repository}/pulls?state=open&head=${owner}:${request.name}&per_page=1`);
-      if (!Array.isArray(open) || open.length > 0) return 'skipped-changed';
+      // A pull request opened since the plan was made keeps its branch, whether the branch is its head or its base (a stacked
+      // pull request: GitHub may close or retarget it when its base branch goes). Only open ones count, so `state=open` is pinned.
+      const asHead = await api('GET', `repos/${scope.repository}/pulls?state=open&head=${owner}:${request.name}&per_page=1`);
+      if (!Array.isArray(asHead) || asHead.length > 0) return 'skipped-changed';
+      const asBase = await api('GET', `repos/${scope.repository}/pulls?state=open&base=${request.name}&per_page=1`);
+      if (!Array.isArray(asBase) || asBase.length > 0) return 'skipped-changed';
       // GitHub has no "delete only if unchanged", so a push or a new pull request in this last gap is not caught.
       await api('DELETE', `repos/${scope.repository}/git/refs/heads/${request.name}`);
       return 'deleted';

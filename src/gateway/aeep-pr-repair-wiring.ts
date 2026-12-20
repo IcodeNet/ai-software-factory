@@ -91,16 +91,17 @@ const COMPLETED_LOOKS: ReadonlySet<string> = new Set(['bound', 'existing', 'unre
 export function createAeepRepairReconciler(source: AeepReconcileSource): AeepRepairReconciler {
   return { async reconcile(): Promise<ReadonlySet<string>> {
     const looked = new Set<string>();
-    try {
-      const targets = await source.pending();
-      if (!Array.isArray(targets)) return new Set();
-      for (const target of targets) {
-        try {
-          const key = parseAeepDispatch(target.dispatch).key;
-          if (COMPLETED_LOOKS.has(await source.reconcile(target))) looked.add(key);
-        } catch { /* this key is not looked at */ }
-      }
-    } catch { /* nothing more was looked at */ }
+    // A pending list that cannot be read throws, so the run's reconcile step counts as failed: no stray branch is deleted in
+    // that run. The job already treats a throw as "no key was looked at", so no close changes (a close needs its own key
+    // in the returned set, and an empty set gives none). Only the reads of single targets are isolated below.
+    const targets = await source.pending();
+    if (!Array.isArray(targets)) throw new Error('the pending list is not a list');
+    for (const target of targets) {
+      try {
+        const key = parseAeepDispatch(target.dispatch).key;
+        if (COMPLETED_LOOKS.has(await source.reconcile(target))) looked.add(key);
+      } catch { /* this key is not looked at */ }
+    }
     return looked;
   } };
 }
@@ -150,7 +151,7 @@ export function wireAeepRepair(options: AeepRepairWiringOptions): { tick: () => 
       options.logger.warn({ branches: branches.flagged.map(b => ({ name: b.name, reason: b.reason, meaning: AEEP_BRANCH_FLAG_MEANINGS[b.reason] })) }, 'AEEP repair needs a person to look at some branches');
     }
     if (branches !== undefined && branches.failed.length > 0) options.logger.warn({ failed: branches.failed }, 'AEEP repair could not remove some branches');
-    if (branches !== undefined && branches.deleted.length > 0) options.logger.info?.({ deleted: branches.deleted }, 'AEEP repair removed stray branches');
+    if (branches !== undefined && branches.deleted.length > 0) options.logger.info?.({ deleted: branches.deleted, deletedHeads: branches.deletedHeads }, 'AEEP repair removed stray branches');
     options.onResult?.(result);
   }, () => { options.logger.warn({}, 'AEEP repair run timed out'); options.onTimeout?.(); });
   return { tick, stop: () => job.stop() };

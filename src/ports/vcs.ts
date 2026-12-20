@@ -70,7 +70,8 @@ export type BranchDeleteOutcome = 'deleted' | 'skipped-changed';
  * Remote branch operations for one repository, kept apart from `VcsPort` because they need no workspace. A provider
  * adapter implements them over the code host's git-ref calls. `deleteBranch` is a compare-and-set as far as the host
  * allows: it refuses (`skipped-changed`, nothing deleted) when the branch has moved from `expectedHeadSha`, is gone, is
- * protected, is the default branch or has an open pull request. Any other failure throws.
+ * protected, is the default branch, is in a repository other than the configured one, or has an open pull request as head or as base.
+ * Any other failure throws.
  */
 export interface RemoteBranchPort {
   /** Branches whose name starts with `prefix`. Throws when the list may be incomplete. */

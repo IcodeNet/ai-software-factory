@@ -3,7 +3,7 @@ import { BOT_ID, HEAD_SHA, REPO, makeFakeHost, ok } from '../../gateway/__mocks_
 import type { CommandRunner } from '../../lib/run-command';
 import { createGitHubAeepRepair } from './github-aeep-pr-repair';
 
-const settings = { repository: REPO, gatewayAuthorId: BOT_ID, flagGuideUrl: 'https://docs.example.test/guide', trustedDirectory: '/trusted', token: 'fixture-only', timeoutMs: 1000 };
+const settings = { repository: REPO, repositoryId: 123, gatewayAuthorId: BOT_ID, flagGuideUrl: 'https://docs.example.test/guide', trustedDirectory: '/trusted', token: 'fixture-only', timeoutMs: 1000 };
 const key = 'a'.repeat(64);
 const name = `aeep/${key}`;
 const ref = `refs/heads/${name}`;
@@ -113,8 +113,10 @@ describe('GitHub branch delete (fake code host)', () => {
     const r = rig();
     await r.branches.deleteBranch({ name, expectedHeadSha: HEAD_SHA });
     const order = r.host.calls.map(c => `${c.method} ${c.endpoint.split('?')[0]}`);
-    expect(order).toEqual([`GET repos/${REPO}`, `GET repos/${REPO}/branches/${name}`, `GET repos/${REPO}/pulls`, `DELETE repos/${REPO}/git/refs/heads/${name}`]);
+    expect(order).toEqual([`GET repos/${REPO}`, `GET repos/${REPO}/branches/${name}`, `GET repos/${REPO}/pulls`, `GET repos/${REPO}/pulls`, `DELETE repos/${REPO}/git/refs/heads/${name}`]);
     expect(r.host.calls[2]?.endpoint).toContain(`head=${REPO.split('/')[0]}:${name}`);
+    expect(r.host.calls[3]?.endpoint).toContain(`base=${name}`);
+    for (const i of [2, 3]) expect(r.host.calls[i]?.endpoint).toContain('state=open');
   });
 
   it.each([
@@ -160,6 +162,34 @@ describe('GitHub branch delete (fake code host)', () => {
     expect(r.sent('DELETE')).toEqual([]);
     r.host.state.pull = { number: 3, state: 'closed', head: { ref: name } };
     expect(await r.branches.deleteBranch({ name, expectedHeadSha: HEAD_SHA })).toBe('deleted');
+  });
+
+  it('should refuse a branch that an open pull request uses as its base (a stacked pull request)', async () => {
+    const r = rig();
+    r.host.state.pull = { number: 4, state: 'open', head: { ref: 'feature/stacked' }, base: { ref: name } };
+    expect(await r.branches.deleteBranch({ name, expectedHeadSha: HEAD_SHA })).toBe('skipped-changed');
+    expect(r.sent('DELETE')).toEqual([]);
+    expect(r.host.state.refs.has(ref)).toBe(true);
+    r.host.state.pull = { number: 4, state: 'closed', head: { ref: 'feature/stacked' }, base: { ref: name } };
+    expect(await r.branches.deleteBranch({ name, expectedHeadSha: HEAD_SHA })).toBe('deleted');
+  });
+
+  it('should refuse when the base-pull-request answer is not a list, or cannot be read', async () => {
+    const r = rig();
+    const inner = r.host.runner.getMockImplementation() as CommandRunner;
+    const notList = vi.fn<CommandRunner>(async (c, a, o) => (a.some(x => x.includes('&base=')) ? ok({ not: 'a list' }) : inner(c, a, o)));
+    expect(await createGitHubAeepRepair(settings, notList).branches.deleteBranch({ name, expectedHeadSha: HEAD_SHA })).toBe('skipped-changed');
+    const failing = vi.fn<CommandRunner>(async (c, a, o) => (a.some(x => x.includes('&base=')) ? { exitCode: 1, stdout: '', stderr: 'x' } : inner(c, a, o)));
+    await expect(createGitHubAeepRepair(settings, failing).branches.deleteBranch({ name, expectedHeadSha: HEAD_SHA })).rejects.toThrow();
+    expect(r.host.state.refs.has(ref)).toBe(true);
+  });
+
+  it('should refuse when the repository id is not the configured one, and require the id in the settings', async () => {
+    const r = rig();
+    r.host.state.repositoryId = 999;
+    expect(await r.branches.deleteBranch({ name, expectedHeadSha: HEAD_SHA })).toBe('skipped-changed');
+    expect(r.sent('DELETE')).toEqual([]);
+    for (const bad of [0, -1, 1.5, Number.NaN]) expect(() => createGitHubAeepRepair({ ...settings, repositoryId: bad }, vi.fn())).toThrow('Invalid PR repair configuration');
   });
 
   it('should refuse when the pull request answer is not a list', async () => {

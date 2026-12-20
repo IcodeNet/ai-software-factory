@@ -86,4 +86,21 @@ describe('AEEP pull-request entry selection', () => {
     expect(ledger.listAeepRepairJobs()).toEqual([{ key: dispatch.key, state: 'revoked', sinceMs: 1_000 }]);
     ledger.close();
   });
+
+  it('should mark a key whose close claim is unconfirmed or closing, and no other claim state', async () => {
+    const { dispatch, ledger } = setup(true);
+    const intent = { dispatchKey: dispatch.key, payloadSha256: dispatch.payloadSha256, jobId: 'job-1', repository: REPO, baseSha: BASE_SHA, headSha: HEAD_SHA };
+    ledger.startAeepPrEffect(intent, 'wire-task', 1, 1_000);
+    ledger.endAeepPrEffect(dispatch.key, 600_000, 'deadline');
+    const db = (ledger as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db;
+    const state = (pr: number, claim: string) => {
+      db.prepare('DELETE FROM aeep_close_claim').run();
+      db.prepare('INSERT INTO aeep_close_claim (dispatch_key, pull_request_number, generation, state, claimed_at_ms, settled_at_ms) VALUES (?, ?, 1, ?, 10, NULL)').run(dispatch.key, pr, claim);
+      return ledger.listAeepRepairJobs()[0]?.closeClaimOpen;
+    };
+    expect(state(3, 'unconfirmed')).toBe(true);
+    expect(state(3, 'closing')).toBe(true);
+    for (const settled of ['held', 'completed', 'released', 'voided']) expect(state(3, settled)).toBeUndefined();
+    ledger.close();
+  });
 });
