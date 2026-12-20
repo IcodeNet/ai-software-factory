@@ -299,6 +299,8 @@ Plain definitions of the words these docs and the code use. Each entry says what
 
 **Steering note (`steering_notes` table).** A short note a person sends to a running ticket over `POST /control/runs/:id/steer`; it is added to that run's next repair prompt once. When the job ledger is on, the `steering_notes` table keeps one row per accepted note (ticket id, run id, sender's handle, time and length, never the words) for `JOB_LEDGER_RETENTION_DAYS`, so the metrics summary can count steers. See [ADR 0115](decisions/0115-steer-a-running-ticket.md) and [ADR 0134](decisions/0134-autonomy-interventions-and-step-times.md).
 
+**AEEP fence tables (`aeep_fence`, `aeep_revocation_nonce`, `aeep_effect`).** Ledger tables for the offline core of the AEEP pull-request gateway ([the gateway page](architecture/aeep-pr-gateway.md)). `aeep_fence` keeps, per task, the highest lease generation seen and the highest revoked one, so a late grant never clears a revocation. `aeep_revocation_nonce` keeps hashed nonces already used, so a replayed revocation changes nothing. `aeep_effect` keeps, per dispatch key, when "started" was recorded, the fence copied in, and how the gateway's calls ended.
+
 **Escalate on repeat.** The safety net on a quiet (`log-only`) routing rule: the Nth sighting of the same alert inside the dedupe window runs a named workflow once. See [ADR 0116](decisions/0116-quiet-rules-escalate-on-repeat.md).
 
 **Retired lesson.** A lesson taken out from recall after it was given to 3 tickets that were still held, without helping more often. See [ADR 0117](decisions/0117-retire-lessons-that-keep-missing.md).

@@ -30,6 +30,12 @@ interface Safe {
  * listed here, either with its redaction call site or with the reason it needs none.
  */
 const TEXT_COLUMNS: Record<string, Redacted | Safe> = {
+  'aeep_effect.dispatch_key': { safe: 'validated hash of task identity and fence' },
+  'aeep_effect.end_reason': { safe: 'fixed vocabulary from code' },
+  'aeep_effect.job_id': { safe: 'generated id' },
+  'aeep_effect.task_hash': { safe: 'hash of task identity, never raw task ID' },
+  'aeep_fence.task_hash': { safe: 'hash of task identity, never raw task ID' },
+  'aeep_revocation_nonce.nonce_hash': { safe: 'sha256 of the nonce, never the nonce' },
   'delivery_ids.first_seen_at': { safe: 'timestamp' },
   'delivery_ids.id_hash': { safe: 'sha256 of the delivery id, never the id' },
   'delivery_ids.body_hash': { safe: 'sha256 of the raw request body, never the body' },

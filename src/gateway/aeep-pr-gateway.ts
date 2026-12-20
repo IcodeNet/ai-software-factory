@@ -1,0 +1,224 @@
+import { parseAeepDispatch, type Dispatch } from './aeep-receipt';
+import type { AeepPrEffectAuthority, AeepPrEffectBlockReason } from './aeep-pr-creation';
+import type { AeepPrIntent, AeepRevocationEffectState, SqliteJobLedger } from '../ledger/job-ledger';
+
+/**
+ * Offline core of the single-writer gateway (ADR 0139 Decision 3). It holds decision logic and ledger state only.
+ * It makes no GitHub call, holds no credential, mints no token and uses no network: the effect sits behind
+ * {@link AeepEffectPort}, and nothing in production mounts this class. `blockedAeepPrEffectReceiver` stays the only
+ * real receiver until the live parts exist.
+ */
+
+/** A request still unanswered after this long is cancelled and counts as unresolved. The repository owner chose
+ * 10 minutes on 20 December 2026 (ADR 0139 Decision 3, "Bounded window"). */
+export const AEEP_IN_FLIGHT_LIMIT_MS = 10 * 60 * 1000;
+
+/** How often the detect-and-repair job runs. The repository owner chose 15 minutes on the same day. It is stated
+ * here so the documented stray-pull-request window (limit plus one run) has one source; the job is not built yet. */
+export const AEEP_REPAIR_INTERVAL_MS = 15 * 60 * 1000;
+
+/** The longest a stray draft pull request can exist: the in-flight limit plus one run of the repair job (25 min). */
+export const AEEP_STRAY_PR_WINDOW_MS = AEEP_IN_FLIGHT_LIMIT_MS + AEEP_REPAIR_INTERVAL_MS;
+
+/** How far a revocation message's timestamp may differ from the gateway clock. This is a design default in this
+ * code, not an owner decision: a stale message is refused even with a valid signature and a fresh nonce. */
+export const AEEP_REVOCATION_MAX_SKEW_MS = 5 * 60 * 1000;
+
+/** Injectable time, so tests need no real waiting. `after` returns a function that cancels the timer. */
+export interface GatewayClock {
+  nowMs(): number;
+  after(ms: number, fire: () => void): () => void;
+}
+
+export const systemGatewayClock: GatewayClock = Object.freeze({
+  nowMs: (): number => Date.now(),
+  after: (ms: number, fire: () => void): (() => void) => {
+    const timer = setTimeout(fire, ms);
+    timer.unref();
+    return () => clearTimeout(timer);
+  },
+});
+
+/** One call of the multi-call effect, in order (ADR 0139 Decision 3, "Several calls"). */
+export type AeepEffectStep = 'push-ref' | 'open-pull-request' | 'read-back';
+
+/** The effect port. A real implementation (owed) makes the GitHub calls. Tests use a fake. `call` must honour the
+ * signal, but the gateway also stops waiting at the deadline if it does not. */
+export interface AeepEffectPort {
+  readiness(): { ready: true } | { ready: false; reason: AeepPrEffectBlockReason };
+  readonly steps: readonly AeepEffectStep[];
+  call(step: AeepEffectStep, dispatch: Dispatch, intent: AeepPrIntent, signal: AbortSignal): Promise<void>;
+}
+
+/** The ledger methods the gateway uses, so a test can wrap them to inject a revocation or an outage. */
+export type AeepGatewayLedger = Pick<SqliteJobLedger,
+  'lookupAeepDispatch' | 'readAeepFence' | 'startAeepPrEffect' | 'endAeepPrEffect' | 'revokeAeepFence' | 'observeAeepGrant'>;
+
+/** What the gateway reports. There is no success value: even a clean run is unresolved until the read-only
+ * observer binds the pull request (ADR 0139 Decision 3, last bullet). */
+export type AeepGatewayOutcome = 'blocked' | 'denied' | 'conflict' | 'already-bound' | 'unresolved';
+
+export type AeepGatewayReason =
+  | 'gateway-not-built' | 'invalid-input' | 'not-reserved' | 'authority-refused' | 'fence-refused'
+  | 'ledger-unavailable' | 'duplicate' | 'revoked-before-call' | 'revoked-between-calls' | 'deadline'
+  | 'call-failed' | 'calls-finished' | 'cancelled';
+
+export interface AeepGatewayResult {
+  outcome: AeepGatewayOutcome;
+  reason: AeepGatewayReason;
+  /** How many effect calls were made. Zero means the effect never left the gateway. */
+  callsMade: number;
+}
+
+export class AeepPrGateway {
+  constructor(
+    private readonly ledger: AeepGatewayLedger,
+    private readonly authority: AeepPrEffectAuthority,
+    private readonly effect: AeepEffectPort,
+    private readonly clock: GatewayClock = systemGatewayClock,
+    private readonly limitMs: number = AEEP_IN_FLIGHT_LIMIT_MS,
+  ) {}
+
+  /** Order of operations (ADR 0139 Decision 3): fence check and "started" in one ledger transaction, then the
+   * effect port, with the fence re-read before every call. Every path fails closed. */
+  async attempt(input: unknown, jobId: string, headSha: string, signal?: AbortSignal): Promise<AeepGatewayResult> {
+    const result = (outcome: AeepGatewayOutcome, reason: AeepGatewayReason, callsMade = 0): AeepGatewayResult => ({ outcome, reason, callsMade });
+    // Failing closed: a port that throws, or reports anything but ready, is blocked, not a success.
+    let ready = false;
+    try { ready = this.effect.readiness().ready === true; } catch { ready = false; }
+    if (!ready) return result('blocked', 'gateway-not-built');
+
+    let dispatch: Dispatch;
+    let intent: AeepPrIntent;
+    try {
+      dispatch = parseAeepDispatch(input);
+      if (typeof jobId !== 'string' || !jobId.trim() || jobId.length > 256 ||
+          !/^[a-f0-9]{40}$/.test(headSha) || headSha === dispatch.order.baseSha) return result('denied', 'invalid-input');
+      intent = Object.freeze({ dispatchKey: dispatch.key, payloadSha256: dispatch.payloadSha256, jobId,
+        repository: dispatch.order.repository, baseSha: dispatch.order.baseSha, headSha });
+    } catch { return result('denied', 'invalid-input'); }
+
+    const { taskId, fence } = dispatch.lease;
+    if (signal?.aborted) return result('denied', 'cancelled');
+
+    // Authority is checked before anything is recorded, so an expired lease leaves no marker behind.
+    try {
+      const receipt = this.ledger.lookupAeepDispatch(dispatch.key);
+      if (!(receipt?.state === 'quarantined' && receipt.jobId === jobId && receipt.payloadSha256 === dispatch.payloadSha256))
+        return result('denied', 'not-reserved');
+      if (await this.authority.permitsCreation(dispatch, intent, signal) !== true) return result('denied', 'authority-refused');
+    } catch { return result('blocked', 'ledger-unavailable'); }
+    if (signal?.aborted) return result('denied', 'cancelled');
+
+    // Check the fence, then record "started" (Decision 3, "Started, then mint"). No call has been made yet, so a
+    // ledger outage here is `blocked`: nothing happened.
+    const startedAt = this.clock.nowMs();
+    let started: ReturnType<AeepGatewayLedger['startAeepPrEffect']>;
+    try { started = this.ledger.startAeepPrEffect(intent, taskId, fence, startedAt); } catch { return result('blocked', 'ledger-unavailable'); }
+    if (started === 'fenced') return result('denied', 'fence-refused');
+    if (started === 'conflict' || started === 'already-bound') return result(started, 'duplicate');
+    if (started === 'uncertain') return result('unresolved', 'duplicate');
+    if (started === 'missing') return result('denied', 'not-reserved');
+
+    return this.runCalls(dispatch, intent, startedAt, signal);
+  }
+
+  private async runCalls(dispatch: Dispatch, intent: AeepPrIntent, startedAt: number, signal?: AbortSignal): Promise<AeepGatewayResult> {
+    const { taskId, fence } = dispatch.lease;
+    let callsMade = 0;
+    const finish = (reason: AeepGatewayReason, end: Parameters<AeepGatewayLedger['endAeepPrEffect']>[2]): AeepGatewayResult => {
+      // Best effort: an outage here must not turn into success, and the started marker already stands.
+      try { this.ledger.endAeepPrEffect(intent.dispatchKey, this.clock.nowMs(), end); } catch { /* the marker stays */ }
+      return { outcome: 'unresolved', reason, callsMade };
+    };
+    // One deadline for the whole effect, counted from "started" (Decision 3, "Bounded window").
+    const deadline = new AbortController();
+    const cancelTimer = this.clock.after(Math.max(0, startedAt + this.limitMs - this.clock.nowMs()), () => deadline.abort());
+    const onCancel = () => deadline.abort();
+    signal?.addEventListener('abort', onCancel, { once: true });
+    try {
+      for (const step of this.effect.steps) {
+        if (deadline.signal.aborted) return finish(signal?.aborted ? 'cancelled' : 'deadline', 'deadline');
+        // Re-read the fence before EVERY call, the first included (Decision 3, "Several calls"). A revocation
+        // between calls stops the rest.
+        let status: ReturnType<SqliteJobLedger['readAeepFence']>;
+        try { status = this.ledger.readAeepFence(taskId, fence); } catch { return finish('call-failed', 'failed'); }
+        if (status !== 'ok') return finish(callsMade === 0 ? 'revoked-before-call' : 'revoked-between-calls', 'revoked');
+        let permitted = false;
+        try { permitted = await this.authority.permitsCreation(dispatch, intent, deadline.signal) === true; } catch { permitted = false; }
+        if (!permitted) return finish('authority-refused', 'authority-lost');
+        if (deadline.signal.aborted) return finish(signal?.aborted ? 'cancelled' : 'deadline', 'deadline');
+        callsMade += 1;
+        const outcome = await this.race(this.effect.call(step, dispatch, intent, deadline.signal), deadline.signal);
+        if (outcome === 'aborted') return finish(signal?.aborted ? 'cancelled' : 'deadline', 'deadline');
+        if (outcome === 'failed') return finish('call-failed', 'failed');
+      }
+      // A clean run is still not proof of provider state. Never retry; reconcile by independent read.
+      return finish('calls-finished', 'completed');
+    } finally {
+      cancelTimer();
+      signal?.removeEventListener('abort', onCancel);
+    }
+  }
+
+  /** Stops waiting at the deadline even when the port ignores the signal; a late result is discarded. */
+  private race(call: Promise<void>, signal: AbortSignal): Promise<'done' | 'failed' | 'aborted'> {
+    return new Promise((resolve) => {
+      const onAbort = () => resolve('aborted');
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      call.then(() => resolve('done'), () => resolve('failed')).finally(() => signal.removeEventListener('abort', onAbort));
+    });
+  }
+}
+
+/** A revocation message from AEEP. The signature covers every other field (see {@link canonicalRevocationBytes}). */
+export interface AeepRevocationMessage {
+  taskId: string;
+  fence: number;
+  nonce: string;
+  issuedAtMs: number;
+  signature: string;
+}
+
+/** The exact text a signer and the check must both use, so no field can change without breaking the signature. */
+export function canonicalRevocationBytes(message: Omit<AeepRevocationMessage, 'signature'>): string {
+  return JSON.stringify(['aeep-revocation-v1', message.taskId, message.fence, message.nonce, message.issuedAtMs]);
+}
+
+/** The authentication check, behind an interface. The real one (owed) uses the receipt host's machine identity. */
+export interface AeepRevocationAuthenticator {
+  verify(message: AeepRevocationMessage): Promise<boolean>;
+}
+
+export type AeepRevocationResponse =
+  | { status: 'acknowledged'; effect: AeepRevocationEffectState; replayed: boolean }
+  | { status: 'rejected'; reason: 'unauthenticated' | 'invalid' | 'stale-message' }
+  | { status: 'unavailable' };
+
+/** Authenticated, replay-protected revocation (ADR 0139 Decision 3, "Fence" and "Acknowledgement content").
+ * `unavailable` is not an acknowledgement: AEEP must not proceed or reassign on it (Decision 3, "Failing closed"). */
+export class AeepRevocationCore {
+  constructor(
+    private readonly ledger: Pick<SqliteJobLedger, 'revokeAeepFence'>,
+    private readonly authenticator: AeepRevocationAuthenticator,
+    private readonly clock: GatewayClock = systemGatewayClock,
+  ) {}
+
+  async revoke(message: AeepRevocationMessage): Promise<AeepRevocationResponse> {
+    const shaped = typeof message?.taskId === 'string' && message.taskId.trim() !== '' && message.taskId.length <= 128 &&
+      Number.isSafeInteger(message.fence) && message.fence >= 1 && typeof message.nonce === 'string' &&
+      message.nonce.trim() !== '' && message.nonce.length <= 256 && Number.isSafeInteger(message.issuedAtMs) &&
+      typeof message.signature === 'string';
+    if (!shaped) return { status: 'rejected', reason: 'invalid' };
+    let authentic = false;
+    try { authentic = await this.authenticator.verify(message) === true; } catch { authentic = false; }
+    if (!authentic) return { status: 'rejected', reason: 'unauthenticated' };
+    const now = this.clock.nowMs();
+    if (Math.abs(now - message.issuedAtMs) > AEEP_REVOCATION_MAX_SKEW_MS) return { status: 'rejected', reason: 'stale-message' };
+    try {
+      const done = this.ledger.revokeAeepFence(message.taskId, message.fence, message.nonce, now);
+      return { status: 'acknowledged', effect: done.effect, replayed: done.kind === 'replayed' };
+    } catch { return { status: 'unavailable' }; }
+  }
+}
