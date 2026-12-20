@@ -102,11 +102,13 @@ export type AeepPrBindingResult = 'bound' | 'existing' | 'conflict' | 'missing';
 /** What the fence store says about a lease generation (ADR 0139 Decision 3, "Fence"). */
 export type AeepFenceStatus = 'ok' | 'stale' | 'revoked';
 
-/** The revocation acknowledgement for one key (ADR 0139 Decision 3, "Acknowledgement content"). */
-/** The highest generation the fence accepts. An authenticated message with a larger one would revoke a task for
- * good, so it is refused as invalid. */
+/** The highest generation the fence accepts (2,147,483,647). The cap only bounds the number. A correctly signed
+ * message at exactly this value still revokes the task for good, because no later generation can exceed it. A
+ * message above it is refused as invalid. */
 export const AEEP_MAX_FENCE = 2_147_483_647;
 
+/** The revocation acknowledgement (ADR 0139 Decision 3, "Acknowledgement content"). It covers every generation the
+ * revocation reaches: an effect started at or below the revoked generation counts as possibly in flight. */
 export type AeepRevocationEffectState = 'no-effect-started' | 'effect-may-be-in-flight';
 
 export type AeepRevocationResult = { kind: 'revoked' | 'replayed'; effect: AeepRevocationEffectState };
@@ -304,8 +306,8 @@ export class SqliteJobLedger implements JobLedgerPort {
 
   /** Internal reservation only. The authenticated fenced ingress must validate the order and its digest before calling this method. */
   reserveAeepDispatch(input: AeepDispatchIdentity): AeepReservation {
-    if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128 ||
-        !Number.isSafeInteger(input.fence) || input.fence < 1 ||
+    if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128 || input.taskId !== input.taskId.trim() ||
+        !Number.isSafeInteger(input.fence) || input.fence < 1 || input.fence > AEEP_MAX_FENCE ||
         typeof input.payloadSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(input.payloadSha256)) throw new Error('Invalid dispatch identity');
     const hash = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
     const expectedKey = hash(JSON.stringify(['aeep-dispatch-v1', input.taskId, input.fence]));
@@ -443,16 +445,16 @@ export class SqliteJobLedger implements JobLedgerPort {
     SqliteJobLedger.checkFence(fence);
     if (typeof nonce !== 'string' || !nonce.trim() || nonce.length > 256) throw new Error('Invalid nonce');
     const taskHash = this.aeepTaskHash(taskId);
-    const key = this.aeepHash(['aeep-dispatch-v1', taskId, fence]);
     return this.db.transaction((): AeepRevocationResult => {
       const nonceHash = this.aeepHash(['aeep-revocation-nonce-v1', nonce]);
       const replay = this.db.prepare('SELECT 1 FROM aeep_revocation_nonce WHERE nonce_hash = ?').get(nonceHash) !== undefined;
       if (!replay) this.db.prepare('INSERT INTO aeep_revocation_nonce (nonce_hash, seen_at_ms) VALUES (?, ?)').run(nonceHash, nowMs);
       this.raiseFence(taskHash, fence, fence);
-      // Any started marker counts, whether the gateway's effect row or the one-shot attempt marker: only the
-      // read-only observer can show the effect did not land.
-      const started = this.db.prepare('SELECT 1 FROM aeep_effect WHERE dispatch_key = ?').get(key) !== undefined ||
-        this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_key = ? AND dispatch_pr_attempt_hash IS NOT NULL').get(key) !== undefined;
+      // Any started marker for the task at or below the revoked generation counts, whether the gateway's effect row or
+      // the one-shot attempt marker: the ledger keeps one dispatch row per task, and only the read-only observer can
+      // show the effect did not land.
+      const started = this.db.prepare('SELECT 1 FROM aeep_effect WHERE task_hash = ? AND fence <= ?').get(taskHash, fence) !== undefined ||
+        this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_task_hash = ? AND dispatch_fence <= ? AND dispatch_pr_attempt_hash IS NOT NULL').get(taskHash, fence) !== undefined;
       return { kind: replay ? 'replayed' : 'revoked', effect: started ? 'effect-may-be-in-flight' : 'no-effect-started' };
     }).immediate();
   }

@@ -6,7 +6,13 @@ Code: `src/gateway/aeep-pr-gateway.ts` (`AeepPrGateway`, `AeepRevocationCore`), 
 
 ## Terms
 
+- **AEEP.** The Autonomous Engineering Execution Platform: the system that hands engineering work to this gateway and signs the revocations.
+- **Lease.** The time-limited right of one worker to act for one task. It carries a generation number, the fence.
 - **Fence.** A lease generation number. A holder of an older generation is refused.
+- **Nonce.** A single-use value in a revocation message. The ledger remembers it, so a repeat is recognised as a replay.
+- **Monotonic.** Only ever rising. The highest generation seen and the highest generation revoked never go down.
+- **One-shot marker.** A durable record that a pull-request attempt was reserved for a key. It is written once and never cleared, so a second attempt for the same key never calls again.
+- **Read-only observer.** A separate component that only reads the code host. It is the only thing that can show whether a pull request exists and bind it to its dispatch.
 - **Dispatch key.** A SHA-256 identity of one task and one generation, so a new generation is a new key.
 - **Unresolved.** The outcome is not known. Only the read-only observer, or a person, can settle it. The gateway never reports success: even a clean run ends `unresolved` until the observer binds the pull request.
 - **In flight.** A request is sent and its reply is not yet known.
@@ -16,7 +22,7 @@ Code: `src/gateway/aeep-pr-gateway.ts` (`AeepPrGateway`, `AeepRevocationCore`), 
 1. **Ready?** The effect port says whether it can act. If not, or if it throws, the result is `blocked`, before anything is recorded.
 2. **Authority.** The existing `AeepPrEffectAuthority` check runs first, so an expired lease leaves no marker behind.
 3. **Fence check and "started", in one immediate SQLite transaction** (`startAeepPrEffect`). The fence must be neither stale (lower than the highest generation seen) nor revoked. Only then is the one-shot marker reserved with the existing `reserveAeepPrAttempt`, and an `aeep_effect` row written with the fence copied in. A refused fence records nothing. A second attempt for the same key finds the marker and ends `unresolved` without a call.
-4. **Calls.** The effect port lists its steps (push the ref, open the pull request, read back). Before every call, the first included, the gateway re-checks authority, then reads the fence as the last step before it calls the port, with no `await` in between, so a revocation that lands during the authority check is still seen. A revocation between calls stops the rest and ends `unresolved`. Any throw after "started", from the port or from reading its steps, also ends `unresolved` and ends the row; it never escapes as an exception.
+4. **Calls.** The effect port lists its steps (push the ref, open the pull request, read back). Before every call, the first included, the gateway re-checks authority (only an answer of exactly `true` counts), then compares the clock with the limit, then reads the fence as the last step before it calls the port, with no `await` and no promise chain in between, so a revocation that lands during the authority check is still seen. A call is made only when the "started" step returned exactly `started`; any other value is `blocked` with no call. A revocation between calls stops the rest and ends `unresolved`. Any throw after "started", from the port or from reading its steps, also ends `unresolved` and ends the row; it never escapes as an exception.
 5. **End.** The gateway marks its calls as ended with a fixed reason (`completed`, `revoked`, `deadline`, `failed`, `authority-lost`). This does not say whether the effect landed.
 
 ## The monotonic fence
@@ -25,19 +31,21 @@ The ledger table `aeep_fence` holds, per task (stored as a hash), the highest ge
 
 ## Revocation
 
-`AeepRevocationCore.revoke` takes a message with the task, the fence, a nonce, an issue time and a signature. It rejects a message that is malformed, fails the authentication check (an interface, faked in tests), or has an issue time more than `AEEP_REVOCATION_MAX_SKEW_MS` (5 minutes, in either direction) from the gateway clock. That value is a design default in the code, not an owner decision. A genuine revocation delayed past it, or sent from a host whose clock is off, stops nothing and must be sent again; `stale-message` is not an acknowledgement. The generation must be between 1 and `AEEP_MAX_FENCE` (2,147,483,647), because a signed message with a huge generation would revoke the task for good, and the task identity must equal its trimmed form.
+`AeepRevocationCore.revoke` takes a message with the task, the fence, a nonce, an issue time and a signature. It rejects a message that is malformed, fails the authentication check (an interface, faked in tests), or has an issue time more than `AEEP_REVOCATION_MAX_SKEW_MS` (5 minutes, in either direction) from the gateway clock. That value is a design default in the code, not an owner decision. A genuine revocation delayed past it, or sent from a host whose clock is off, stops nothing and must be sent again; `stale-message` is not an acknowledgement. The generation must be between 1 and `AEEP_MAX_FENCE` (2,147,483,647), and the task identity must equal its trimmed form. The dispatch parser and the ledger's reservation apply the same two bounds, so a dispatch that no revocation could name is never reserved. The cap bounds the number only: a correctly signed message at exactly `AEEP_MAX_FENCE` still revokes the task for good, because no later generation can exceed it.
 
 The ledger then raises the revoked generation, spends the nonce and reads the effect state in one immediate transaction. The raise is applied on every authenticated message, because it only ever goes up and repeating it is harmless. The nonce sets only the `replayed` flag, so a nonce reused for another task or generation still revokes. If the ledger is unavailable the answer is `unavailable`, which is not an acknowledgement.
 
 Spent nonces are kept for now. Pruning those older than the message-age limit is owed.
 
-The acknowledgement says `no-effect-started` or `effect-may-be-in-flight`. It reads the effect state for the key of the revoked generation N only, although the revocation covers every generation up to N. Either of two records counts as "started": the gateway's effect row, or the one-shot attempt marker reserved by `reserveAeepPrAttempt`. Only the read-only observer can show an effect did not land.
+The acknowledgement says `no-effect-started` or `effect-may-be-in-flight`. The ledger keeps one dispatch row per task, so it reads the effect state for the task: an effect started at any generation at or below the revoked generation N counts, because the revocation covers every generation up to N. An effect started above N is not covered by that revocation and is not reported. Either of two records counts as "started": the gateway's effect row, or the one-shot attempt marker reserved by `reserveAeepPrAttempt`. Only the read-only observer can show an effect did not land.
 
-Several processes may share one ledger file. That rests on immediate SQLite transactions plus the 5-second busy timeout; the file-backed tests use two connections in one process. A stress run with starters and a revoker in three processes found no double start.
+Several processes may share one ledger file. That rests on immediate SQLite transactions plus the 5-second busy timeout; the file-backed tests use two connections in one process. The tests cover concurrent starters on one file-backed ledger, a restart, and the write lock held for the whole start and revoke transactions.
 
 ## The in-flight window
 
-`AEEP_IN_FLIGHT_LIMIT_MS` is 10 minutes. The repository owner chose it on 20 December 2026 (ADR 0139, "Bounded window"). It is counted from "started" and covers the whole effect. A request, or an authority check, still unanswered then is cancelled (the abort signal fires, and the gateway stops waiting even if the port ignores it), the row is ended and the result is `unresolved`. The timer does not keep a process alive, so a short-lived process can exit with the attempt still pending; that leaves "started" without an end, which is the safe side. The detect-and-repair job interval, 15 minutes, is also chosen by the owner; the job is not built, and `AEEP_STRAY_PR_WINDOW_MS` (25 minutes) states the sum. The clock is injected (`GatewayClock`), so tests need no real waiting.
+The limit is `AEEP_PR_UNRESOLVED_WINDOW_MS`, 10 minutes, defined once in `src/gateway/aeep-pr-repair.ts` and imported here. The repository owner chose it on 20 December 2026 (ADR 0139, "Bounded window"). It is counted from "started" and covers the whole effect. A request, or an authority check, still unanswered then is cancelled (the abort signal fires, and the gateway stops waiting even if the port ignores it), the row is ended and the result is `unresolved`. The limit is also compared with the clock, synchronously, before every fence read, so a held-up event loop cannot let a call start after it. The timer does not keep a process alive, so a short-lived process can exit with the attempt still pending; that leaves "started" without an end, which is the safe side.
+
+The detect-and-repair job runs every `AEEP_PR_REPAIR_INTERVAL_MS`, 15 minutes, also chosen by the owner and defined in the same file. The job's offline decision core exists there (`planAeepPrRepair`, [the repair job page](aeep-pr-repair-job.md)); its scheduler, ledger read and code-host calls are not built. `AEEP_STRAY_PR_WINDOW_MS` (25 minutes) is the sum of the two. The clock is injected (`GatewayClock`), so tests need no real waiting.
 
 ## Failing closed
 
@@ -46,13 +54,19 @@ Several processes may share one ledger file. That rests on immediate SQLite tran
 | Effect port not ready or throws on `readiness` | `blocked`, `gateway-not-built` |
 | Input, job or head commit invalid, or caller already cancelled | `denied`, `invalid-input` or `cancelled` |
 | No matching reservation | `denied`, `not-reserved` |
-| Authority refused before "started" | `denied`, `authority-refused` |
-| Ledger unavailable before "started" | `blocked`, `ledger-unavailable` (no call was made) |
+| Authority answers anything but `true` before "started" | `denied`, `authority-refused` |
+| Authority check throws or rejects before "started" | `blocked`, `ledger-unavailable` (the reason name covers any failed check before "started"; no call, nothing recorded) |
+| Authority check never settles before "started" | The attempt waits. Nothing is recorded and no call is made, so this is safe |
+| Ledger unavailable at "started", or a start result other than the known ones | `blocked`, `ledger-unavailable` (no call was made) |
 | Fence stale or revoked at start | `denied`, `fence-refused`, nothing recorded |
 | A marker already exists for the key | `conflict` or `already-bound` when it differs or is bound; `unresolved` when it is the same attempt; no call |
-| Any problem after "started": fence unreadable, fence revoked, authority refused, expired or never settling, a call failing or throwing, steps throwing, the deadline, caller cancellation | `unresolved`, and the row is ended with a fixed reason |
+| After "started": fence revoked, or a higher generation seen (stale) | `unresolved`, `revoked-before-call` or `revoked-between-calls`, row ended as `revoked` |
+| After "started": authority answers anything but `true`, rejects or throws | `unresolved`, `authority-refused`, row ended as `authority-lost` |
+| After "started": the limit passes by the timer or by the clock, an authority check never settles, or the caller cancels | `unresolved`, `deadline` or `cancelled`, row ended as `deadline` |
+| After "started": fence unreadable, a call failing or throwing, steps throwing, or the clock throwing when the timer is set | `unresolved`, `call-failed`, row ended as `failed` |
+| After "started", the ending write itself fails | The result above still stands; the row stays open, which is the safe side |
 | A clean run | `unresolved`, `calls-finished`, until the observer binds the pull request |
 
 ## What is not built
 
-The GitHub effect, token minting, the HTTP route for revocation, the real authentication check, the detect-and-repair job, the required check and the ruleset are all still owed (ADR 0139, Decision 6).
+The GitHub effect, token minting, the HTTP route for revocation, the real authentication check, the detect-and-repair job's scheduler, ledger read and code-host calls (its decision core exists), the required check and the ruleset are all still owed (ADR 0139, Decision 6).

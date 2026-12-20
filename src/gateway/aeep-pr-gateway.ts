@@ -1,5 +1,6 @@
 import { parseAeepDispatch, type Dispatch } from './aeep-receipt';
 import type { AeepPrEffectAuthority, AeepPrEffectBlockReason } from './aeep-pr-creation';
+import { AEEP_PR_REPAIR_INTERVAL_MS, AEEP_PR_UNRESOLVED_WINDOW_MS } from './aeep-pr-repair';
 import { AEEP_MAX_FENCE, type AeepPrIntent, type AeepRevocationEffectState, type SqliteJobLedger } from '../ledger/job-ledger';
 
 /**
@@ -9,16 +10,11 @@ import { AEEP_MAX_FENCE, type AeepPrIntent, type AeepRevocationEffectState, type
  * real receiver until the live parts exist.
  */
 
-/** A request still unanswered after this long is cancelled and counts as unresolved. The repository owner chose
- * 10 minutes on 20 December 2026 (ADR 0139 Decision 3, "Bounded window"). */
-export const AEEP_IN_FLIGHT_LIMIT_MS = 10 * 60 * 1000;
-
-/** How often the detect-and-repair job runs. The repository owner chose 15 minutes on the same day. It is stated
- * here so the documented stray-pull-request window (limit plus one run) has one source; the job is not built yet. */
-export const AEEP_REPAIR_INTERVAL_MS = 15 * 60 * 1000;
-
-/** The longest a stray draft pull request can exist: the in-flight limit plus one run of the repair job (25 min). */
-export const AEEP_STRAY_PR_WINDOW_MS = AEEP_IN_FLIGHT_LIMIT_MS + AEEP_REPAIR_INTERVAL_MS;
+/** The longest a stray draft pull request can exist: the in-flight limit plus one run of the detect-and-repair job
+ * (25 min). Both values are defined once, in `aeep-pr-repair.ts` (ADR 0139 Decision 3, "Bounded window"): the gateway
+ * stops a request after `AEEP_PR_UNRESOLVED_WINDOW_MS` (10 minutes) and the job runs every `AEEP_PR_REPAIR_INTERVAL_MS`
+ * (15 minutes). The job's decision core exists; its wiring is not built yet. */
+export const AEEP_STRAY_PR_WINDOW_MS = AEEP_PR_UNRESOLVED_WINDOW_MS + AEEP_PR_REPAIR_INTERVAL_MS;
 
 /** How far a revocation message's timestamp may differ from the gateway clock, in either direction (5 minutes). This
  * is a design default in this code, not an owner decision. A message outside it is refused even with a valid
@@ -77,7 +73,7 @@ export class AeepPrGateway {
     private readonly authority: AeepPrEffectAuthority,
     private readonly effect: AeepEffectPort,
     private readonly clock: GatewayClock = systemGatewayClock,
-    private readonly limitMs: number = AEEP_IN_FLIGHT_LIMIT_MS,
+    private readonly limitMs: number = AEEP_PR_UNRESOLVED_WINDOW_MS,
   ) {}
 
   /** Order of operations (ADR 0139 Decision 3): fence check and "started" in one ledger transaction, then the
@@ -113,13 +109,19 @@ export class AeepPrGateway {
 
     // Check the fence, then record "started" (Decision 3, "Started, then mint"). No call has been made yet, so a
     // ledger outage here is `blocked`: nothing happened.
-    const startedAt = this.clock.nowMs();
+    let startedAt: number;
     let started: ReturnType<AeepGatewayLedger['startAeepPrEffect']>;
-    try { started = this.ledger.startAeepPrEffect(intent, taskId, fence, startedAt); } catch { return result('blocked', 'ledger-unavailable'); }
+    try {
+      startedAt = this.clock.nowMs();
+      started = this.ledger.startAeepPrEffect(intent, taskId, fence, startedAt);
+    } catch { return result('blocked', 'ledger-unavailable'); }
     if (started === 'fenced') return result('denied', 'fence-refused');
     if (started === 'conflict' || started === 'already-bound') return result(started, 'duplicate');
     if (started === 'uncertain') return result('unresolved', 'duplicate');
     if (started === 'missing') return result('denied', 'not-reserved');
+    // Positive check: only an exact `started` permits a call. Any other value, including one added later or a
+    // broken ledger's `undefined`, is blocked with no call.
+    if ((started as unknown) !== 'started') return result('blocked', 'ledger-unavailable');
 
     return this.runCalls(dispatch, intent, startedAt, signal);
   }
@@ -134,20 +136,24 @@ export class AeepPrGateway {
     };
     // One deadline for the whole effect, counted from "started" (Decision 3, "Bounded window").
     const deadline = new AbortController();
-    const cancelTimer = this.clock.after(Math.max(0, startedAt + this.limitMs - this.clock.nowMs()), () => deadline.abort());
     const onCancel = () => deadline.abort();
-    signal?.addEventListener('abort', onCancel, { once: true });
+    let cancelTimer: () => void = () => {};
     const aborted = () => finish(signal?.aborted ? 'cancelled' : 'deadline', 'deadline');
+    // The limit is also compared with the clock, synchronously: the timer callback runs only when the event loop
+    // gets to it, so a stalled loop could otherwise let a call start after the limit.
+    const expired = () => deadline.signal.aborted || this.clock.nowMs() >= startedAt + this.limitMs;
     try {
+      signal?.addEventListener('abort', onCancel, { once: true });
+      cancelTimer = this.clock.after(Math.max(0, startedAt + this.limitMs - this.clock.nowMs()), () => deadline.abort());
       for (const step of this.effect.steps) {
-        if (deadline.signal.aborted) return aborted();
+        if (expired()) return aborted();
         // Authority first, raced against the same deadline so a check that never settles cannot hang the attempt.
         const authority = await this.race(Promise.resolve().then(() => this.authority.permitsCreation(dispatch, intent, deadline.signal)), deadline.signal);
         if (authority.kind === 'aborted') return aborted();
         if (authority.kind === 'failed' || authority.value !== true) return finish('authority-refused', 'authority-lost');
-        // From here to the call there is no await: the fence is read as the last step, so a revocation cannot slip
-        // in between the read and the call (Decision 3, "Several calls"). The first call is included.
-        if (deadline.signal.aborted) return aborted();
+        // From here to the call there is no await: the clock is compared, then the fence is read as the last step, so
+        // a revocation cannot slip in between the read and the call (Decision 3, "Several calls"). The first call is included.
+        if (expired()) return aborted();
         let status: ReturnType<SqliteJobLedger['readAeepFence']>;
         try { status = this.ledger.readAeepFence(taskId, fence); } catch { return finish('call-failed', 'failed'); }
         if (status !== 'ok') return finish(callsMade === 0 ? 'revoked-before-call' : 'revoked-between-calls', 'revoked');
@@ -162,7 +168,8 @@ export class AeepPrGateway {
       // A clean run is still not proof of provider state. Never retry; reconcile by independent read.
       return finish('calls-finished', 'completed');
     } catch {
-      // "Started" is recorded and a call may have been made, so a throw is unresolved, never an exception.
+      // "Started" is recorded and a call may have been made, so a throw is unresolved, never an exception. This
+      // includes a clock that throws when the timer is set.
       return finish('call-failed', 'failed');
     } finally {
       cancelTimer();
