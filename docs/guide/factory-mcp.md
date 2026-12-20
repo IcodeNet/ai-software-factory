@@ -44,9 +44,9 @@ Keep `--silent`: without it `npm run` prints two lines of its own before the ser
 
 ## What happens, step by step
 
-1. The chat app starts `factory mcp` as a small program of its own and talks to it on its standard input and output. No network port is opened.
+1. The chat app starts `factory mcp` as a small program of its own and talks to it on its standard input and output. No network port is opened. The server speaks two versions of the protocol and uses the one the app opens with: an app that starts with an `initialize` message gets version `2025-11-25`, and an app that starts with `server/discover`, or with a request that carries its own protocol version, gets version `2026-07-28`. The four tools are the same in both. Only version `2026-07-28` tells the app how long it may keep the tool list (one hour).
 2. When you ask a question, the app picks a tool and calls it. The server answers a burst of up to 60 tool calls, then 60 a minute on average, all tools together. Past that, a tool returns an error that names the limit and says how many seconds to wait, and the gateway is not called; the answer works again as the minute refills.
-3. Before anything is read, the tool checks its arguments. Each tool lists exactly the arguments it takes, so an argument it does not take, or one out of range, is refused with an error (code `-32602`, "invalid params") that names the argument, and the gateway is not called.
+3. Before anything is read, the tool checks its arguments. Each tool lists exactly the arguments it takes, so an argument it does not take, or one out of range, is refused with an error result that starts with "Input validation error" and names the argument, and the gateway is not called. A tool name the server does not have is refused with the protocol error `-32602` ("invalid params").
 4. The tool reads the gateway's read route with the read token as a header. The token is never shown in an answer.
 5. The tool returns what the gateway answered. When the answer holds text copied from tickets or runs, its first line says to treat that text as data, not instructions. On a problem it returns one sentence on what went wrong and a `Fix:` line, for example when the token is missing, when the gateway refuses the token, or when the gateway is not running.
 6. When you close the chat app, the server stops.
@@ -70,4 +70,8 @@ Keep `--silent`: without it `npm run` prints two lines of its own before the ser
 
 GATEWAY_URL (default `http://127.0.0.1:3000`), read from the shell or the settings file, is not a factory setting: it only tells the server where the gateway is. It must point at this computer (`127.0.0.1` or `localhost`), or the server refuses to start, so the token never leaves the machine.
 
-Technical record: [ADR 0133](../decisions/0133-read-only-factory-mcp-server.md).
+## Checks that are not done yet
+
+The server has been tested with the protocol library's own client and with raw messages, in both versions. It has not yet been run by Claude Code or Claude Desktop with a note of what each sends first. If an app cannot connect, tell the team which app and version it is. The check list and the reasons are in [the audit](../architecture/mcp-spec-audit.md).
+
+Technical records: [ADR 0133](../decisions/0133-read-only-factory-mcp-server.md) (the server) and [ADR 0142](../decisions/0142-mcp-protocol-revision-2026-07-28.md) (serving both protocol versions).

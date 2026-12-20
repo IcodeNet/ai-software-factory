@@ -1,5 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { McpServer, type CallToolResult, type McpServerFactory } from '@modelcontextprotocol/server';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -93,12 +92,31 @@ export function matchesJob(job: { id: string; key: string }, wanted: string): bo
 }
 
 /**
- * A stdio MCP server with read-only tools over the gateway's read routes and the local definition check.
- * It has no tool that approves, rejects or sends work: those keep their own tokens and routes.
+ * How long a client may keep the tool list and the `server/discover` answer (revision 2026-07-28 only; a 2025-11-25
+ * connection never carries these fields). The list is four fixed registrations that change only when the factory is
+ * upgraded, and a chat app starts a new server process after an upgrade, so a client never holds a list across one.
+ * One hour is long enough to save repeat requests and short enough to be safe if a long-lived client does outlast an
+ * upgrade. `public` is accurate because the list does not depend on who asks: it is the same for every caller.
+ * Review this whenever a tool is added or removed.
  */
-export function createFactoryMcpServer(options: FactoryMcpOptions, version: string): McpServer {
-  const server = new McpServer({ name: 'ai-software-factory', version });
+export const TOOL_LIST_CACHE_HINT = { ttlMs: 3_600_000, cacheScope: 'public' } as const;
+
+/**
+ * The factory that `serveStdio` calls: a stdio MCP server with read-only tools over the gateway's read routes and the
+ * local definition check. It has no tool that approves, rejects or sends work: those keep their own tokens and routes.
+ *
+ * `serveStdio` builds one server for each connection, in whichever protocol revision the client opens with, so the
+ * server object is built inside the returned function. The rate limiter is built once, outside it, and shared by every
+ * server the function returns: the limit is for the process, not for a connection.
+ */
+export function createFactoryMcpServer(options: FactoryMcpOptions, version: string): McpServerFactory {
   const limiter = createRateLimiter(options.toolCallsPerMinute ?? DEFAULT_TOOL_CALLS_PER_MINUTE, options.now);
+  return () => buildServer(options, version, limiter);
+}
+
+function buildServer(options: FactoryMcpOptions, version: string, limiter: ReturnType<typeof createRateLimiter>): McpServer {
+  // `listChanged: false`: the four tools never change while the process runs, and the SDK would otherwise promise a notification that is never sent.
+  const server = new McpServer({ name: 'ai-software-factory', version }, { capabilities: { tools: { listChanged: false } }, cacheHints: { 'tools/list': TOOL_LIST_CACHE_HINT, 'server/discover': TOOL_LIST_CACHE_HINT } });
   /** Every tool runs through this first: over the limit, the handler (and so the gateway) is never reached. */
   const limited = <Args extends unknown[]>(handler: (...args: Args) => CallToolResult | Promise<CallToolResult>) => async (...args: Args): Promise<CallToolResult> => {
     const decision = limiter.take();

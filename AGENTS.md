@@ -53,7 +53,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | The Docs, Services, Pipeline screens or the ticket form | ADRs 0092, 0093, 0096 and 0097; `src/ui/docs.ts`, `src/ui/services.ts`, `src/ui/ticket-form.ts`, `ui/src/pipeline-page.tsx`, `ui/src/ticket-form.tsx`; `docs/tickets.md` |
 | The metrics summary (`GET /metrics/summary`) and the Dashboard's Last 30 days panel | ADRs 0128 and 0134; `src/metrics/summary.ts`, `src/events/http.ts`, `ui/src/metrics-panel.tsx` |
 | The "waiting on you" inbox (`GET /inbox`) | ADR 0132; `src/inbox/`, `ui/src/waiting-panel.tsx` |
-| The read-only factory MCP server (`factory mcp`) | ADR 0133; `src/mcp/`, `src/cli/commands/mcp.ts`; `docs/guide/factory-mcp.md` |
+| The read-only factory MCP server (`factory mcp`) | ADRs 0133 and 0142 (it serves protocol revisions 2025-11-25 and 2026-07-28); `src/mcp/`, `src/cli/commands/mcp.ts`; `docs/architecture/mcp-spec-audit.md`; `docs/guide/factory-mcp.md` |
 | A check before the agent starts, or what a job produced | ADRs 0094 and 0095; `BASELINE_CHECK`, `src/gateway/job-result.ts`, `src/ledger/job-ledger.ts` |
 | Branch or folder names from a ticket id | `src/lib/ticket-slug.ts` |
 | Putting ticket, defect or signal text into a prompt | ADR 0127; `untrustedBlock` in `src/lib/untrusted-text.ts` |

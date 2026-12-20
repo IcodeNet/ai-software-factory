@@ -1,7 +1,9 @@
 # 0142. Moving the factory MCP server to protocol revision 2026-07-28
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-20
+- **Decided by:** the owner, on 20 December 2026, choosing option (b).
+- **Condition kept as a follow-up:** one real run each of Claude Code and Claude Desktop against the build, writing down what each sent first. That check is not done. Until it is, every line under "What clients are likely to send" stays **unverified**.
 
 ## Context
 
@@ -61,7 +63,9 @@ The specification's compatibility matrix gives the outcome for each pairing. A m
 
 ## Decision
 
-Not yet taken. The status is proposed; the recommendation below is the author's, for the team to accept or change.
+Option (b) is accepted: the factory MCP server moves to `@modelcontextprotocol/server` 2.6.0 and serves both revisions, `2025-11-25` and `2026-07-28`, with `serveStdio(factory, { legacy: 'serve' })`. The owner decided this on 20 December 2026.
+
+The condition in the recommendation below, a real run of each chat app the team uses, is kept as a follow-up and is not done. It does not block the release, because the specification's compatibility matrix says a server that serves both revisions works with every client, but it is the only way to turn the **unverified** lines above into facts.
 
 ## Options
 
@@ -105,7 +109,7 @@ As (b), with `serveStdio(factory, { legacy: 'reject' })`.
 
 ## Recommendation
 
-*This is the author's recommendation, not a decision of the team.*
+*This was the author's recommendation. The owner accepted option (b); see the Decision section.*
 
 Choose **(b)**, and build it now, because a release that supports the revision exists (`@modelcontextprotocol/server` 2.6.0; first stable release 2.0.0).
 
@@ -136,12 +140,26 @@ If (b) is chosen:
 
 ## Where it lives in code
 
-Nothing changes in this decision's pull request. If (b) is accepted, the work lands in:
-
-- `src/mcp/factory-mcp.ts`: `createFactoryMcpServer`, today built once; it becomes the factory `serveStdio` calls, and declares `tools.listChanged: false`.
-- `src/cli/commands/mcp.ts`: `McpConnect` and `connectStdio`, replaced by `serveStdio`.
-- `src/mcp/mcp-spec-conformance.test.ts`, `src/mcp/factory-mcp.test.ts`, `src/mcp/__mocks__/makeMockMcpClient.mock.ts`: tests for each era.
-- `package.json` and `package-lock.json`: `@modelcontextprotocol/sdk` replaced by `@modelcontextprotocol/server`, and `@modelcontextprotocol/client` added as a development dependency.
+- `src/mcp/factory-mcp.ts`: `createFactoryMcpServer` returns the factory that `serveStdio` calls. It builds one server for each connection, declares `tools.listChanged: false` and sets `cacheHints` (`TOOL_LIST_CACHE_HINT`: one hour, public). The rate limiter is built once, outside the factory, so the limit is for the process and not for a connection.
+- `src/cli/commands/mcp.ts`: `serveStdio(factory, { legacy: 'serve' })` replaces `McpConnect` and `connectStdio`. `openTelemetry` stays off.
+- `src/mcp/mcp-spec-conformance.test.ts`, `src/mcp/factory-mcp.test.ts`, `src/mcp/factory-mcp-stdio.test.ts`, `src/mcp/__mocks__/makeMockMcpClient.mock.ts`, `src/cli/commands/mcp.test.ts`: the tests, each run through both revisions, and raw probes over a spawned process.
+- `package.json` and `package-lock.json`: `@modelcontextprotocol/sdk` replaced by `@modelcontextprotocol/server` 2.6.0, and `@modelcontextprotocol/client` 2.6.0 added as a development dependency. Both are Apache-2.0, which the repository's licence is compatible with; the repository has no automated licence check.
 - `docs/architecture/mcp-spec-audit.md` and `docs/guide/factory-mcp.md`: the audit's rows and the guide's description of the protocol.
 
 The current state is described in [the audit](../architecture/mcp-spec-audit.md) and in [ADR 0133](0133-read-only-factory-mcp-server.md).
+
+## What the build found
+
+The two items that were **unverified** above were checked against `@modelcontextprotocol/server` 2.6.0 with raw requests over a spawned `factory mcp` process, and are now pinned by tests.
+
+- **An unknown tool name** is answered with a JSON-RPC error, code `-32602` and the message `Tool nope not found`, in both revisions. It is not a tool result with `isError`. The audit row is closed.
+- **`ping`** is answered with `{}` on a `2025-11-25` connection and refused with `-32601` on a `2026-07-28` connection. `serveStdio` keeps `ping` for the older revision only, as the specification expects.
+
+Other behaviour seen while building, none of which was in the ADR:
+
+- **A bare `server/discover` is answered with `-32601`.** A discover request is served only when it carries the `2026-07-28` `_meta` envelope, which is what the SDK's own client sends. A request with no `_meta` is read as a `2025` opening, so a client that probes without the envelope falls back to `initialize`, as the specification says it should.
+- **`server/discover` does not by itself fix the revision of the connection.** After a discover probe, an `initialize` request is still served in the `2025-11-25` revision. The first request that is neither a probe nor an `initialize` and carries the envelope fixes the connection to `2026-07-28`; from then on a request without `_meta` is refused with `-32602`.
+- **A request with no `_meta` and no `initialize`, as the first request, is served** in the `2025-11-25` revision. That is what `legacy: 'serve'` means; `legacy: 'reject'` would answer it with `-32022`.
+- **`supportedVersions` in the discover result lists only `2026-07-28`**, and `-32022` carries `supported: ["2026-07-28"]`, even though `2025-11-25` is also served through `initialize`. A client that reads the list as the full set of revisions is told only about the newer one.
+- **An argument that fails validation is still a tool result with `isError`, but its text no longer starts with `MCP error -32602:`.** It starts with `Input validation error: Invalid arguments for tool <name>:` and names the argument. The version 1 library added the code to the text; version 2 does not. No wire-level code changed, because the refusal was always a tool result.
+- **The tool input schemas now carry `$schema` `https://json-schema.org/draft/2020-12/schema`** in both revisions, where version 1 wrote the draft-07 dialect.
