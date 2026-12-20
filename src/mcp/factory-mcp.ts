@@ -27,7 +27,7 @@ export interface FactoryMcpOptions {
   now?: () => number;
 }
 
-/** A tool with no parameters says so with a closed object, so an argument it does not take is refused, not dropped. */
+/** Every tool closes its argument object, so an argument it does not take is refused (-32602), not dropped. A tool with no parameters uses an empty one. */
 const noParameters = z.strictObject({});
 
 const text = (body: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: body }], ...(isError ? { isError: true } : {}) });
@@ -120,7 +120,7 @@ export function createFactoryMcpServer(options: FactoryMcpOptions, version: stri
   server.registerTool('metrics_summary', {
     title: 'Metrics summary',
     description: 'Figures for the last N days (default 30): jobs by state and how many were delivered; the hands-off share (tickets delivered with no person stepping in, under `autonomy`); how many times work needed a person, by kind (gate decisions, steering notes, quarantined runs, resumes and resends), under `interventions`; how many tries a run took; time per step for each workflow (median and the time nine in ten runs stay under); and, when a price list is set, the cost per run and per delivered change and the most expensive runs. When only part of the data could be read, `partialBecause` says why in plain lines, and a figure the factory cannot work out is empty, with the reason in `reasons`. Read-only.',
-    inputSchema: { days: z.number().int().min(1).max(MAX_METRIC_DAYS).optional().describe(`How many days back to count, from 1 to ${MAX_METRIC_DAYS}. Leave out for 30.`) },
+    inputSchema: z.strictObject({ days: z.number().int().min(1).max(MAX_METRIC_DAYS).optional().describe(`How many days back to count, from 1 to ${MAX_METRIC_DAYS}. Leave out for 30.`) }),
     annotations: LOCAL_READ_ONLY,
   }, limited(async ({ days }) => {
     const read = await readGateway(options, `/metrics/summary${days === undefined ? '' : `?days=${days}`}`);
@@ -130,7 +130,7 @@ export function createFactoryMcpServer(options: FactoryMcpOptions, version: stri
   server.registerTool('job_status', {
     title: 'Job status',
     description: `Finds one piece of work in the factory's job list and says where it is: queued, running, done, failed or quarantined (stopped, work kept), with what it produced, such as a pull request link. Give the ticket key (for example ACME-42), the job key or the job id. Only the newest ${JOB_SEARCH_LIMIT} jobs are searched. Read-only.`,
-    inputSchema: { ticket: z.string().min(1).max(200).describe('The ticket key (for example ACME-42), the job key (for example tracker:ACME-42) or the job id.') },
+    inputSchema: z.strictObject({ ticket: z.string().min(1).max(200).describe('The ticket key (for example ACME-42), the job key (for example tracker:ACME-42) or the job id.') }),
     annotations: LOCAL_READ_ONLY,
   }, limited(async ({ ticket }) => {
     const read = await readGateway(options, `/jobs?limit=${JOB_SEARCH_LIMIT}`);
@@ -145,7 +145,7 @@ export function createFactoryMcpServer(options: FactoryMcpOptions, version: stri
   server.registerTool('definition_validate', {
     title: 'Check a factory definition',
     description: 'Checks a factory definition file (factory.json: the repositories, workflows, agents and limits) against its schema, on this computer only; nothing is sent to the gateway. Only a .json file inside the folder this server was started in can be checked. Read-only.',
-    inputSchema: { file: z.string().min(1).max(1000).optional().describe('Path to a .json file inside the folder this server was started in. Leave out for ./factory.json.') },
+    inputSchema: z.strictObject({ file: z.string().min(1).max(1000).optional().describe('Path to a .json file inside the folder this server was started in. Leave out for ./factory.json.') }),
     annotations: { ...READ_ONLY, openWorldHint: false },
   }, limited(({ file }) => {
     const refused = definitionPathProblem(options.context.cwd, file ?? DEFAULT_DEFINITION_FILE);
