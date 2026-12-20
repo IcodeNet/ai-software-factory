@@ -64,7 +64,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | A human gate | `docs/architecture/human-gates.md`; `src/gate/` |
 | The risk-capture workflow | `docs/architecture/risk-capture.md`; `src/risk/` |
 | Stored data or lessons | `docs/architecture/data-model.md`; `src/memory/`, `src/ledger/` |
-| The AEEP pull-request gateway core (fence, revocation, in-flight window; not mounted) | ADR 0139; `docs/architecture/aeep-pr-gateway.md`; `src/gateway/aeep-pr-gateway.ts`; the GitHub effect `src/adapters/vcs/github-aeep-pr-effect.ts`; the switch `AEEP_PR_GATEWAY_ENABLED` and `src/gateway/aeep-pr-entry.ts` |
+| The AEEP pull-request gateway core (fence, revocation, in-flight window; not mounted) | ADR 0139; `docs/architecture/aeep-pr-gateway.md`; `src/gateway/aeep-pr-gateway.ts`; the GitHub effect `src/adapters/vcs/github-aeep-pr-effect.ts`; the repair job `src/gateway/aeep-pr-repair-wiring.ts`, `src/adapters/vcs/github-aeep-pr-repair.ts` and the shared tick in `src/scan/wire.ts`; the switch `AEEP_PR_GATEWAY_ENABLED` and `src/gateway/aeep-pr-entry.ts` |
 | A design decision | skill `write-adr`; `docs/decisions/` (next free number) |
 | Outside articles and the ideas taken from them | `docs/references/README.md` |
 | A branch named `quarantine/<ticket>` | skill `triage-quarantined-branch` |

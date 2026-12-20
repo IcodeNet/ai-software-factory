@@ -25,6 +25,8 @@ export interface ScanGatewayParts {
   submit?: SubmitWorkItem;
   /** A scheduled tick is skipped while this is true, so a scan never competes with a ticket a person sent. */
   isBusy?: () => boolean;
+  /** Work that rides the same tick, such as the AEEP repair job. It runs whether or not scans are on and is not skipped while a ticket is busy. */
+  everyTick?: () => Promise<void>;
 }
 
 export interface ScanLogger {
@@ -44,7 +46,8 @@ export interface ScanWiring {
 /** A gap stays ticketed for this long. The shared intake window (minutes) is far too short for it. */
 const SCAN_DEDUPE_WINDOW_MINUTES = 90 * 24 * 60;
 const DEFAULT_STRYKER_COMMAND = 'npx stryker run';
-const CHECK_EVERY_MS = 15 * 60 * 1000;
+/** The factory's one periodic tick. The AEEP repair job rides it (`src/gateway/aeep-pr-repair-wiring.ts`). */
+export const CHECK_EVERY_MS = 15 * 60 * 1000;
 
 export function buildScanners(config: Pick<ScanConfig, 'SCAN_ADAPTERS' | 'SCAN_COMMAND' | 'SCAN_COMMAND_DIMENSION' | 'SCAN_TIMEOUT_MS' | 'SCAN_MAX_TICKETS_PER_RUN'>, runAgent?: AgentRunnerPort): ScannerPort[] {
   const scanners: ScannerPort[] = [];
@@ -98,6 +101,8 @@ export function wireScans(config: ScanConfig, logger: ScanLogger, parts: ScanGat
   }
 
   const tick = () => {
+    if (parts.everyTick !== undefined) void parts.everyTick().catch((error: unknown) => logger.warn({ reason: error instanceof Error ? error.message : 'unknown' }, 'periodic task failed'));
+    if (!config.SCAN_ENABLED) return;
     if (parts.isBusy?.() === true) {
       logger.info({}, 'scan tick skipped: a ticket is queued or running');
       return;
@@ -107,8 +112,8 @@ export function wireScans(config: ScanConfig, logger: ScanLogger, parts: ScanGat
 
   return {
     start: () => {
-      if (!config.SCAN_ENABLED) return;
-      const interrupted = store.failInterrupted();
+      if (!config.SCAN_ENABLED && parts.everyTick === undefined) return;
+      const interrupted = config.SCAN_ENABLED ? store.failInterrupted() : 0;
       if (interrupted > 0) logger.warn({ interrupted }, 'marked scans left running by a crash as failed');
       timer = setInterval(tick, CHECK_EVERY_MS);
       timer.unref();

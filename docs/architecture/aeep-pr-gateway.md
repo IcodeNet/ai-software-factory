@@ -45,7 +45,7 @@ Several processes may share one ledger file. That rests on immediate SQLite tran
 
 The limit is `AEEP_PR_UNRESOLVED_WINDOW_MS`, 10 minutes, defined once in `src/gateway/aeep-pr-repair.ts` and imported here. The repository owner chose it on 20 December 2026 (ADR 0139, "Bounded window"). It is counted from "started" and covers the whole effect. A request, or an authority check, still unanswered then is cancelled (the abort signal fires, and the gateway stops waiting even if the port ignores it), the row is ended and the result is `unresolved`. The limit is also compared with the clock, synchronously, before every fence read and again straight after it, so a held-up event loop cannot let a call start after it. The timer does not keep a process alive, so a short-lived process can exit with the attempt still pending; that leaves "started" without an end, which is the safe side.
 
-The detect-and-repair job runs every `AEEP_PR_REPAIR_INTERVAL_MS`, 15 minutes, also chosen by the owner and defined in the same file. The job's offline decision core exists there (`planAeepPrRepair`, [the repair job page](aeep-pr-repair-job.md)); its scheduler, ledger read and code-host calls are not built. `AEEP_STRAY_PR_WINDOW_MS` (25 minutes) is the sum of the two. The clock is injected (`GatewayClock`), so tests need no real waiting.
+The detect-and-repair job runs every `AEEP_PR_REPAIR_INTERVAL_MS`, 15 minutes, also chosen by the owner and defined in the same file. The job's offline decision core exists there (`planAeepPrRepair`, [the repair job page](aeep-pr-repair-job.md)); its schedule, ledger read and code-host calls are built offline (see that page) but not composed into the running gateway. `AEEP_STRAY_PR_WINDOW_MS` (25 minutes) is the sum of the two. The clock is injected (`GatewayClock`), so tests need no real waiting.
 
 ## Failing closed
 
@@ -78,4 +78,4 @@ The detect-and-repair job runs every `AEEP_PR_REPAIR_INTERVAL_MS`, 15 minutes, a
 
 ## What is not built
 
-Token minting, the HTTP route for revocation, the real authentication check, the detect-and-repair job's scheduler, ledger read and code-host calls (its decision core exists), the required check and the ruleset are all still owed (ADR 0139, Decision 6).
+Token minting, the HTTP route for revocation, the real authentication check, the composition of the repair job into the running gateway, the required check and the ruleset are all still owed (ADR 0139, Decision 6).

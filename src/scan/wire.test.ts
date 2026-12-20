@@ -63,3 +63,39 @@ describe('wireScans idle rule', () => {
     scans.close();
   });
 });
+
+describe('wireScans shared tick', () => {
+  const setup = (env: Record<string, string>) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wire-tick-'));
+    return loadScanConfig({ ...env, SQLITE_DB_PATH: path.join(dir, 'f.db'), REPO_PATH: dir, TICKET_DIR: dir });
+  };
+
+  it('should run the shared task on start even when scans are off, and start no scan', async () => {
+    const everyTick = vi.fn(async () => undefined);
+    const info = vi.fn();
+    const scans = wireScans(setup({}), { info, warn: vi.fn() }, { everyTick });
+    scans.start();
+    expect(everyTick).toHaveBeenCalledTimes(1);
+    expect(info).not.toHaveBeenCalledWith({}, 'scan tick skipped: a ticket is queued or running');
+    scans.close();
+  });
+
+  it('should run the shared task while a ticket is busy and log a failure without throwing', async () => {
+    const warn = vi.fn();
+    const everyTick = vi.fn(async () => { throw new Error('boom'); });
+    const scans = wireScans(setup({ SCAN_ENABLED: 'true', SCAN_ADAPTERS: 'agent', SCAN_SCHEDULE: 'design=hourly' }), { info: vi.fn(), warn }, { everyTick, isBusy: () => true, runAgent: async () => AGENT_RUN_OK });
+    scans.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(everyTick).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith({ reason: 'boom' }, 'periodic task failed');
+    scans.close();
+  });
+
+  it('should start nothing when scans are off and there is no shared task', () => {
+    const everyTick = vi.fn(async () => undefined);
+    const scans = wireScans(setup({}), { info: vi.fn(), warn: vi.fn() });
+    scans.start();
+    expect(everyTick).not.toHaveBeenCalled();
+    scans.close();
+  });
+});
