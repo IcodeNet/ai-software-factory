@@ -11,6 +11,7 @@ import { mapRunEvent, type OtelAttributeValue, type OtelAttributes } from './ote
  * ids are hex strings, enums are integers, 64-bit numbers are decimal strings, keys are lowerCamelCase.
  * Batch limits follow the defaults of the SDK specification (queue 2048, batch 512, delay 5 s) and the 10 s export timeout.
  *
+ * A start-up warning is logged once when headers are set and the endpoint is plain `http:` to a host that is not on this machine or a private network; export still starts.
  * Safety: `emit` never throws; a failed or slow export is logged (status and address only) and its spans are dropped;
  * both the queue and the table of open spans are bounded; the headers are used for the request and never logged.
  * Requests use `redirect: 'error'`, so the trace body and the headers are only ever sent to the address that was configured.
@@ -129,8 +130,51 @@ function originOf(endpoint: string): string {
   }
 }
 
+/** True for an IPv4 address in 127/8 (loopback), 10/8, 172.16/12, 192.168/16 (RFC 1918 private) or 169.254/16 (link-local). */
+function isLocalIpv4(host: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (match === null) return false;
+  const [a, b] = [Number(match[1]), Number(match[2])];
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+}
+
+/**
+ * True when the host is on this machine or on a private network, so a collector there is not reached across the open internet:
+ * `localhost`, `*.localhost`, loopback (`127.0.0.0/8`, `::1`), private ranges (`10/8`, `172.16/12`, `192.168/16`, IPv6 `fc00::/7`)
+ * and link-local (`169.254/16`, `fe80::/10`). A name that is not an IP address and not localhost is not known to be private, so it is false.
+ * `host` is a URL hostname: lower-case, IPv6 in square brackets, IPv4 already in dotted form.
+ */
+export function isLocalOrPrivateHost(host: string): boolean {
+  const name = host.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (name === 'localhost' || name.endsWith('.localhost')) return true;
+  if (isLocalIpv4(name)) return true;
+  if (name === '::1' || /^f[cd][0-9a-f]{2}:/.test(name) || /^fe[89ab][0-9a-f]:/.test(name)) return true;
+  // An IPv4 address written in IPv6 form (`::ffff:7f00:1`) is judged as the IPv4 address.
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(name);
+  if (mapped !== null) {
+    const [high, low] = [parseInt(mapped[1] as string, 16), parseInt(mapped[2] as string, 16)];
+    return isLocalIpv4(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+  }
+  return false;
+}
+
+/** The host to name in the plain-http warning, or undefined when no warning is due: the endpoint is https, or on this machine or a private network, or is not an address. */
+function plainHttpHost(endpoint: string): string | undefined {
+  try {
+    const url = new URL(endpoint);
+    return url.protocol === 'http:' && !isLocalOrPrivateHost(url.hostname) ? url.hostname : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function createOtelSink(options: OtelSinkOptions): OtelSink {
   const { logger } = options;
+  const exposedHost = Object.keys(options.headers ?? {}).length > 0 ? plainHttpHost(options.endpoint) : undefined;
+  if (exposedHost !== undefined) {
+    // Once, when the sink is built (one sink per process). Scheme and host only: never a header name or value, the path or a query.
+    logger.warn({ scheme: 'http', host: exposedHost }, 'trace export sends credential headers over plain http to a collector that is not on this machine or a private network, so they travel unencrypted; use an https endpoint');
+  }
   const send = options.fetch ?? fetch;
   const now = options.now ?? (() => new Date());
   const maxQueue = options.maxQueue ?? DEFAULT_MAX_QUEUE;
