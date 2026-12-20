@@ -5,7 +5,17 @@
 
 ## Context
 
-The factory MCP server (`factory mcp`, [ADR 0133](0133-read-only-factory-mcp-server.md)) speaks revision `2025-11-25` of the Model Context Protocol (MCP). The newest dated revision is `2026-07-28`. [The audit](../architecture/mcp-spec-audit.md) checked the server against it and found five rules that apply to a stdio, tools-only server and are not met:
+**Terms used here.**
+- An **ADR** (architecture decision record) is a short page that records one design decision and why it was made.
+- The **SDK** (software development kit) is the MCP library the server is built on.
+- **stdio** means the chat app starts the server as a child process and the two talk over its standard input and output.
+- A **protocol revision** is a dated version of the MCP specification.
+- `initialize` is the opening handshake that older revisions require before any other request.
+- `-32601` (method not found), `-32602` (invalid parameters) and `-32022` (unsupported protocol version) are JSON-RPC error codes, the numbers a server sends back when it refuses a request.
+- Audit ids such as M2 or m5 are row names on [the audit page](../architecture/mcp-spec-audit.md): a capital M marks a MUST rule and a small m a SHOULD or MAY rule.
+- `it.todo` marks a test that is planned but not yet written; it shows in every test run.
+
+The factory MCP server (`factory mcp`, [ADR 0133](0133-read-only-factory-mcp-server.md)) speaks revision `2025-11-25` of the Model Context Protocol (MCP). The newest dated revision is `2026-07-28`. [The audit](../architecture/mcp-spec-audit.md) checked the server against it and found five rules that apply to a stdio, tools-only server and are not met. These five are the gaps this ADR is about; options (b) and (c) also close three smaller audit items (M5, the `listChanged` note and the unknown-tool row), listed under each option:
 
 1. **Stateless requests with no `initialize` (audit row M2).** The new revision removes the `initialize` handshake. Every request carries its protocol version and the client's capabilities in `_meta`, and a request without them is refused with `-32602`. The server still answers `initialize` and serves requests that lack the fields.
 2. **`server/discover` (M3).** Servers must implement it. It returns the supported versions, capabilities and identity. The server answers `-32601`.
@@ -21,7 +31,7 @@ Checked on 20 December 2026 against the npm registry and the SDK's Git tags (`mo
 
 | Package line | Latest | Knows `2026-07-28`? |
 | --- | --- | --- |
-| `@modelcontextprotocol/sdk` (version 1, the one the factory uses) | 1.32.3, published 17 December 2026 | **No.** `SUPPORTED_PROTOCOL_VERSIONS` in `src/types.ts` lists `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` and `2024-10-07`. The string `2026-07-28` appears nowhere in its `src/` folder. No 1.x release has it, so the move needs the new package names. |
+| `@modelcontextprotocol/sdk` (version 1, the one the factory uses) | 1.32.3, published 17 December 2026 | **No.** `SUPPORTED_PROTOCOL_VERSIONS` in `src/types.ts` lists `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` and `2024-10-07`. The string `2026-07-28` appears nowhere in its `src/` folder, and its README says support for that revision is not planned for 1.x and lives in version 2. No 1.x release has it, so the move needs the new package names. |
 | `@modelcontextprotocol/server` and `@modelcontextprotocol/client` (version 2, new package names) | 2.6.0, published 17 December 2026 | **Yes.** |
 
 **The first release that supports `2026-07-28` is `@modelcontextprotocol/server` 2.0.0-beta.1** (published 30 June 2026), which carries the revision's types and the first serving entry points. **The first stable release is 2.0.0** (published 27 July 2026, the day before the revision's date). The current release, 2.6.0, is what this ADR proposes to adopt. Version 2.0.0-beta.1 is named only because the question was which release comes first; a prerelease is not a candidate.
@@ -32,7 +42,7 @@ What matters for the choice:
 - For a stdio server the entry is `serveStdio(factory)` from `@modelcontextprotocol/server/stdio`. It replaces `server.connect(new StdioServerTransport())`. The opening exchange pins the connection to one era. The factory receives that era. The option `legacy: 'serve'` (the default) also serves `2025-11-25` clients; `legacy: 'reject'` answers a `2025` opening with `-32022` (unsupported protocol version) naming the one revision served and keeps the connection open for a modern opening.
 - `LATEST_PROTOCOL_VERSION` in the version 2 core package is still `'2025-11-25'`, because the SDK treats the new revision as an opt-in era and not as its default. A test that asks whether a version list contains `2026-07-28`, like the one the audit relies on, would not show whether the era is being served. The tests have to speak to the server in each era.
 - On the server side, the SDK stamps `resultType`, `ttlMs` and `cacheScope` itself when it serves the new revision. It defaults to `ttlMs: 0` and `cacheScope: 'private'`, the most conservative policy; a `cacheHints` server option sets real values. A constant tool list could carry a long lifetime.
-- The SDK has an `openTelemetry: true` option (from 2.5.0) that carries W3C trace context in `params._meta`. It is off by default.
+- The SDK has an `openTelemetry: true` option (present in 2.6.0; the release that added it is **unverified**) that carries W3C trace context in `params._meta`. It is off by default.
 - It still advertises `tools.listChanged: true` unless the server sets it, so the audit's note on M4 is not closed by the move alone. The server has to declare `listChanged: false`.
 - The package ships CommonJS and ESM builds (`require` and `import` entries), needs Node 20 or later (the factory needs 22.12), and needs `zod` 4.2 or later (the factory has 4.6.7). Its licence is Apache-2.0; version 1 is MIT. Both are permissive.
 - Version 1 is still being patched (1.32.3 came out three days before this ADR), so staying on it is a real option and not a dead end.
@@ -48,6 +58,10 @@ None of this could be confirmed against the clients' own code or documentation f
 - **Clients built with the version 2 SDK.** Their default is the `2025` handshake with no probe; `versionNegotiation: { mode: 'auto' }` probes with `server/discover`. Those two facts are from the SDK's documentation, which is evidence about SDK clients only and not about any host application.
 
 The specification's compatibility matrix gives the outcome for each pairing. A modern-only client and a legacy-only server fail. A legacy-only client and a modern-only server fail, with no way forward for the client. A dual-era server works with every client. That matrix is the reason option (b) exists.
+
+## Decision
+
+Not yet taken. The status is proposed; the recommendation below is the author's, for the team to accept or change.
 
 ## Options
 
@@ -68,7 +82,7 @@ Move to `@modelcontextprotocol/server` 2.x, serve with `serveStdio(factory, { le
 - **Risk:** medium, and all of it in the move, not in the protocol.
   - The package names and import paths change (`@modelcontextprotocol/sdk/server/mcp.js` and `.../stdio.js` become `@modelcontextprotocol/server` and `@modelcontextprotocol/server/stdio`).
   - The command wires a server object to a transport (`McpConnect` in `src/cli/commands/mcp.ts`); `serveStdio` takes a factory and owns the transport, so that seam changes.
-  - Version 2.3.0 made a server object serve one connection at a time, so the code must build the server from a factory and not share one.
+  - A version 2 server object serves one connection at a time (said to date from 2.3.0; **unverified**), so the code must build the server from a factory and not share one.
   - The era a connection lands on is chosen by the client. The server has two behaviours to keep correct, not one.
   - The `listChanged` capability and the unknown-tool answer need explicit checks, as above.
   - The licence line changes from MIT to Apache-2.0.
@@ -95,7 +109,7 @@ As (b), with `serveStdio(factory, { legacy: 'reject' })`.
 
 Choose **(b)**, and build it now, because a release that supports the revision exists (`@modelcontextprotocol/server` 2.6.0; first stable release 2.0.0).
 
-- It closes all five gaps in one change and leaves no client behind. Option (a) closes none, and its cost only grows as hosts move. Option (c) trades a smaller test matrix for a failure that users would meet before the team did.
+- It closes the four required gaps (M2, M3, M8 and m5) in one change, and the fifth (m2, trace context) too if tracing is turned on, and leaves no client behind. Option (a) closes none, and its cost only grows as hosts move. Option (c) trades a smaller test matrix for a failure that users would meet before the team did.
 - The factory's server is read-only, has four fixed tools and holds no session state, so it has little to lose by serving two eras. The SDK keeps each era's behaviour behind one factory, so the tool code does not change.
 - Do (b) in one pull request that changes the dependency, the command's wiring and the tests together, with the tools untouched. Keep trace context (m2) out of it unless the tracing export is already on, so the pull request stays small.
 - Before the ADR is accepted, run one real client of each kind the team uses against a build of (b) over stdio, and write down what each sent first. That turns the **unverified** lines above into facts.
