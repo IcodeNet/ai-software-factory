@@ -587,6 +587,65 @@ describe('positive start check, deadline by the clock and guard coverage', () =>
     } finally { ledger.close(); }
   });
 
+  it('should make no call when the fence read itself stalls past the limit', async () => {
+    const { dispatch, ledger, call, clock } = setup();
+    try {
+      const wrapped: AeepGatewayLedger = { ...ledgerPick(ledger), readAeepFence: (t, f) => {
+        const status = ledger.readAeepFence(t, f);
+        clock.t += AEEP_PR_UNRESOLVED_WINDOW_MS;
+        return status;
+      } };
+      const gateway = new AeepPrGateway(wrapped, { permitsCreation: async () => true }, portWith((s, _d, _i, sig) => call(s, sig)), clock);
+      expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'unresolved', reason: 'deadline', callsMade: 0 });
+      expect(call).not.toHaveBeenCalled();
+      expect(ledger.readAeepEffect(dispatch.key)).toMatchObject({ endReason: 'deadline' });
+    } finally { ledger.close(); }
+  });
+
+  it('should end the row with the last good time when the clock throws after started', async () => {
+    const { dispatch, ledger, call, clock } = setup();
+    try {
+      let reads = 0;
+      const broken: GatewayClock = { nowMs: () => { if (++reads > 1) throw new Error('clock gone'); return clock.nowMs(); }, after: (ms, fire) => clock.after(ms, fire) };
+      const gateway = new AeepPrGateway(ledger, { permitsCreation: async () => true }, portWith((s, _d, _i, sig) => call(s, sig)), broken);
+      expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'unresolved', reason: 'call-failed', callsMade: 0 });
+      expect(ledger.readAeepEffect(dispatch.key)).toMatchObject({ startedAtMs: 1_000_000, endedAtMs: 1_000_000, endReason: 'failed' });
+    } finally { ledger.close(); }
+  });
+
+  it('should not reject when the clock returns something that is not a cancel function', async () => {
+    for (const odd of [undefined, 'cancel', 7, {}]) {
+      const { dispatch, ledger, call, clock } = setup();
+      try {
+        const broken: GatewayClock = { nowMs: () => clock.nowMs(), after: (() => odd) as unknown as GatewayClock['after'] };
+        const gateway = new AeepPrGateway(ledger, { permitsCreation: async () => true }, portWith((s, _d, _i, sig) => call(s, sig)), broken);
+        expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'unresolved', reason: 'calls-finished', callsMade: 3 });
+        expect(ledger.readAeepEffect(dispatch.key)).toMatchObject({ endReason: 'completed' });
+      } finally { ledger.close(); }
+    }
+  });
+
+  it('should block, with no row and no call, when the clock throws before started', async () => {
+    const { dispatch, ledger, call, clock } = setup();
+    try {
+      const broken: GatewayClock = { nowMs: () => { throw new Error('clock gone'); }, after: (ms, fire) => clock.after(ms, fire) };
+      const gateway = new AeepPrGateway(ledger, { permitsCreation: async () => true }, portWith((s, _d, _i, sig) => call(s, sig)), broken);
+      expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'blocked', reason: 'ledger-unavailable', callsMade: 0 });
+      expect(call).not.toHaveBeenCalled();
+      expect(ledger.readAeepEffect(dispatch.key)).toBeUndefined();
+    } finally { ledger.close(); }
+  });
+
+  it('should deny with not-reserved when the start answers missing after the lookup passed', async () => {
+    const { dispatch, ledger, call, clock } = setup();
+    try {
+      const wrapped: AeepGatewayLedger = { ...ledgerPick(ledger), startAeepPrEffect: () => 'missing' };
+      const gateway = new AeepPrGateway(wrapped, { permitsCreation: async () => true }, portWith((s, _d, _i, sig) => call(s, sig)), clock);
+      expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'denied', reason: 'not-reserved', callsMade: 0 });
+      expect(call).not.toHaveBeenCalled();
+    } finally { ledger.close(); }
+  });
+
   it('should put no microtask between the fence read and the call', async () => {
     const { dispatch, ledger, clock } = setup();
     try {
@@ -638,6 +697,22 @@ describe('positive start check, deadline by the clock and guard coverage', () =>
       expect(ledger.revokeAeepFence('gw-task', 2, 'n-low', 2).effect).toBe('no-effect-started');
       expect(ledger.revokeAeepFence('gw-task', 4, 'n-high', 3).effect).toBe('effect-may-be-in-flight');
     } finally { ledger.close(); }
+  });
+
+  it('should refuse to write a marker for a generation that a revocation already covers, or for a stale one', () => {
+    const { dispatch, ledger } = setup({ fence: 3 });
+    try {
+      const intent = { dispatchKey: dispatch.key, payloadSha256: dispatch.payloadSha256, jobId: 'job-1', repository: 'example/widgets', baseSha: 'a'.repeat(40), headSha: commit };
+      expect(ledger.revokeAeepFence('gw-task', 3, 'n-1', 1).effect).toBe('no-effect-started');
+      expect(ledger.reserveAeepPrAttempt(intent)).toBe('fenced');
+      expect(ledger.revokeAeepFence('gw-task', 5, 'n-2', 2).effect).toBe('no-effect-started');
+    } finally { ledger.close(); }
+    const stale = setup({ fence: 3 });
+    try {
+      stale.ledger.observeAeepGrant('gw-task', 4);
+      expect(stale.ledger.reserveAeepPrAttempt({ dispatchKey: stale.dispatch.key, payloadSha256: stale.dispatch.payloadSha256, jobId: 'job-1',
+        repository: 'example/widgets', baseSha: 'a'.repeat(40), headSha: commit })).toBe('fenced');
+    } finally { stale.ledger.close(); }
   });
 
   it('should answer for a one-shot marker at a lower generation too', () => {
