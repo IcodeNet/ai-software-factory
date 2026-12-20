@@ -29,15 +29,15 @@ export function createAeepPrReconciliationHost(options: AeepPrReconciliationHost
   const binding = new AeepPrBinding(options.ledger, options.authority, observer);
   let pending = false;
   return {
-    /** A timeout returns unresolved but does not permit a second underlying observation until settlement. */
+    /** A timeout returns unreadable (the look did not finish) and does not permit a second underlying observation until settlement. */
     async reconcile(signal?: AbortSignal): ReturnType<AeepPrBinding['reconcile']> {
-      if (pending || signal?.aborted) return 'unresolved';
+      if (pending || signal?.aborted) return 'unreadable';
       pending = true;
       const timeout = AbortSignal.timeout(timeoutMs);
       const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
       let onAbort: () => void = () => undefined;
-      const cancelled = new Promise<'unresolved'>(resolve => {
-        onAbort = () => resolve('unresolved');
+      const cancelled = new Promise<'unreadable'>(resolve => {
+        onAbort = () => resolve('unreadable');
         deadline.addEventListener('abort', onAbort, { once: true });
         if (deadline.aborted) onAbort();
       });

@@ -80,6 +80,21 @@ describe('wireScans shared tick', () => {
     scans.close();
   });
 
+  it('should run the shared task and reach no scan step on a tick when scans are off', async () => {
+    const everyTick = vi.fn(async () => undefined);
+    const isBusy = vi.fn(() => true);
+    const runAgent = vi.fn(async () => AGENT_RUN_OK);
+    const info = vi.fn();
+    const scans = wireScans(setup({ SCAN_ADAPTERS: 'agent', SCAN_SCHEDULE: 'design=hourly' }), { info, warn: vi.fn() }, { everyTick, isBusy, runAgent });
+    scans.start();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(everyTick).toHaveBeenCalledTimes(1);
+    expect(isBusy).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalledWith({}, 'scan tick skipped: a ticket is queued or running');
+    expect(runAgent).not.toHaveBeenCalled();
+    scans.close();
+  });
+
   it('should run the shared task while a ticket is busy and log a failure without throwing', async () => {
     const warn = vi.fn();
     const everyTick = vi.fn(async () => { throw new Error('boom'); });

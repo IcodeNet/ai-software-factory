@@ -23,6 +23,7 @@ const fail = { exitCode: 1, stdout: '', stderr: 'error' };
 /** A fake code host behind the command runner. It records every request and keeps one pull request in memory. */
 export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; loseAckOn?: 'pull' } = {}) {
   const calls: Array<{ method: string; endpoint: string; fields: string[] }> = [];
+  const comments: Array<{ body: string; user: { id: number; type: string } }> = [];
   const state = { refs: new Map<string, string>(), pull: undefined as undefined | Record<string, unknown>, baseSha: opts.baseSha ?? BASE_SHA };
   const side = (ref: string, sha: string) => ({ ref, sha, repo: { id: 123, full_name: REPO } });
   const runner = vi.fn<CommandRunner>(async (_cmd, args) => {
@@ -50,8 +51,10 @@ export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; 
       if (method === 'PATCH') state.pull.state = fields[1] === 'state=closed' ? 'closed' : 'open';
       return ok(structuredClone(state.pull));
     }
+    if (method === 'GET' && endpoint.includes('/comments')) return ok(comments);
+    if (method === 'POST' && endpoint.includes('/comments')) { comments.push({ body: field('body'), user: { id: BOT_ID, type: 'Bot' } }); return ok({}); }
     if (method === 'GET' && endpoint.includes('/pulls?')) return ok(state.pull === undefined || state.pull.state !== 'open' ? [] : [state.pull]);
     return fail;
   });
-  return { runner, calls, state };
+  return { runner, calls, state, comments };
 }

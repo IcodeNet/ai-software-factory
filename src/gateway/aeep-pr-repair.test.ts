@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   AEEP_PR_REPAIR_INTERVAL_MS, AEEP_PR_REPAIR_MAX_CLOSES_PER_RUN, AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AEEP_PR_UNRESOLVED_WINDOW_MS,
-  ledgerStillAllowsClose, planAeepPrRepair, runAeepPrRepair, startAeepPrRepairJob,
+  ledgerStillAllowsClose, planAeepPrRepair, runAeepPrRepair, startAeepPrRepairJob, unresolvedKeysPastWindow,
   type AeepRepairJobDeps, type AeepRepairJobView, type AeepRepairLedgerSnapshot, type AeepRepairPolicy,
   type AeepRepairPullRequest, type AeepRepairScheduler, type AeepRepairSink,
 } from './aeep-pr-repair';
@@ -321,7 +321,8 @@ describe('AEEP repair plan: ledger read failure', () => {
 function fakeSink(over: Partial<AeepRepairSink> = {}) {
   const close = vi.fn(async (): Promise<'closed' | 'skipped-changed'> => 'closed');
   const flag = vi.fn(async () => undefined);
-  return { close, flag, sink: { close, flag, ...over } as AeepRepairSink };
+  const reopen = vi.fn(async () => true);
+  return { close, flag, reopen, sink: { close, flag, reopen, ...over } as AeepRepairSink };
 }
 function deps(over: Partial<AeepRepairJobDeps> & { sink: AeepRepairSink }, prs: AeepRepairPullRequest[], ledger: () => Promise<AeepRepairLedgerSnapshot>): AeepRepairJobDeps {
   return { ledger: { read: ledger }, pullRequests: { listOpenAeepPullRequests: async () => prs },
@@ -515,9 +516,84 @@ describe('AEEP repair run: close-time ledger re-check', () => {
   });
 });
 
+describe('AEEP repair after the close', () => {
+  const stray = (): AeepRepairJobView => ({ key: keyA, state: 'revoked' });
+
+  it('should reopen and not count a close when the number is bound after the close', async () => {
+    const { sink, close, reopen } = fakeSink();
+    let reads = 0;
+    const r = await runAeepPrRepair(deps({ sink }, [pr({ number: 7 })], async () => {
+      reads += 1;
+      return reads <= 2 ? ledgerOf(stray()) : ledgerOf({ key: keyB, state: 'bound', boundPullRequestNumber: 7 });
+    }));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(reopen).toHaveBeenCalledWith(7);
+    expect(r).toMatchObject({ closed: [], skipped: [7], failed: [] });
+  });
+
+  it('should flag for a person and report a failure when the reopen after the close fails', async () => {
+    const { sink, flag } = fakeSink({ reopen: async () => false });
+    let reads = 0;
+    const r = await runAeepPrRepair(deps({ sink }, [pr({ number: 7 })], async () => {
+      reads += 1;
+      return reads <= 2 ? ledgerOf(stray()) : ledgerOf({ key: keyB, state: 'bound', boundPullRequestNumber: 7 });
+    }));
+    expect(flag).toHaveBeenCalledWith(7, 'reopen-failed');
+    expect(r).toMatchObject({ closed: [], failed: [7] });
+  });
+
+  it('should treat a throwing reopen as a failed reopen', async () => {
+    const { sink, flag } = fakeSink({ reopen: async () => { throw new Error('x'); } });
+    let reads = 0;
+    await runAeepPrRepair(deps({ sink }, [pr({ number: 7 })], async () => {
+      reads += 1;
+      return reads <= 2 ? ledgerOf(stray()) : ledgerOf({ key: keyB, state: 'bound', boundPullRequestNumber: 7 });
+    }));
+    expect(flag).toHaveBeenCalledWith(7, 'reopen-failed');
+  });
+
+  it('should keep the close and not reopen when the ledger cannot be read after the close', async () => {
+    const { sink, reopen } = fakeSink();
+    let reads = 0;
+    const r = await runAeepPrRepair(deps({ sink }, [pr({ number: 7 })], async () => { reads += 1; if (reads > 2) throw new Error('locked'); return ledgerOf(stray()); }));
+    expect(reopen).not.toHaveBeenCalled();
+    expect(r.closed).toEqual([7]);
+  });
+
+  it('should not reopen when the number is still unbound after the close', async () => {
+    const { sink, reopen } = fakeSink();
+    const r = await runAeepPrRepair(deps({ sink }, [pr({ number: 7 })], async () => ledgerOf(stray())));
+    expect(reopen).not.toHaveBeenCalled();
+    expect(r.closed).toEqual([7]);
+  });
+
+  it('should flag a malformed listed entry and never close it', async () => {
+    const { sink, close, flag } = fakeSink();
+    const malformed = { ...pr({ number: 9 }), malformed: true as const };
+    const r = await runAeepPrRepair(deps({ sink }, [malformed], async () => ledgerOf({ key: keyA, state: 'revoked' })));
+    expect(close).not.toHaveBeenCalled();
+    expect(flag).toHaveBeenCalledWith(9, 'malformed-pull-request');
+    expect(r.flagged).toEqual([9]);
+  });
+});
+
+describe('AEEP repair keys the reconciler must have looked at', () => {
+  const view = (key: string, over: Partial<AeepRepairJobView> = {}): AeepRepairJobView => ({ key, state: 'unresolved', sinceMs: now - AEEP_PR_UNRESOLVED_WINDOW_MS, ...over });
+
+  it('should list unresolved keys at or past the window and keys with no usable time', () => {
+    expect(unresolvedKeysPastWindow([view(keyA), view(keyB, { sinceMs: undefined })], now)).toEqual([keyA, keyB]);
+  });
+
+  it('should leave out keys inside the window and keys in other states', () => {
+    expect(unresolvedKeysPastWindow([view(keyA, { sinceMs: now - AEEP_PR_UNRESOLVED_WINDOW_MS + 1 }), view(keyB, { state: 'started' }),
+      view('c'.repeat(64), { state: 'bound', boundPullRequestNumber: 3 })], now)).toEqual([]);
+  });
+});
+
 describe('AEEP repair sink contract (reference sink)', () => {
   sinkContract(state => ({
     flag: async () => undefined,
+    reopen: async () => true,
     close: async req => (req.expectedHeadSha !== '' && state.open && state.headSha === req.expectedHeadSha && (!req.requireDraft || state.draft) ? 'closed' : 'skipped-changed'),
   }));
 });

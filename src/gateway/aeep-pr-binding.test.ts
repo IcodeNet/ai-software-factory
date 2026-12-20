@@ -17,7 +17,7 @@ function fixture() {
   const ledger = new SqliteJobLedger(':memory:', { newId: () => 'job-1' });
   ledger.reserveAeepDispatch({ taskId: order.taskId, fence: 1, key: dispatch.key, payloadSha256: dispatch.payloadSha256 });
   const permitsRead = vi.fn(async () => true);
-  const observe = vi.fn(async (): Promise<ObservedPullRequest | undefined> => remote);
+  const observe = vi.fn(async (): Promise<ObservedPullRequest | undefined | 'unreadable'> => remote);
   return { ledger, permitsRead, observe, binding: new AeepPrBinding(ledger, { permitsRead }, { observe }) };
 }
 
@@ -43,6 +43,17 @@ describe('AEEP read-only exact PR reconciliation', () => {
       const controller = new AbortController();
       observe.mockImplementationOnce(async () => { controller.abort(); return remote; });
       expect(await binding.reconcile(dispatch, 'job-1', commit, controller.signal)).toBe('denied');
+      expect(await binding.reconcile(dispatch, 'job-1', commit)).toBe('bound');
+    } finally { ledger.close(); }
+  });
+
+  it('should report unreadable, not unresolved, when the observer could not read or threw, and bind nothing', async () => {
+    const { ledger, observe, binding } = fixture();
+    try {
+      observe.mockResolvedValueOnce('unreadable');
+      expect(await binding.reconcile(dispatch, 'job-1', commit)).toBe('unreadable');
+      observe.mockRejectedValueOnce(new Error('network'));
+      expect(await binding.reconcile(dispatch, 'job-1', commit)).toBe('unreadable');
       expect(await binding.reconcile(dispatch, 'job-1', commit)).toBe('bound');
     } finally { ledger.close(); }
   });

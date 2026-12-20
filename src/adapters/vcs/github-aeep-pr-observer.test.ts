@@ -29,8 +29,8 @@ describe('Pinned provider PR observer', () => {
   it('should deny replacement repositories, forks, changed base, foreign refs, ambiguous and absent observations', async () => {
     const runner = vi.fn<CommandRunner>().mockResolvedValue(response([pr]));
     const observer = createGitHubAeepPrObserver(settings, runner);
-    expect(await observer.observe('other/widgets', ref)).toBeUndefined();
-    expect(await observer.observe(settings.repository, 'refs/heads/main')).toBeUndefined();
+    expect(await observer.observe('other/widgets', ref)).toBe('unreadable');
+    expect(await observer.observe(settings.repository, 'refs/heads/main')).toBe('unreadable');
     expect(runner).not.toHaveBeenCalled();
     runner.mockResolvedValueOnce(response([{ ...pr, base: { ...pr.base, repo: { id: 456, full_name: 'example/widgets' } } }]));
     expect(await observer.observe(settings.repository, ref)).toBeUndefined();
@@ -45,7 +45,7 @@ describe('Pinned provider PR observer', () => {
     runner.mockResolvedValueOnce(response([]));
     expect(await observer.observe(settings.repository, ref)).toBeUndefined();
     runner.mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'error' });
-    expect(await observer.observe(settings.repository, ref)).toBeUndefined();
+    expect(await observer.observe(settings.repository, ref)).toBe('unreadable');
   });
 
   it.each([
@@ -79,7 +79,7 @@ describe('Pinned provider PR observer', () => {
     ['a short key', 'refs/heads/aeep/' + 'a'.repeat(63)],
   ])('should not look up a head with %s', async (_name, head) => {
     const runner = vi.fn<CommandRunner>().mockResolvedValue(response([pr]));
-    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, head)).toBeUndefined();
+    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, head)).toBe('unreadable');
     expect(runner).not.toHaveBeenCalled();
   });
 
@@ -93,14 +93,14 @@ describe('Pinned provider PR observer', () => {
   it('should fail closed when the page is full, even if the genuine pull request is on it', async () => {
     const others = Array.from({ length: 9 }, (_v, i) => ({ ...pr, number: 100 + i, user: { id: 4242, type: 'User' } }));
     const runner = vi.fn<CommandRunner>().mockResolvedValue(response([...others, pr]));
-    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBeUndefined();
+    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBe('unreadable');
     runner.mockResolvedValueOnce(response([...others.slice(1), pr]));
     expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toMatchObject({ number: 12 });
   });
 
   it('should fail closed when the response is not a list', async () => {
     const runner = vi.fn<CommandRunner>().mockResolvedValue(response({ message: 'Not Found' }));
-    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBeUndefined();
+    expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBe('unreadable');
   });
 
   it.each([
@@ -125,6 +125,16 @@ describe('Pinned provider PR observer', () => {
     expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBeUndefined();
   });
 
+  it('should tell a read that found nothing from a read that could not be made', async () => {
+    const runner = vi.fn<CommandRunner>().mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([pr, { ...pr, number: 14 }]))
+      .mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'credential expired' }).mockRejectedValueOnce(new Error('timeout'));
+    const observer = createGitHubAeepPrObserver(settings, runner);
+    expect(await observer.observe(settings.repository, ref)).toBeUndefined();
+    expect(await observer.observe(settings.repository, ref)).toBeUndefined();
+    expect(await observer.observe(settings.repository, ref)).toBe('unreadable');
+    expect(await observer.observe(settings.repository, ref)).toBe('unreadable');
+  });
+
   it('should not bind a pull request that is closed', async () => {
     const runner = vi.fn<CommandRunner>().mockResolvedValue(response([{ ...pr, state: 'closed' }]));
     expect(await createGitHubAeepPrObserver(settings, runner).observe(settings.repository, ref)).toBeUndefined();
@@ -139,9 +149,9 @@ describe('Pinned provider PR observer', () => {
     const controller = new AbortController();
     const runner = vi.fn<CommandRunner>().mockImplementationOnce(async () => { controller.abort(); return response([pr]); });
     const observer = createGitHubAeepPrObserver(settings, runner);
-    expect(await observer.observe(settings.repository, ref, controller.signal)).toBeUndefined();
+    expect(await observer.observe(settings.repository, ref, controller.signal)).toBe('unreadable');
     runner.mockResolvedValueOnce({ exitCode: 0, stdout: 'malformed', stderr: '' });
-    expect(await observer.observe(settings.repository, ref)).toBeUndefined();
+    expect(await observer.observe(settings.repository, ref)).toBe('unreadable');
     expect(() => createGitHubAeepPrObserver({ ...settings, token: '' }, runner)).toThrow('Invalid PR observation configuration');
   });
 });

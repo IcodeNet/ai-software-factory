@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { z } from 'zod';
-import type { AeepRepairCloseRequest, AeepRepairFlagReason, AeepRepairPullRequest, AeepRepairPullRequestSource, AeepRepairSink } from '../../gateway/aeep-pr-repair';
+import { AEEP_REPAIR_FLAG_MEANINGS, type AeepRepairCloseRequest, type AeepRepairFlagReason, type AeepRepairPullRequest, type AeepRepairPullRequestSource, type AeepRepairSink } from '../../gateway/aeep-pr-repair';
 import type { CommandRunner } from '../../lib/run-command';
 import { cliEnv } from '../../vcs/pull-request';
 
@@ -9,12 +9,17 @@ const positive = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const repo = z.object({ id: positive, full_name: z.string() }).nullable();
 const side = z.object({ ref: z.string(), sha: z.string(), repo });
 const pull = z.object({ number: positive, state: z.string(), draft: z.boolean(), user: z.object({ id: positive, type: z.string(), login: z.string() }), base: side, head: side });
-const comment = z.object({ body: z.string().nullable() });
+const comment = z.object({ body: z.string().nullable(), user: z.object({ id: positive, type: z.string() }).nullable() });
 const PAGE = 100;
 const MAX_PAGES = 10;
 
 export interface GitHubAeepRepairSettings {
   repository: string;
+  /** Numeric id of the gateway App's bot account. A flag marker counts only when this account wrote the comment, and the
+   * repair credential must act as this account, or each run posts the flag again. */
+  gatewayAuthorId: number;
+  /** An https link to the flag table in the repair-job page, written into every flag comment. */
+  flagGuideUrl: string;
   trustedDirectory: string;
   token: string;
   timeoutMs: number;
@@ -27,14 +32,17 @@ export function aeepRepairFlagMarker(reason: AeepRepairFlagReason): string { ret
  * The code-host side of the repair job: list the open pull requests on `aeep/` heads, close a stray draft, flag one
  * for a person. Closing is a compare-and-set in two guards. The close re-reads the pull request and refuses if the
  * head commit or draft state changed. After the close, the answer is checked again; if the head moved in the gap
- * between that read and the close, the pull request is reopened and the close is reported as skipped. The provider
- * has no atomic "close only if unchanged", so this narrows the gap to one request and does not remove it.
+ * between that read and the close, the pull request is reopened and the close is reported as skipped. If the reopen
+ * fails, the pull request is flagged for a person. The provider has no atomic "close only if unchanged", so this
+ * narrows the gap to one request and does not remove it. A reopen can also undo a person's close made in that gap.
  */
 export function createGitHubAeepRepair(settings: GitHubAeepRepairSettings, runner: CommandRunner,
   env: NodeJS.ProcessEnv = process.env): { source: AeepRepairPullRequestSource; sink: AeepRepairSink } {
   if (!slug.test(settings.repository) || settings.repository.split('/').some(s => s === '.' || s === '..') ||
       settings.repository.length > 200 || !path.isAbsolute(settings.trustedDirectory) ||
       typeof settings.token !== 'string' || !settings.token.trim() ||
+      !Number.isSafeInteger(settings.gatewayAuthorId) || settings.gatewayAuthorId < 1 ||
+      typeof settings.flagGuideUrl !== 'string' || !/^https:\/\/\S+$/.test(settings.flagGuideUrl) || settings.flagGuideUrl.length > 500 ||
       !Number.isSafeInteger(settings.timeoutMs) || settings.timeoutMs < 1 || settings.timeoutMs > 30_000)
     throw new Error('Invalid PR repair configuration');
   const scope = Object.freeze({ ...settings });
@@ -53,22 +61,59 @@ export function createGitHubAeepRepair(settings: GitHubAeepRepairSettings, runne
     base: { ref: p.base.ref, repositoryId: p.base.repo?.id ?? 0, repository: p.base.repo?.full_name ?? '' },
     head: { ref: p.head.ref, repositoryId: p.head.repo?.id ?? 0, repository: p.head.repo?.full_name ?? '' } });
 
+  // Placeholder fields only: the plan checks `malformed` first, so nothing here is ever closed on.
+  const malformedView = (number: number, headRef: string): AeepRepairPullRequest => ({ malformed: true, number, state: 'open', draft: true, headSha: '',
+    author: { id: 0, type: '', login: '' }, base: { ref: '', repositoryId: 0, repository: '' }, head: { ref: headRef, repositoryId: 0, repository: '' } });
+
   const source: AeepRepairPullRequestSource = {
     async listOpenAeepPullRequests() {
       const found: AeepRepairPullRequest[] = [];
       for (let page = 1; page <= MAX_PAGES; page += 1) {
         const list = await api('GET', `repos/${scope.repository}/pulls?state=open&per_page=${PAGE}&page=${page}`);
         if (!Array.isArray(list)) throw new Error('unexpected listing');
-        // An entry that does not parse is skipped here only if it is plainly not ours; a listing that cannot be read at all fails the run.
+        // An entry that is plainly not on an `aeep/` head is skipped. One on an `aeep/` head that does not parse is listed
+        // as malformed, so the plan flags that one pull request and the rest of the listing still counts.
         for (const entry of list) {
           const head = (entry as { head?: { ref?: unknown } } | null)?.head?.ref;
-          if (typeof head === 'string' && head.startsWith('aeep/')) found.push(toView(pull.parse(entry)));
+          if (typeof head !== 'string' || !head.startsWith('aeep/')) continue;
+          const parsed = pull.safeParse(entry);
+          if (parsed.success) { found.push(toView(parsed.data)); continue; }
+          const number = positive.safeParse((entry as { number?: unknown }).number);
+          found.push(malformedView(number.success ? number.data : 0, head));
         }
         if (list.length < PAGE) return found;
       }
       throw new Error('too many open pull requests to list safely');
     },
   };
+
+  const flagEndpoint = (number: number): string => `repos/${scope.repository}/issues/${number}/comments`;
+
+  async function postFlag(number: number, reason: AeepRepairFlagReason): Promise<void> {
+    if (!Number.isSafeInteger(number) || number < 1) return;
+    const endpoint = flagEndpoint(number);
+    const marker = aeepRepairFlagMarker(reason);
+    // Only a comment by the gateway account counts: the repository is public, so anyone can type the marker.
+    const ours = (c: z.infer<typeof comment>): boolean => c.user?.id === scope.gatewayAuthorId && c.user.type === 'Bot' && (c.body ?? '').includes(marker);
+    let seenEnd = false;
+    for (let page = 1; page <= MAX_PAGES && !seenEnd; page += 1) {
+      const list = await api('GET', `${endpoint}?per_page=${PAGE}&page=${page}`);
+      if (!Array.isArray(list)) throw new Error('unexpected comments');
+      if (list.some(c => ours(comment.parse(c)))) return;
+      seenEnd = list.length < PAGE;
+    }
+    // Past the page cap the marker may exist further on, so posting again would repeat the notice every run. Fail the item instead.
+    if (!seenEnd) throw new Error('too many comments to check for an existing flag');
+    await api('POST', endpoint, ['-f', `body=${marker}\nThe AEEP repair job needs a person to look at this pull request (reason: ${reason}).\n\n${AEEP_REPAIR_FLAG_MEANINGS[reason]}\n\nAll the flags and what to do about each: ${scope.flagGuideUrl}`]);
+  }
+
+  async function reopen(number: number): Promise<boolean> {
+    if (!Number.isSafeInteger(number) || number < 1) return false;
+    try {
+      const answer = pull.parse(await api('PATCH', `repos/${scope.repository}/pulls/${number}`, ['-f', 'state=open']));
+      return answer.state === 'open';
+    } catch { return false; }
+  }
 
   const sink: AeepRepairSink = {
     async close(request: AeepRepairCloseRequest) {
@@ -78,23 +123,15 @@ export function createGitHubAeepRepair(settings: GitHubAeepRepairSettings, runne
       const current = pull.parse(await api('GET', endpoint));
       if (current.state !== 'open' || !unchanged(current)) return 'skipped-changed';
       const closed = pull.parse(await api('PATCH', endpoint, ['-f', 'state=closed']));
+      if (closed.state !== 'closed') return 'skipped-changed';
       if (unchanged(closed)) return 'closed';
-      // It changed between the read and the close: give it back and let the next run decide.
-      await api('PATCH', endpoint, ['-f', 'state=open']);
+      // It changed between the read and the close: give it back and let the next run decide. A pull request that stays
+      // closed is never listed again, so a failed reopen is flagged for a person.
+      if (!await reopen(request.number)) await postFlag(request.number, 'reopen-failed');
       return 'skipped-changed';
     },
-    async flag(number, reason) {
-      if (!Number.isSafeInteger(number) || number < 1) return;
-      const endpoint = `repos/${scope.repository}/issues/${number}/comments`;
-      const marker = aeepRepairFlagMarker(reason);
-      for (let page = 1; page <= MAX_PAGES; page += 1) {
-        const list = await api('GET', `${endpoint}?per_page=${PAGE}&page=${page}`);
-        if (!Array.isArray(list)) throw new Error('unexpected comments');
-        if (list.some(c => (comment.parse(c).body ?? '').includes(marker))) return;
-        if (list.length < PAGE) break;
-      }
-      await api('POST', endpoint, ['-f', `body=${marker}\nThe AEEP repair job needs a person to look at this pull request: ${reason}.`]);
-    },
+    reopen,
+    flag: postFlag,
   };
   return { source, sink };
 }

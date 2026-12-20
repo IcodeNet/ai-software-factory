@@ -65,8 +65,8 @@ it('returns on cancellation and retains admission until a non-cooperative provid
     const first = host.reconcile(controller.signal);
     await started;
     controller.abort();
-    expect(await first).toBe('unresolved');
-    expect(await host.reconcile()).toBe('unresolved');
+    expect(await first).toBe('unreadable');
+    expect(await host.reconcile()).toBe('unreadable');
     expect(runner).toHaveBeenCalledTimes(1);
     settle(result());
     await new Promise(resolve => setImmediate(resolve));
@@ -84,21 +84,21 @@ it('does not persist if cancellation arrives after final read authority resolves
       queueMicrotask(() => queueMicrotask(() => controller.abort()));
       return Promise.resolve(true);
     });
-    expect(await host.reconcile(controller.signal)).toBe('unresolved');
+    expect(await host.reconcile(controller.signal)).toBe('unreadable');
     await new Promise(resolve => setImmediate(resolve));
     expect(await host.reconcile()).toBe('bound');
   } finally { ledger.close(); }
 });
 
-it('returns unresolved after the host deadline even if a provider read does not settle', async () => {
+it('returns unreadable after the host deadline even if a provider read does not settle', async () => {
   let settle: (value: RunResult) => void = () => undefined;
   const runner = vi.fn<CommandRunner>().mockImplementationOnce(() => new Promise<RunResult>(resolve => { settle = resolve; }))
     .mockResolvedValue(result());
   const { ledger, host } = fixture(runner, 30);
   const keepAlive = setTimeout(() => undefined, 1000);
   try {
-    expect(await host.reconcile()).toBe('unresolved');
-    expect(await host.reconcile()).toBe('unresolved');
+    expect(await host.reconcile()).toBe('unreadable');
+    expect(await host.reconcile()).toBe('unreadable');
     // Admission remains occupied, even when the provider ignores timeout.
     expect(runner).toHaveBeenCalledTimes(1);
     settle(result());
