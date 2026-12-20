@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { sinkContract } from '../../gateway/__mocks__/aeepSinkContract.mock';
 import { ok, REPO } from '../../gateway/__mocks__/makeMockAeepWiring.mock';
 import type { CommandRunner } from '../../lib/run-command';
-import { AEEP_REPAIR_FLAG_MEANINGS } from '../../gateway/aeep-pr-repair';
+import { AEEP_REPAIR_FLAG_MEANINGS, AeepNothingSentError } from '../../gateway/aeep-pr-repair';
 import { aeepRepairFlagMarker, createGitHubAeepRepair } from './github-aeep-pr-repair';
 
 const GUIDE = 'https://docs.example.test/aeep-pr-repair-job#what-a-person-does-with-each-flag';
@@ -47,6 +47,38 @@ describe('GitHub AEEP repair sink (shared sink contract, fake HTTP layer)', () =
     const { sink } = createGitHubAeepRepair(settings, host.runner);
     await sink.close({ number: 1, reason: 'revoked-or-cancelled', expectedHeadSha: 'c'.repeat(40), requireDraft: true });
     expect(host.calls.some(c => c.startsWith('PATCH'))).toBe(false);
+  });
+
+  it.each([
+    ['the read fails', (method: string) => (method === 'GET' ? { exitCode: 1, stdout: '', stderr: 'timeout' } : undefined)],
+    ['the read answers something that is not a pull request', (method: string) => (method === 'GET' ? ok({ unexpected: true }) : undefined)],
+  ])('should say nothing was sent, and send no close request, when %s', async (_name, fail) => {
+    const host = fakeHost({ headSha: 'c'.repeat(40), draft: true, open: true });
+    const inner = host.runner.getMockImplementation() as CommandRunner;
+    const runner = vi.fn<CommandRunner>(async (cmd, args, options) => fail(args[args.indexOf('--method') + 1] ?? '') ?? inner(cmd, args, options));
+    const { sink } = createGitHubAeepRepair(settings, runner);
+    await expect(sink.close({ number: 1, reason: 'unresolved-after-window', expectedHeadSha: 'c'.repeat(40), requireDraft: true })).rejects.toBeInstanceOf(AeepNothingSentError);
+    expect(runner.mock.calls.some(c => c[1].includes('PATCH'))).toBe(false);
+  });
+
+  it('should throw an ordinary error, not "nothing sent", when the close request itself fails', async () => {
+    const host = fakeHost({ headSha: 'c'.repeat(40), draft: true, open: true });
+    const inner = host.runner.getMockImplementation() as CommandRunner;
+    const runner = vi.fn<CommandRunner>(async (cmd, args, options) => (args.includes('PATCH') ? { exitCode: 1, stdout: '', stderr: 'timeout' } : inner(cmd, args, options)));
+    const { sink } = createGitHubAeepRepair(settings, runner);
+    const failure = await sink.close({ number: 1, reason: 'unresolved-after-window', expectedHeadSha: 'c'.repeat(40), requireDraft: true }).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(AeepNothingSentError);
+    expect(runner.mock.calls.filter(c => c[1].includes('PATCH'))).toHaveLength(1);
+  });
+
+  it('should throw an ordinary error when the close request is answered with something that is not a pull request', async () => {
+    const host = fakeHost({ headSha: 'c'.repeat(40), draft: true, open: true });
+    const inner = host.runner.getMockImplementation() as CommandRunner;
+    const runner = vi.fn<CommandRunner>(async (cmd, args, options) => (args.includes('PATCH') ? ok({ unexpected: true }) : inner(cmd, args, options)));
+    const failure = await createGitHubAeepRepair(settings, runner).sink.close({ number: 1, reason: 'unresolved-after-window', expectedHeadSha: 'c'.repeat(40), requireDraft: true }).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(AeepNothingSentError);
   });
 
   it('should reopen and skip when the head moves between the re-read and the close', async () => {

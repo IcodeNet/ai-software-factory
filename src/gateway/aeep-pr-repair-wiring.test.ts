@@ -10,7 +10,7 @@ import { createAeepRepairReconciler, createLedgerCloseClaims, createLedgerRepair
 function grantingLedger(jobs: AeepRepairJobView[] = []) {
   return { listAeepRepairJobs: () => jobs,
     claimAeepClose: vi.fn((key: string, pullRequestNumber: number) => ({ kind: 'claimed' as const, claim: { key, pullRequestNumber, generation: 1 } })),
-    confirmAeepCloseClaim: vi.fn(() => true), completeAeepCloseClaim: vi.fn(() => true), releaseAeepCloseClaim: vi.fn(() => true), markAeepCloseUnconfirmed: vi.fn(() => true) };
+    beginAeepClose: vi.fn(() => true), completeAeepCloseClaim: vi.fn(() => true), releaseAeepCloseClaim: vi.fn(() => true), markAeepCloseUnconfirmed: vi.fn(() => true) };
 }
 
 describe('AEEP close claim over the ledger', () => {
@@ -22,14 +22,14 @@ describe('AEEP close claim over the ledger', () => {
     await claims.claim(handle.key, 12);
     expect(ledger.claimAeepClose).toHaveBeenCalledWith(handle.key, 12, 777, AEEP_PR_UNRESOLVED_WINDOW_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS);
     expect(AEEP_PR_UNRESOLVED_WINDOW_MS).toBe(600_000);
-    await expect(claims.confirm(handle)).resolves.toBe(true);
-    expect(ledger.confirmAeepCloseClaim).toHaveBeenCalledWith(handle, 777, AEEP_PR_REPAIR_RUN_TIMEOUT_MS);
+    await expect(claims.begin(handle)).resolves.toBe(true);
+    expect(ledger.beginAeepClose).toHaveBeenCalledWith(handle, 777, AEEP_PR_REPAIR_RUN_TIMEOUT_MS);
   });
 
   it('should answer a confirmation with the ledger answer, so a voided claim is false', async () => {
     const ledger = grantingLedger();
-    ledger.confirmAeepCloseClaim.mockReturnValue(false);
-    await expect(createLedgerCloseClaims(ledger, () => 1).confirm(handle)).resolves.toBe(false);
+    ledger.beginAeepClose.mockReturnValue(false);
+    await expect(createLedgerCloseClaims(ledger, () => 1).begin(handle)).resolves.toBe(false);
   });
 
   it('should pass complete, release and unconfirmed to the matching ledger method with the clock', async () => {

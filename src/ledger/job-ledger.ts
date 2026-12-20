@@ -134,7 +134,7 @@ export type AeepCloseClaimResult = { kind: 'claimed'; claim: AeepCloseClaimHandl
 
 /** `held`: taken and not yet settled. `completed`: the close was made. `released`: nothing was closed. `voided`: the key was
  * bound after the claim, so the holder may not close. `unconfirmed`: the close was asked for and the answer was lost. */
-export type AeepCloseClaimState = 'held' | 'completed' | 'released' | 'voided' | 'unconfirmed';
+export type AeepCloseClaimState = 'held' | 'closing' | 'completed' | 'released' | 'voided' | 'unconfirmed';
 
 export type AeepEffectStartResult = 'started' | 'fenced' | 'conflict' | 'already-bound' | 'uncertain' | 'missing';
 
@@ -587,7 +587,7 @@ export class SqliteJobLedger implements JobLedgerPort {
    * not bound, is not revoked, is `unresolved` (its effect has ended) for at least `windowMs` since it started, that
    * the pull request number is not bound to any job, and that no live or unconfirmed claim exists; then it records the
    * claim with the next generation for the key. Only the holder of that generation may confirm, complete or release it.
-   * A `held` claim older than `leaseMs` is dead (the holder crashed or was abandoned) and may be taken over. A key is
+   * A `held` claim older than `leaseMs` is dead (the holder crashed or was abandoned) and may be taken over; the takeover voids every other `held` row for the key. A `closing` claim is never taken over (see `beginAeepClose`). A key is
    * claimed per pull request, so two strays on one key are closed one after the other, never at the same time.
    * `nowMs` must come from the same clock as the effect's start time.
    */
@@ -609,8 +609,13 @@ export class SqliteJobLedger implements JobLedgerPort {
       if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_number = ?').get(pullRequestNumber) !== undefined) return refuse('number-bound-elsewhere');
       const claims = this.db.prepare<[string], { pull_request_number: number; generation: number; state: AeepCloseClaimState; claimed_at_ms: number }>(
         'SELECT pull_request_number, generation, state, claimed_at_ms FROM aeep_close_claim WHERE dispatch_key = ?').all(key);
-      if (claims.some(c => c.state === 'held' && nowMs - c.claimed_at_ms < leaseMs)) return refuse('live-claim');
-      if (claims.some(c => c.state === 'unconfirmed' && c.pull_request_number === pullRequestNumber)) return refuse('unconfirmed');
+      // A `closing` claim is one whose close request may have been sent. Inside its lease it is as live as a `held` one. Past
+      // its lease the holder crashed or lost its answer after sending, so it counts as `unconfirmed` and is never taken over.
+      if (claims.some(c => (c.state === 'held' || c.state === 'closing') && nowMs - c.claimed_at_ms < leaseMs)) return refuse('live-claim');
+      if (claims.some(c => (c.state === 'unconfirmed' || c.state === 'closing') && c.pull_request_number === pullRequestNumber)) return refuse('unconfirmed');
+      // A takeover: every other `held` row for this key is stale (the live-claim check above found none inside its lease). Void
+      // them in this transaction, so a holder replaced on one pull request is refused on every pull request.
+      this.db.prepare("UPDATE aeep_close_claim SET state = 'voided' WHERE dispatch_key = ? AND state = 'held' AND pull_request_number <> ?").run(key, pullRequestNumber);
       const generation = claims.reduce((highest, c) => Math.max(highest, c.generation), 0) + 1;
       this.db.prepare(`INSERT INTO aeep_close_claim (dispatch_key, pull_request_number, generation, state, claimed_at_ms, settled_at_ms) VALUES (?, ?, ?, 'held', ?, NULL)
         ON CONFLICT (dispatch_key, pull_request_number) DO UPDATE SET generation = excluded.generation, state = 'held', claimed_at_ms = excluded.claimed_at_ms, settled_at_ms = NULL`)
@@ -620,28 +625,32 @@ export class SqliteJobLedger implements JobLedgerPort {
   }
 
   /**
-   * Asked immediately before the close request. True only while this exact claim is still `held` and inside its lease, the key
-   * is still unbound and the number is not bound to any job. A bind after the claim voids it, so this answers false.
+   * Asked immediately before the close request, and it moves the claim from `held` to `closing` in the same transaction. True
+   * only while this exact claim is still `held` and inside its lease, the key is still unbound and the number is not bound to
+   * any job. A bind after the claim voids it, so this answers false. After a true answer the close request may be sent, so a
+   * claim that is not settled (a crash, or a failed write) stays `closing`: it is never taken over, and only a person clears it.
    */
-  confirmAeepCloseClaim(claim: AeepCloseClaimHandle, nowMs: number, leaseMs: number): boolean {
+  beginAeepClose(claim: AeepCloseClaimHandle, nowMs: number, leaseMs: number): boolean {
     return this.db.transaction((): boolean => {
       const row = this.db.prepare<[string, number], { generation: number; state: AeepCloseClaimState; claimed_at_ms: number }>(
         'SELECT generation, state, claimed_at_ms FROM aeep_close_claim WHERE dispatch_key = ? AND pull_request_number = ?').get(claim.key, claim.pullRequestNumber);
       if (row === undefined || row.generation !== claim.generation || row.state !== 'held' || !(nowMs - row.claimed_at_ms < leaseMs)) return false;
       if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_key = ? AND dispatch_pr_binding_hash IS NOT NULL').get(claim.key) !== undefined) return false;
-      return this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_number = ?').get(claim.pullRequestNumber) === undefined;
+      if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_number = ?').get(claim.pullRequestNumber) !== undefined) return false;
+      return this.db.prepare("UPDATE aeep_close_claim SET state = 'closing' WHERE dispatch_key = ? AND pull_request_number = ? AND generation = ? AND state = 'held'")
+        .run(claim.key, claim.pullRequestNumber, claim.generation).changes === 1;
     }).immediate();
   }
 
   private settleAeepCloseClaim(claim: AeepCloseClaimHandle, state: 'completed' | 'released' | 'unconfirmed', nowMs: number): boolean {
-    return this.db.prepare("UPDATE aeep_close_claim SET state = ?, settled_at_ms = ? WHERE dispatch_key = ? AND pull_request_number = ? AND generation = ? AND state = 'held'")
+    return this.db.prepare("UPDATE aeep_close_claim SET state = ?, settled_at_ms = ? WHERE dispatch_key = ? AND pull_request_number = ? AND generation = ? AND state IN ('held', 'closing')")
       .run(state, nowMs, claim.key, claim.pullRequestNumber, claim.generation).changes === 1;
   }
 
-  /** The close was made. Only the holder of the current generation, while the claim is `held`, can complete it. */
+  /** The close was made. Only the holder of the current generation, while the claim is `held` or `closing`, can complete it. */
   completeAeepCloseClaim(claim: AeepCloseClaimHandle, nowMs: number): boolean { return this.settleAeepCloseClaim(claim, 'completed', nowMs); }
 
-  /** Nothing was closed (the provider refused, or the claim was not confirmed), so the key may be claimed again. */
+  /** Nothing was closed (the provider refused, nothing was sent, or the claim was not begun), so the key may be claimed again. */
   releaseAeepCloseClaim(claim: AeepCloseClaimHandle, nowMs: number): boolean { return this.settleAeepCloseClaim(claim, 'released', nowMs); }
 
   /** The close was asked for and the answer was lost, so it may have happened. No new claim is granted for this pull request. */
