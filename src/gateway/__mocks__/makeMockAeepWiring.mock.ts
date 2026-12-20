@@ -17,12 +17,13 @@ export function makeDispatch(taskId = 'wire-task', fence = 1) {
     order, lease: { taskId, workerId: 'worker-1', fence } });
 }
 
-const ok = (value: unknown) => ({ exitCode: 0, stdout: JSON.stringify(value), stderr: '' });
+export const ok = (value: unknown) => ({ exitCode: 0, stdout: JSON.stringify(value), stderr: '' });
 const fail = { exitCode: 1, stdout: '', stderr: 'error' };
 
 /** A fake code host behind the command runner. It records every request and keeps one pull request in memory. */
-export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull' } = {}) {
+export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; loseAckOn?: 'pull' } = {}) {
   const calls: Array<{ method: string; endpoint: string; fields: string[] }> = [];
+  const comments: Array<{ body: string; user: { id: number; type: string } }> = [];
   const state = { refs: new Map<string, string>(), pull: undefined as undefined | Record<string, unknown>, baseSha: opts.baseSha ?? BASE_SHA };
   const side = (ref: string, sha: string) => ({ ref, sha, repo: { id: 123, full_name: REPO } });
   const runner = vi.fn<CommandRunner>(async (_cmd, args) => {
@@ -41,12 +42,19 @@ export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull' }
     if (method === 'POST' && endpoint.endsWith('/pulls')) {
       if (opts.failOn === 'pull') return fail;
       const head = field('head');
-      state.pull = { number: 12, state: 'open', draft: fields.includes('draft=true'), body: field('body'),
+      state.pull = { number: 12, state: 'open', user: { id: BOT_ID, type: 'Bot', login: 'gateway[bot]' }, draft: fields.includes('draft=true'), body: field('body'),
         base: side(field('base'), state.baseSha), head: side(head, state.refs.get('refs/heads/' + head) ?? '') };
-      return ok(state.pull);
+      // A lost acknowledgement: the host acted, the caller never hears.
+      return opts.loseAckOn === 'pull' ? fail : ok(state.pull);
     }
-    if (method === 'GET' && endpoint.includes('/pulls?')) return ok(state.pull === undefined ? [] : [state.pull]);
+    if (state.pull !== undefined && endpoint.endsWith('/pulls/' + String(state.pull.number))) {
+      if (method === 'PATCH') state.pull.state = fields[1] === 'state=closed' ? 'closed' : 'open';
+      return ok(structuredClone(state.pull));
+    }
+    if (method === 'GET' && endpoint.includes('/comments')) return ok(comments);
+    if (method === 'POST' && endpoint.includes('/comments')) { comments.push({ body: field('body'), user: { id: BOT_ID, type: 'Bot' } }); return ok({}); }
+    if (method === 'GET' && endpoint.includes('/pulls?')) return ok(state.pull === undefined || state.pull.state !== 'open' ? [] : [state.pull]);
     return fail;
   });
-  return { runner, calls, state };
+  return { runner, calls, state, comments };
 }

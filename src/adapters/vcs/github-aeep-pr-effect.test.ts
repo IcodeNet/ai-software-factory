@@ -99,7 +99,7 @@ describe('GitHub AEEP pull-request effect, guards on the answers', () => {
   ])('should fail the read-back when %s is wrong', async (_name, change) => {
     const { effect, pull } = await openDraft();
     change(pull);
-    await expect(effect.call('read-back', dispatch, intent, signal)).rejects.toThrow('read-back does not match');
+    await expect(effect.call('read-back', dispatch, intent, signal)).rejects.toThrow(/read-back does not match|expected exactly one open pull request/);
   });
 
   it('should fail when the opened pull request does not match', async () => {

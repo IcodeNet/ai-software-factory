@@ -44,8 +44,8 @@ export function createGitHubAeepPrObserver(settings: GitHubAeepObserverSettings,
   const childEnv = Object.freeze({ ...cliEnv({ provider: 'github', token: scope.token }, env),
     GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' });
   return {
-    async observe(repository, headRef, signal): Promise<ObservedPullRequest | undefined> {
-      if (signal?.aborted || repository !== scope.repository || !ref.test(headRef)) return undefined;
+    async observe(repository, headRef, signal): Promise<ObservedPullRequest | undefined | 'unreadable'> {
+      if (signal?.aborted || repository !== scope.repository || !ref.test(headRef)) return 'unreadable';
       const branch = headRef.slice('refs/heads/'.length);
       const owner = scope.repository.split('/')[0];
       const endpoint = 'repos/' + scope.repository + '/pulls?state=open&base=' + encodeURIComponent(scope.baseBranch) + '&per_page=' + maxObservations +
@@ -53,12 +53,12 @@ export function createGitHubAeepPrObserver(settings: GitHubAeepObserverSettings,
       try {
         const response = await runner('gh', ['api', '--hostname', 'github.com', '--method', 'GET', endpoint],
           { cwd: scope.trustedDirectory, timeoutMs: scope.timeoutMs, env: childEnv });
-        if (response.exitCode !== 0 || signal?.aborted || response.stdout.length > 1_000_000) return undefined;
+        if (response.exitCode !== 0 || signal?.aborted || response.stdout.length > 1_000_000) return 'unreadable';
         const entries: unknown = JSON.parse(response.stdout);
         // GitHub allows one open pull request per head and base pair, so the query (open, approved base, exact head)
         // normally returns at most one entry. A full page means the list may be cut off and the genuine pull request
         // may be missing from it, so the observer cannot tell and fails closed. It does not page.
-        if (!Array.isArray(entries) || entries.length >= maxObservations) return undefined;
+        if (!Array.isArray(entries) || entries.length >= maxObservations) return 'unreadable';
         // Filter first by the cheap fields, then validate strictly only the selected candidate. Pull requests by other
         // authors, and any entry that is malformed in a way that excludes it, are ignored and never bind. Exactly one
         // open gateway pull request must remain, and it must pass the strict schema.
@@ -68,14 +68,15 @@ export function createGitHubAeepPrObserver(settings: GitHubAeepObserverSettings,
         });
         if (mine.length !== 1) return undefined;
         const strict = observation.safeParse(mine[0]);
-        if (!strict.success) return undefined;
+        // The one gateway pull request could not be read in full, so nothing can be said about it: not "found nothing".
+        if (!strict.success) return 'unreadable';
         const pr = strict.data;
         if (pr.base.repo.id !== scope.repositoryId || pr.head.repo.id !== scope.repositoryId ||
             pr.base.repo.full_name !== scope.repository || pr.head.repo.full_name !== scope.repository ||
             pr.base.ref !== scope.baseBranch || pr.head.ref !== branch || pr.base.sha === pr.head.sha) return undefined;
         return { repository: scope.repository, headRepository: scope.repository, headRef,
           baseSha: pr.base.sha, headSha: pr.head.sha, number: pr.number };
-      } catch { return undefined; }
+      } catch { return 'unreadable'; }
     },
   };
 }
