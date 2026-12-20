@@ -65,7 +65,7 @@ The detect-and-repair job runs every `AEEP_PR_REPAIR_INTERVAL_MS`, 15 minutes, a
 | After "started": fence revoked, or a higher generation seen (stale) | `unresolved`, `revoked-before-call` or `revoked-between-calls`, row ended as `revoked` |
 | After "started": authority answers anything but `true`, rejects or throws | `unresolved`, `authority-refused`, row ended as `authority-lost` |
 | After "started": the limit passes by the timer or by the clock, an authority check never settles, or the caller cancels | `unresolved`, `deadline` or `cancelled`, row ended as `deadline` |
-| After "started": fence unreadable, a call failing or throwing, steps throwing, the clock throwing when the timer is set or at any later read, or `after` returning something that is not a cancel function | `unresolved`, `call-failed` (or the normal result for a bad `after`), row ended; the ending write reads the clock defensively and falls back to the last good time |
+| After "started": fence unreadable, a call failing or throwing, steps throwing, the clock throwing when the timer is set or at any later read, or `after` returning something that is not a cancel function | `unresolved`, `call-failed` (or a clean run for a bad `after`), row ended; the ending write reads the clock defensively and falls back to the last good time |
 | After "started", the ending write itself fails | The result above still stands; the row stays open, which is the safe side |
 | A clean run | `unresolved`, `calls-finished`, until the observer binds the pull request |
 
