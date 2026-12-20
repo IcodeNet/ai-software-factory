@@ -244,9 +244,10 @@ export function createOtelSink(options: OtelSinkOptions): OtelSink {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) return text;
+        // Count the bytes first: a chunk that would pass the cap is never decoded.
         received += value.byteLength;
-        text += decoder.decode(value, { stream: true });
         if (received > MAX_RESPONSE_BYTES) return undefined;
+        text += decoder.decode(value, { stream: true });
       }
     } catch {
       return undefined;
@@ -281,7 +282,8 @@ export function createOtelSink(options: OtelSinkOptions): OtelSink {
         logger.warn({ endpoint: address, status: response.status, dropped: batch.length }, 'trace export was refused by the collector; the spans are dropped');
         return;
       }
-      const rejected = rejectedBy(await readBody(response));
+      // A collector cannot reject more spans than were sent.
+      const rejected = Math.min(rejectedBy(await readBody(response)), batch.length);
       if (rejected > 0) {
         dropped += rejected;
         logger.warn({ endpoint: address, rejected, sent: batch.length }, 'trace export was partly refused by the collector; the rejected spans are dropped');

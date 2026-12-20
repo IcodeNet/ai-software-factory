@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeMockRunEventInput } from './__mocks__/makeMockRunEventInput.mock';
 import { parseOtlpHeaders } from './otel-headers';
-import { createOtelSink, MAX_SHUTDOWN_MS, otelSinkFromConfig, tracesUrl, type OtelSinkOptions } from './otel-sink';
+import { createOtelSink, MAX_RESPONSE_BYTES, MAX_SHUTDOWN_MS, otelSinkFromConfig, tracesUrl, type OtelSinkOptions } from './otel-sink';
 import { fanOutSink } from './sink';
 import type { RunEventInput } from '../ports/run-event';
 
@@ -705,6 +705,39 @@ describe('a partly refused batch', () => {
 
     expect(sink.stats().dropped).toBe(0);
     expect(log.warn).not.toHaveBeenCalled();
+  });
+
+  it('should clamp the rejected count to the number of spans sent', async () => {
+    const { sink } = make({}, partial({ partialSuccess: { rejectedSpans: 3 } }));
+
+    sink.emit(runStarted());
+    sink.emit(runFinished());
+    await sink.flush();
+
+    expect(sink.stats().dropped).toBe(1);
+  });
+
+  it('should never decode a chunk that would pass the bounded size', async () => {
+    const decode = vi.spyOn(TextDecoder.prototype, 'decode');
+    const small = new Uint8Array(1024).fill(120);
+    const oversized = new Uint8Array(MAX_RESPONSE_BYTES).fill(120);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(small);
+        controller.enqueue(oversized);
+        controller.close();
+      },
+    });
+    const { sink } = make({}, () => new Response(stream, { status: 200 }));
+
+    sink.emit(runStarted());
+    sink.emit(runFinished());
+    await sink.flush();
+
+    const decodedBytes = decode.mock.calls.reduce((total, [chunk]) => total + (chunk as Uint8Array).byteLength, 0);
+    expect(decodedBytes).toBeLessThanOrEqual(MAX_RESPONSE_BYTES);
+    expect(decode).not.toHaveBeenCalledWith(oversized, expect.anything());
+    decode.mockRestore();
   });
 
   it('should read no more than the bounded size of a response body', async () => {

@@ -15,7 +15,7 @@ Any monitoring tool can show agent runs if the factory uses the OpenTelemetry ge
 4. **Redaction first, named fields only.** The existing redactor runs on the payload, then only the attempt counts, gate id, failure cause and skipped flag are read. Prompts, diffs and file contents are never mapped.
 5. **Every event type is mapped or skipped with a reason.** A test fails when a new type has neither.
 
-## Amendment: the exporter (part 2)
+## Amendment: the exporter
 
 6. **Off by default, and two switches.** `OTEL_EXPORT_ENABLED` must be the lower-case word `true` and `OTEL_EXPORTER_OTLP_ENDPOINT` must be set; otherwise no sink, timer or network call exists. The switch is read strictly, not with the repository's usual `z.stringbool()`: unset, blank and `false` are off, and every other value (`TRUE`, `1`, `yes`, `on`) is rejected at startup, so an old or loosely written value can never start network export. The endpoint holds no query or fragment, because `v1/traces` is added to its path. The setting names are the standard OpenTelemetry exporter names (`OTEL_EXPORTER_OTLP_ENDPOINT`, `_HEADERS`, `_TIMEOUT`). The endpoint is a base address and `v1/traces` is added, as the exporter specification says.
 7. **OTLP/HTTP with JSON, built in.** The sink uses Node's built-in `fetch` and adds no dependency. It follows the JSON encoding of the OTLP protocol: hex trace and span ids, integer enums, 64-bit times as decimal strings, lowerCamelCase keys. Binary and gRPC are not offered.
