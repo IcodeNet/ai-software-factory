@@ -8,6 +8,7 @@ import { gatewaySecretFix, secretFix } from '../cli/fixes';
 import type { CliContext } from '../cli/types';
 import { MAX_METRIC_DAYS } from '../metrics/summary';
 import { DEFAULT_TOOL_CALLS_PER_MINUTE, createRateLimiter } from './rate-limit';
+import { safeGatewayError, withoutUserinfo } from './safe-text';
 
 /** The gateway's own page cap for `/jobs`; a job older than the newest 200 is not found. */
 export const JOB_SEARCH_LIMIT = 200;
@@ -47,7 +48,7 @@ async function readGateway(options: FactoryMcpOptions, route: string): Promise<{
   try {
     response = await (options.fetchImpl ?? fetch)(`${base}${route}`, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch {
-    return { ok: false, result: failure(`The gateway at ${options.gatewayUrl} did not answer.`, 'npm run dev   # starts the gateway; or set GATEWAY_URL to where it listens') };
+    return { ok: false, result: failure(`The gateway at ${withoutUserinfo(options.gatewayUrl)} did not answer.`, 'npm run dev   # starts the gateway; or set GATEWAY_URL to where it listens') };
   }
   let body: unknown;
   try {
@@ -58,7 +59,7 @@ async function readGateway(options: FactoryMcpOptions, route: string): Promise<{
   if (response.ok) return { ok: true, body };
   if (response.status === 401) return { ok: false, result: failure('The gateway refused the read token (401): this server and the gateway hold different EVENTS_READ_TOKEN values.', 'export the gateway\'s EVENTS_READ_TOKEN in the shell or .env this server reads, then restart your chat app') };
   if (response.status === 404) return { ok: false, result: failure('The gateway does not serve its read routes (404): EVENTS_READ_TOKEN is not set where the gateway was started.', gatewaySecretFix('EVENTS_READ_TOKEN')) };
-  const detail = typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string' ? `: ${body.error}` : '';
+  const detail = typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string' ? `: ${safeGatewayError(body.error, token)}` : '';
   return { ok: false, result: failure(`The gateway answered ${response.status}${detail}.`, 'npm run factory -- doctor   # checks the setup and gives a fix for each problem') };
 }
 

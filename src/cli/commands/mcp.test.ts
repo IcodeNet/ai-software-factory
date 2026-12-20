@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MOCK_SECRET_VALUE, makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
 import { ERAS, makeMockFetch, makeMockServe } from '../../mcp/__mocks__/makeMockMcpClient.mock';
 import { formatText } from '../format';
@@ -10,6 +10,26 @@ describe('mcpCommand', () => {
     const context = makeMockCliContext({ env: { GATEWAY_URL: 'https://factory.acme-widgets.example' } });
 
     await expect(mcpCommand(context, {}, () => ({ close: () => Promise.resolve() }))).rejects.toThrow(UsageError);
+  });
+
+  it('should leave the user and password out of the refusal when GATEWAY_URL holds them', async () => {
+    const context = makeMockCliContext({ env: { GATEWAY_URL: `https://acme-user:${MOCK_SECRET_VALUE}@factory.acme-widgets.example` } });
+
+    const error = await mcpCommand(context, {}, () => ({ close: () => Promise.resolve() })).catch((e: unknown) => e);
+
+    expect([error instanceof UsageError, (error as Error).message]).toEqual([true, 'GATEWAY_URL must point at this machine (127.0.0.1 or localhost), so the read token never leaves it; got "https://factory.acme-widgets.example"']);
+  });
+
+  it('should write one stderr line without the token when the MCP library reports an error outside a request', async () => {
+    const mock = makeMockServe();
+    const written: string[] = [];
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => written.push(String(chunk)) > 0);
+    await mcpCommand(makeMockCliContext({ env: { EVENTS_READ_TOKEN: MOCK_SECRET_VALUE } }), {}, mock.serve);
+
+    mock.optionsSeen[0]?.onerror?.(new Error(`could not parse a message holding ${MOCK_SECRET_VALUE}`));
+    spy.mockRestore();
+
+    expect(written).toEqual(['factory mcp: the MCP library reported an error outside a request (Error): could not parse a message holding [redacted]\n']);
   });
 
   it('should serve the tools and print nothing on stdout when started', async () => {

@@ -4,8 +4,10 @@ import path from 'node:path';
 import { z } from 'zod';
 import { createFactoryMcpServer } from '../../mcp/factory-mcp';
 import { DEFAULT_TOOL_CALLS_PER_MINUTE } from '../../mcp/rate-limit';
+import { sdkErrorLine, withoutUserinfo } from '../../mcp/safe-text';
 import { DEFAULT_GATEWAY_URL, isLoopbackUrl } from '../../ui/server';
 import { contextEnv } from '../env-file';
+import { writeErr } from '../output';
 import { UsageError, type CliContext, type CommandResult } from '../types';
 import { findPackageRoot } from './demo';
 
@@ -30,11 +32,12 @@ function packageVersion(): string {
  */
 export async function mcpCommand(context: CliContext, options: { fetchImpl?: typeof fetch } = {}, serve: McpServe = serveStdio): Promise<CommandResult<McpData>> {
   const gatewayUrl = contextEnv(context).GATEWAY_URL ?? DEFAULT_GATEWAY_URL;
-  if (!isLoopbackUrl(gatewayUrl)) throw new UsageError(`GATEWAY_URL must point at this machine (127.0.0.1 or localhost), so the read token never leaves it; got "${gatewayUrl}"`, `export GATEWAY_URL=${DEFAULT_GATEWAY_URL}   # this shell session only`);
+  if (!isLoopbackUrl(gatewayUrl)) throw new UsageError(`GATEWAY_URL must point at this machine (127.0.0.1 or localhost), so the read token never leaves it; got "${withoutUserinfo(gatewayUrl)}"`, `export GATEWAY_URL=${DEFAULT_GATEWAY_URL}   # this shell session only`);
   const rawLimit = contextEnv(context).MCP_TOOL_CALLS_PER_MINUTE?.trim();
   const limit = rawLimit === undefined || rawLimit === '' ? { success: true as const, data: DEFAULT_TOOL_CALLS_PER_MINUTE } : toolCallsSchema.safeParse(rawLimit);
   if (!limit.success) throw new UsageError(`MCP_TOOL_CALLS_PER_MINUTE must be a whole number of at least 1 (the value is not shown, in case a secret was pasted by mistake)`, `export MCP_TOOL_CALLS_PER_MINUTE=${DEFAULT_TOOL_CALLS_PER_MINUTE}   # this shell session only`);
   // `legacy: 'serve'` answers a client that opens with `initialize` (revision 2025-11-25) as well as one that opens with `server/discover` or a request carrying `_meta` (revision 2026-07-28), ADR 0142.
-  serve(createFactoryMcpServer({ context, gatewayUrl, toolCallsPerMinute: limit.data, ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }) }, packageVersion()), { legacy: 'serve' });
+  // `onerror` takes what the library raises outside a request; the settings are read again then, so a token exported after start-up is masked too.
+  serve(createFactoryMcpServer({ context, gatewayUrl, toolCallsPerMinute: limit.data, ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }) }, packageVersion()), { legacy: 'serve', onerror: (error) => writeErr(sdkErrorLine(error, Object.values(contextEnv(context)))) });
   return { command: 'mcp', exitCode: 0, data: { gatewayUrl, toolCallsPerMinute: limit.data }, problems: [] };
 }
