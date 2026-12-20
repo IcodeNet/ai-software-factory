@@ -74,6 +74,29 @@ describe('MCP 2026-07-28, server/tools: Tool definition (inputSchema, annotation
     expect(tools.map((tool) => [tool.annotations?.readOnlyHint, tool.annotations?.destructiveHint, tool.annotations?.idempotentHint])).toEqual(tools.map(() => [true, false, true]));
   });
 
+  it('should say the three gateway tools reach no open world and keep openWorldHint false on every tool, since the gateway is on this machine', async () => {
+    const { tools } = await (await connect()).listTools();
+
+    expect(tools.map((tool) => [tool.name, tool.annotations?.openWorldHint])).toEqual([['waiting_on_you', false], ['metrics_summary', false], ['job_status', false], ['definition_validate', false]]);
+  });
+
+  it('should close the schema of the tool with no parameters with additionalProperties false and an empty properties list', async () => {
+    const { tools } = await (await connect()).listTools();
+
+    const schema = tools.find((tool) => tool.name === 'waiting_on_you')?.inputSchema;
+
+    expect([schema?.type, schema?.properties, schema?.additionalProperties]).toEqual(['object', {}, false]);
+  });
+
+  it('should refuse an argument the no-parameter tool does not take, and read nothing, instead of dropping it', async () => {
+    const fetchImpl = makeMockFetch({});
+    const client = await connect(fetchImpl);
+
+    const result = await client.callTool({ name: 'waiting_on_you', arguments: { unexpected: 'x' } });
+
+    expect([result.isError, (result.content as { text: string }[])[0]?.text.startsWith('MCP error -32602: Input validation error'), fetchImpl.calls.length]).toEqual([true, true, 0]);
+  });
+
   it('should declare only the tools capability, so none of the deprecated roots, sampling or logging features is offered', async () => {
     const capabilities = (await connect()).getServerCapabilities();
 
@@ -168,10 +191,36 @@ describe('MCP 2026-07-28, basic/authorization: Protocol Requirements (stdio take
 
     expect([(fetchImpl.calls[0]?.init?.headers as Record<string, string> | undefined)?.authorization, JSON.stringify(result).includes(MOCK_SECRET_VALUE), JSON.stringify(tools).includes(MOCK_SECRET_VALUE)]).toEqual([`Bearer ${MOCK_SECRET_VALUE}`, false, false]);
   });
+
+  it('should never put the read token in the URL, whichever tool is called', async () => {
+    const fetchImpl = makeMockFetch({ items: [], jobs: [] });
+    const client = await connect(fetchImpl);
+
+    await client.callTool({ name: 'waiting_on_you', arguments: {} });
+    await client.callTool({ name: 'metrics_summary', arguments: { days: 7 } });
+    await client.callTool({ name: 'job_status', arguments: { ticket: 'ACME-1' } });
+
+    expect(fetchImpl.calls.map((call) => [call.url.includes(MOCK_SECRET_VALUE), decodeURIComponent(call.url).includes(MOCK_SECRET_VALUE)])).toEqual([[false, false], [false, false], [false, false]]);
+  });
+});
+
+describe('MCP 2026-07-28, server/tools: Security Considerations (rate limit tool invocations)', () => {
+  it('should refuse the call over the limit with a tool error that names the limit and the retry time, and read nothing', async () => {
+    let time = 9_000_000;
+    const fetchImpl = makeMockFetch({ items: [] });
+    const client = await makeMockMcpClient(createFactoryMcpServer({ context: makeMockCliContext({ env: { EVENTS_READ_TOKEN: MOCK_SECRET_VALUE } }), gatewayUrl: GATEWAY, fetchImpl, toolCallsPerMinute: 1, now: () => time }, '0.0.0-test'));
+    await client.callTool({ name: 'waiting_on_you', arguments: {} });
+
+    const refused = await client.callTool({ name: 'waiting_on_you', arguments: {} });
+    time += 60_000;
+    const later = await client.callTool({ name: 'waiting_on_you', arguments: {} });
+
+    expect([refused.isError, (refused.content as { text: string }[])[0]?.text.split('\n')[0], fetchImpl.calls.length, later.isError]).toEqual([true, 'This server allows 1 tool call per minute and that limit is used up. Retry in 60 seconds.', 2, undefined]);
+  });
 });
 
 /**
- * Rules of the 2026-07-28 revision the server does not meet yet. Each is a follow-up in the audit, not part of this change.
+ * Rules the server does not meet yet. Each is a follow-up in the audit.
  * They are listed here as todo so the gap stays visible in every test run, and each becomes a real test when it is closed.
  */
 describe('MCP 2026-07-28, not met yet (see docs/architecture/mcp-spec-audit.md)', () => {
@@ -184,4 +233,6 @@ describe('MCP 2026-07-28, not met yet (see docs/architecture/mcp-spec-audit.md)'
   it.todo('server/tools Error Handling: answer an unknown tool with a protocol error (-32602), not a tool result with isError');
   it.todo('basic/index _meta: put io.modelcontextprotocol/serverInfo in each result _meta');
   it.todo('basic/index Error Codes: stop answering the removed ping method');
+  it.todo('server/tools Security Considerations: cap the size of a gateway body before it is returned (sanitise tool outputs)');
+  it.todo('basic/index _meta: pass traceparent, tracestate and baggage from a request through to the gateway request');
 });

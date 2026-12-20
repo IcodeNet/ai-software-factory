@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ConfigError, FACTORY_CHECKOUT_PATH, loadConfig, loadScanConfig, loadToolingConfig, parseVerifyCommands, protectedPathPrefix } from './env';
+import { DEFAULT_TOOL_CALLS_PER_MINUTE } from '../mcp/rate-limit';
 
 const BASE = { WEBHOOK_SECRET: 'test-secret-0123456789' };
 
@@ -60,6 +61,14 @@ describe('loadConfig', () => {
 
   it('should reject an unknown decision provider when DECISION_PROVIDER is misspelt', () => {
     expect(() => loadConfig({ ...BASE, DECISION_PROVIDER: 'keywords' })).toThrow(/DECISION_PROVIDER/);
+  });
+
+  it('should allow 60 factory MCP tool calls a minute by default, the same number the server falls back to', () => {
+    expect([loadConfig(BASE).MCP_TOOL_CALLS_PER_MINUTE, DEFAULT_TOOL_CALLS_PER_MINUTE]).toEqual([60, 60]);
+  });
+
+  it.each(['0', '-5', '1.5', 'many'])('should reject %s when MCP_TOOL_CALLS_PER_MINUTE is not a whole number of at least 1', (value) => {
+    expect(() => loadConfig({ ...BASE, MCP_TOOL_CALLS_PER_MINUTE: value })).toThrow(/MCP_TOOL_CALLS_PER_MINUTE/);
   });
 
   it('should leave the event stream and templates off when neither is set', () => {

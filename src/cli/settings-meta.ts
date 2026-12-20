@@ -87,6 +87,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
 
   EVENTS_READ_TOKEN: { group: 'events', type: 'string', secret: true, description: 'Turns on the read-only event routes; differs from WEBHOOK_SECRET.' },
   EVENTS_RETENTION_DAYS: { group: 'events', type: 'integer', description: 'Run events older than this are purged at startup and every JOB_LEDGER_PURGE_HOURS.' },
+  MCP_TOOL_CALLS_PER_MINUTE: { group: 'events', type: 'integer', description: 'Tool calls the read-only factory MCP server answers per minute, all tools together. Over it, a tool returns an error that says when to retry.' },
   TICKET_TEMPLATE_DIR: { group: 'templates', type: 'path', description: 'Folder of ticket templates intake checks against.' },
 
   GATE_APPROVE_TOKEN: { group: 'gates', type: 'string', secret: true, description: 'Turns on the gate review routes; differs from the other tokens.' },

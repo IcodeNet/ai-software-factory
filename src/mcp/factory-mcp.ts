@@ -8,17 +8,27 @@ import { settingsEnv } from '../cli/env-file';
 import { gatewaySecretFix, secretFix } from '../cli/fixes';
 import type { CliContext } from '../cli/types';
 import { MAX_METRIC_DAYS } from '../metrics/summary';
+import { DEFAULT_TOOL_CALLS_PER_MINUTE, createRateLimiter } from './rate-limit';
 
 /** The gateway's own page cap for `/jobs`; a job older than the newest 200 is not found. */
 export const JOB_SEARCH_LIMIT = 200;
 const TIMEOUT_MS = 10_000;
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
+/** The three gateway tools call only the loopback gateway (`mcp.ts` refuses any other address), so they reach no open world. */
+const LOCAL_READ_ONLY = { ...READ_ONLY, openWorldHint: false } as const;
 
 export interface FactoryMcpOptions {
   context: CliContext;
   gatewayUrl: string;
   fetchImpl?: typeof fetch;
+  /** Tool calls answered per minute, all tools together; the default is `DEFAULT_TOOL_CALLS_PER_MINUTE`. */
+  toolCallsPerMinute?: number;
+  /** The clock for the rate limit, in milliseconds; tests inject one. */
+  now?: () => number;
 }
+
+/** A tool with no parameters says so with a closed object, so an argument it does not take is refused, not dropped. */
+const noParameters = z.strictObject({});
 
 const text = (body: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: body }], ...(isError ? { isError: true } : {}) });
 const failure = (problem: string, fix: string): CallToolResult => text(`${problem}\nFix: ${fix}`, true);
@@ -88,32 +98,41 @@ export function matchesJob(job: { id: string; key: string }, wanted: string): bo
  */
 export function createFactoryMcpServer(options: FactoryMcpOptions, version: string): McpServer {
   const server = new McpServer({ name: 'ai-software-factory', version });
+  const limiter = createRateLimiter(options.toolCallsPerMinute ?? DEFAULT_TOOL_CALLS_PER_MINUTE, options.now);
+  /** Every tool runs through this first: over the limit, the handler (and so the gateway) is never reached. */
+  const limited = <Args extends unknown[]>(handler: (...args: Args) => CallToolResult | Promise<CallToolResult>) => async (...args: Args): Promise<CallToolResult> => {
+    const decision = limiter.take();
+    if (decision.allowed) return handler(...args);
+    const seconds = Math.ceil(decision.retryAfterMs / 1000);
+    return failure(`This server allows ${limiter.limit} tool call${limiter.limit === 1 ? '' : 's'} per minute and that limit is used up. Retry in ${seconds} second${seconds === 1 ? '' : 's'}.`, `wait ${seconds} second${seconds === 1 ? '' : 's'}, then call the tool again; MCP_TOOL_CALLS_PER_MINUTE sets the limit`);
+  };
 
   server.registerTool('waiting_on_you', {
     title: 'Waiting on you',
     description: 'Lists everything in the factory that needs a person, oldest first: decisions at a human gate, runs that stopped and kept their work (quarantined), and runs held because the change looked risky. Each item says what the work is, what you are asked to do, and how to do it. Read-only.',
-    annotations: READ_ONLY,
-  }, async () => {
+    inputSchema: noParameters,
+    annotations: LOCAL_READ_ONLY,
+  }, limited(async () => {
     const read = await readGateway(options, '/inbox');
     return read.ok ? untrustedJson(read.body) : read.result;
-  });
+  }));
 
   server.registerTool('metrics_summary', {
     title: 'Metrics summary',
     description: 'Figures for the last N days (default 30): jobs by state and how many were delivered; the hands-off share (tickets delivered with no person stepping in, under `autonomy`); how many times work needed a person, by kind (gate decisions, steering notes, quarantined runs, resumes and resends), under `interventions`; how many tries a run took; time per step for each workflow (median and the time nine in ten runs stay under); and, when a price list is set, the cost per run and per delivered change and the most expensive runs. When only part of the data could be read, `partialBecause` says why in plain lines, and a figure the factory cannot work out is empty, with the reason in `reasons`. Read-only.',
     inputSchema: { days: z.number().int().min(1).max(MAX_METRIC_DAYS).optional().describe(`How many days back to count, from 1 to ${MAX_METRIC_DAYS}. Leave out for 30.`) },
-    annotations: READ_ONLY,
-  }, async ({ days }) => {
+    annotations: LOCAL_READ_ONLY,
+  }, limited(async ({ days }) => {
     const read = await readGateway(options, `/metrics/summary${days === undefined ? '' : `?days=${days}`}`);
     return read.ok ? untrustedJson(read.body) : read.result;
-  });
+  }));
 
   server.registerTool('job_status', {
     title: 'Job status',
     description: `Finds one piece of work in the factory's job list and says where it is: queued, running, done, failed or quarantined (stopped, work kept), with what it produced, such as a pull request link. Give the ticket key (for example ACME-42), the job key or the job id. Only the newest ${JOB_SEARCH_LIMIT} jobs are searched. Read-only.`,
     inputSchema: { ticket: z.string().min(1).max(200).describe('The ticket key (for example ACME-42), the job key (for example tracker:ACME-42) or the job id.') },
-    annotations: READ_ONLY,
-  }, async ({ ticket }) => {
+    annotations: LOCAL_READ_ONLY,
+  }, limited(async ({ ticket }) => {
     const read = await readGateway(options, `/jobs?limit=${JOB_SEARCH_LIMIT}`);
     if (!read.ok) return read.result;
     const parsed = jobListSchema.safeParse(read.body);
@@ -121,21 +140,21 @@ export function createFactoryMcpServer(options: FactoryMcpOptions, version: stri
     const jobs = parsed.data.jobs.filter((job) => matchesJob(job, ticket));
     if (jobs.length === 0) return text(`No job matches "${ticket}" among the newest ${JOB_SEARCH_LIMIT} jobs. If the job ledger is off (JOB_LEDGER_ENABLED=0), no jobs are recorded at all.`);
     return untrustedJson({ jobs });
-  });
+  }));
 
   server.registerTool('definition_validate', {
     title: 'Check a factory definition',
     description: 'Checks a factory definition file (factory.json: the repositories, workflows, agents and limits) against its schema, on this computer only; nothing is sent to the gateway. Only a .json file inside the folder this server was started in can be checked. Read-only.',
     inputSchema: { file: z.string().min(1).max(1000).optional().describe('Path to a .json file inside the folder this server was started in. Leave out for ./factory.json.') },
     annotations: { ...READ_ONLY, openWorldHint: false },
-  }, ({ file }) => {
+  }, limited(({ file }) => {
     const refused = definitionPathProblem(options.context.cwd, file ?? DEFAULT_DEFINITION_FILE);
     if (refused !== undefined) return failure(refused, `Give the path of a .json file inside ${fs.realpathSync(options.context.cwd)}, for example factory.json.`);
     const result = definitionValidate(options.context, { file });
     if (result.data.valid) return text(`${result.data.file} is a valid factory definition (${result.data.name ?? ''}). Set FACTORY_DEFINITION to it for the gateway to read it.`);
     const fix = fs.existsSync(result.data.file) ? `Edit the file at ${result.data.file}, then run this tool again.` : undefined;
     return text([...result.problems.map((problem) => problem.message), `Fix: ${fix ?? result.problems[0]?.fix ?? ''}`].join('\n'), true);
-  });
+  }));
 
   return server;
 }

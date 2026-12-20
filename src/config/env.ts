@@ -374,6 +374,8 @@ const configSchema = z.object({
   EVENTS_READ_TOKEN: optionalSecret.pipe(z.string().min(16, 'must be at least 16 characters long').optional()),
   /** Run events older than this are purged at startup and every JOB_LEDGER_PURGE_HOURS. */
   EVENTS_RETENTION_DAYS: positiveInt(30),
+  /** How many tool calls `factory mcp` answers per minute, all tools together; over it a tool returns an error that says when to retry. */
+  MCP_TOOL_CALLS_PER_MINUTE: positiveInt(60),
   /** Unset means work items are not checked against ticket templates. */
   TICKET_TEMPLATE_DIR: optionalText,
 
