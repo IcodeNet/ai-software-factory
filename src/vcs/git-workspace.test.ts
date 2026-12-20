@@ -46,6 +46,21 @@ describe('GitWorkspace', () => {
     expect(fs.existsSync(workspacePath)).toBe(false);
   });
 
+  it('should report the commit the branch started from and its current commit when the work is committed', async () => {
+    const workspacePath = path.join(clone, '.worktrees', 'proj-ids');
+    await workspace.create(workspacePath, 'ai-factory/proj-ids');
+    const start = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+    fs.writeFileSync(path.join(workspacePath, 'ids.txt'), 'x\n');
+    await workspace.commitAll(workspacePath, 'feat(PROJ-IDS): ids');
+    const head = (await git(['rev-parse', 'HEAD'], workspacePath)).stdout.trim();
+
+    const ids = await workspace.commitIds(workspacePath);
+    await workspace.remove(workspacePath);
+
+    expect(ids).toEqual({ base: start, head });
+    expect(ids.base).not.toBe(ids.head);
+  });
+
   it('should keep the a/ and b/ prefixes and no colour when the repository config asks for other diff output', async () => {
     const workspacePath = path.join(clone, '.worktrees', 'proj-config');
     await workspace.create(workspacePath, 'ai-factory/proj-config');

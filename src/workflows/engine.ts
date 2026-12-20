@@ -185,6 +185,7 @@ export async function runWorkflow<TPreserved>(runtime: WorkflowRuntime<TPreserve
           previous: { ...outputs },
           signal,
           workflowId,
+          runId,
           stepId: step.id,
           attempt,
           maxAttempts,
