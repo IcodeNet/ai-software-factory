@@ -20,6 +20,7 @@ import { gatewaySecretFix, secretFix } from '../cli/fixes';
 import { listSettings, maskUrlCredentials } from '../cli/settings';
 import type { CliContext, CommandResult } from '../cli/types';
 import { secretsMatch } from '../lib/secret-compare';
+import { withoutUserinfo } from '../mcp/safe-text';
 import { RUN_ID_PATTERN } from '../ports/run-event';
 
 export const DEFAULT_UI_PORT = 4317;
@@ -263,7 +264,7 @@ async function relayJson(res: Response, upstream: globalThis.Response): Promise<
 }
 
 function gatewayUnreachable(res: Response, gatewayUrl: string): void {
-  res.status(502).json({ error: `gateway at ${gatewayUrl} did not answer`, fix: 'npm run factory -- config check   # the gateway will not start until this passes; then: npm run dev   (or set GATEWAY_URL to where it listens)' });
+  res.status(502).json({ error: `gateway at ${withoutUserinfo(gatewayUrl)} did not answer`, fix: 'npm run factory -- config check   # the gateway will not start until this passes; then: npm run dev   (or set GATEWAY_URL to where it listens)' });
 }
 
 function requireUiReadToken(options: ProxyOptions, screen: string): express.RequestHandler {
@@ -511,7 +512,7 @@ export function createUiApp(options: UiServerOptions): express.Express {
       const answer = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
       res.status(upstream.status).json({ ...answer, id: built.id });
     } catch {
-      res.status(502).json({ error: `the gateway at ${options.gatewayUrl} did not answer`, fix: 'Start the gateway from the Dashboard, or check GATEWAY_URL.' });
+      res.status(502).json({ error: `the gateway at ${withoutUserinfo(options.gatewayUrl)} did not answer`, fix: 'Start the gateway from the Dashboard, or check GATEWAY_URL.' });
     }
   });
 

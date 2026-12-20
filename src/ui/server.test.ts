@@ -14,10 +14,10 @@ const HOST = `127.0.0.1:${PORT}`;
 const GATEWAY = 'http://127.0.0.1:3000';
 const READ_TOKEN = 'invented-read-token-0123456789';
 
-function makeApp(overrides: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; distDir?: string } = {}) {
+function makeApp(overrides: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; distDir?: string; gatewayUrl?: string } = {}) {
   const context = makeMockCliContext({ env: overrides.env ?? {} });
   const distDir = overrides.distDir ?? fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'factory-ui-dist-'));
-  return createUiApp({ port: PORT, token: TOKEN, context, gatewayUrl: GATEWAY, distDir, ...(overrides.fetchImpl === undefined ? {} : { fetchImpl: overrides.fetchImpl }) });
+  return createUiApp({ port: PORT, token: TOKEN, context, gatewayUrl: overrides.gatewayUrl ?? GATEWAY, distDir, ...(overrides.fetchImpl === undefined ? {} : { fetchImpl: overrides.fetchImpl }) });
 }
 
 afterEach(() => {
@@ -209,6 +209,16 @@ describe('monitor', () => {
 
     expect(response.status).toBe(502);
     expect(response.body.fix).toBe('npm run factory -- config check   # the gateway will not start until this passes; then: npm run dev   (or set GATEWAY_URL to where it listens)');
+  });
+
+  it('should leave the user and password out of the 502 error when GATEWAY_URL holds them', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      throw new Error('connect refused');
+    });
+
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl, gatewayUrl: 'http://acme-user:p@ss@127.0.0.1:3000' })).get('/api/monitor/runs').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(response.body.error).toBe('gateway at http://127.0.0.1:3000 did not answer');
   });
 
   it('should answer 400 and skip the gateway when the run id has a slash', async () => {

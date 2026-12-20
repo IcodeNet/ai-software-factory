@@ -71,6 +71,26 @@ describe.each(ERAS)('factory MCP server, protocol revision $name', (era) => {
       expect(textOf(result).split('\n')[0]).toBe('The gateway does not serve its read routes (404): EVENTS_READ_TOKEN is not set where the gateway was started.');
     });
 
+    it('should keep the token out of the tool result when the gateway echoes the Authorization header in its error', async () => {
+      const echoing: typeof fetch = (_input, init) => {
+        const authorization = (init?.headers as Record<string, string> | undefined)?.authorization ?? '';
+        return Promise.resolve(new Response(JSON.stringify({ error: `bad request; headers seen: Authorization: ${authorization}, token=${MOCK_SECRET_VALUE}` }), { status: 400 }));
+      };
+      const { client } = await connect(echoing);
+
+      const result = await client.callTool({ name: 'waiting_on_you', arguments: {} });
+
+      expect([result.isError, textOf(result).split('\n')[0], textOf(result).includes(MOCK_SECRET_VALUE)]).toEqual([true, 'The gateway answered 400: bad request; headers seen: Authorization: Bearer [redacted], [redacted].', false]);
+    });
+
+    it('should keep the gateway error text when it holds no token', async () => {
+      const { client } = await connect(makeMockFetch({ error: 'days must be between 1 and 365' }, 400));
+
+      const result = await client.callTool({ name: 'metrics_summary', arguments: {} });
+
+      expect(textOf(result).split('\n')[0]).toBe('The gateway answered 400: days must be between 1 and 365.');
+    });
+
     it('should say how to start the gateway when it does not answer', async () => {
       const refused: typeof fetch = () => Promise.reject(new Error('connect ECONNREFUSED'));
       const { client } = await connect(refused);

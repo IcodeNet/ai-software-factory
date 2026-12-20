@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { contextEnv } from '../env-file';
 import { createUiApp, DEFAULT_GATEWAY_URL, DEFAULT_UI_PORT, isLoopbackUrl, listenUi, LOOPBACK_HOST, makeToken, type UiServerOptions } from '../../ui/server';
+import { quotedAddress } from '../../mcp/safe-text';
 import { UsageError, type CliContext, type CommandResult } from '../types';
 import { findPackageRoot } from './demo';
 
@@ -39,7 +40,7 @@ export function missingPageFiles(distDir: string): string[] {
 export async function uiCommand(context: CliContext, options: UiCommandOptions = {}, listen: UiListener = listenUi): Promise<CommandResult<UiData>> {
   const port = parsePort(options.port);
   const gatewayUrl = contextEnv(context).GATEWAY_URL ?? DEFAULT_GATEWAY_URL;
-  if (!isLoopbackUrl(gatewayUrl)) throw new UsageError(`GATEWAY_URL must point at this machine (127.0.0.1 or localhost), so the read token never leaves it; got "${gatewayUrl}"`, `export GATEWAY_URL=${DEFAULT_GATEWAY_URL}   # this shell session only`);
+  if (!isLoopbackUrl(gatewayUrl)) throw new UsageError(`GATEWAY_URL must point at this machine (127.0.0.1 or localhost), so the read token never leaves it; got ${quotedAddress(gatewayUrl)}`, `export GATEWAY_URL=${DEFAULT_GATEWAY_URL}   # this shell session only`);
   const distDir = options.distDir ?? path.join(findPackageRoot(__dirname), 'dist', 'ui');
   const missing = missingPageFiles(distDir);
   if (missing.length > 0) throw new UsageError(`the ui pages are not built: ${missing.join(', ')} not found in ${distDir}. The page would load blank.`, 'npm run build:ui');
