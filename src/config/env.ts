@@ -2,6 +2,7 @@ import { resourcePathProblem } from '../workflows/agent-resources';
 import path from 'node:path';
 import { parseSchedule } from '../scan/schedule';
 import { z } from 'zod';
+import { parseOtlpHeaders } from '../events/otel-headers';
 import { CHANGE_RISK_MODES } from '../change-risk/modes';
 import { COST_LIMIT_PERIODS } from '../cost/limit-periods';
 import { MAX_REASKS } from '../ports/reviewer';
@@ -224,6 +225,24 @@ const aeepSchema = {
   AEEP_GATEWAY_AUTHOR_ID: optionalText.pipe(z.string().regex(/^[1-9][0-9]{0,14}$/, 'must be a whole number, the numeric id of the bot account').transform(Number).optional()),
 };
 
+/**
+ * Sending run events as traces to an OpenTelemetry collector (ADR 0141). Off unless OTEL_EXPORT_ENABLED is the lower-case word
+ * `true` and the endpoint is set. Unlike the other switches this one is not read with `z.stringbool()`: `1`, `yes`, `on` and `TRUE`
+ * are rejected at startup rather than turning network export on. Unset, blank and `false` are off. The endpoint is a base address:
+ * `v1/traces` is added to it, so it must hold no query or fragment. The headers can hold a key, so they are a secret and are never
+ * printed or logged.
+ */
+const otelExportSchema = {
+  OTEL_EXPORT_ENABLED: optionalText.pipe(z.enum(['true', 'false'], { error: 'must be true or false (only the lower-case word true turns export on)' }).optional()).transform((value) => value === 'true'),
+  OTEL_EXPORTER_OTLP_ENDPOINT: optionalUrl
+    .refine((value) => value === undefined || /^https?:\/\//.test(value), { message: 'must start with http:// or https://' })
+    .refine((value) => value === undefined || !URL.canParse(value) || (new URL(value).username === '' && new URL(value).password === ''), { message: 'must not contain a user name or password; use OTEL_EXPORTER_OTLP_HEADERS' })
+    .refine((value) => value === undefined || !/[?#]/.test(value), { message: 'must not contain a query or fragment; v1/traces is added to the path' }),
+  OTEL_EXPORTER_OTLP_HEADERS: optionalSecret.refine((value) => parseOtlpHeaders(value) !== undefined, { message: 'must be name=value pairs separated by commas, and each decoded value must be plain text a web request can carry' }),
+  /** Milliseconds one export request may take before it is abandoned and its spans dropped. */
+  OTEL_EXPORTER_OTLP_TIMEOUT: z.coerce.number().int().min(100).max(60_000).default(10_000),
+};
+
 /** Scheduled gap scans. Off unless SCAN_ENABLED is true; a first run only drafts tickets (SCAN_DRY_RUN) until a person turns that off. */
 const scanSchema = {
   SCAN_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
@@ -378,6 +397,7 @@ const configSchema = z.object({
   TICKET_TEMPLATE_DIR: optionalText,
 
   ...defectResponderSchema,
+  ...otelExportSchema,
   ...edgesSchema,
   ...riskCaptureSchema,
   ...personasHooksSchema,
