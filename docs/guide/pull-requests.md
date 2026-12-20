@@ -68,7 +68,9 @@ agent: sample-agent
 ```
 
 - Every value comes from data the run already holds: the coding agent's own usage report (agent and model), the run id, the ticket id, the commit ids read from git, the factory definition name when one is loaded (`FACTORY_DEFINITION`), and the run's start and end times. A value the run does not have prints as `not recorded`. Nothing is guessed.
-- A value that looks like a secret, a local path or a home path, or that is not in the expected shape (a commit id must be a full id, a time must be a valid date), is also printed as `not recorded`.
+- Each field has a strict allow-list. Ids (run id, ticket, configuration version) may hold only letters, digits and `. _ : / -`. Agent and model names may also hold spaces, `+`, `,` and round brackets. A commit id must be a full id and a time must be a valid ISO 8601 date. Anything else, including `@` mentions, Markdown links and images, `..` path steps, links, hidden or control characters and line or paragraph separators, a value that looks like a secret, and a local or home path, prints as `not recorded`.
+- A value longer than 200 characters is cut first, and the checks then run on the cut text, so a cut cannot split a secret in half.
+- `parseProvenanceBlock` reads the last block in the body, because the factory always appends the real one at the end. A look-alike block earlier in the body, such as in review feedback, is ignored.
 - `parseProvenanceBlock` in `src/pr-templates/provenance.ts` reads the comment back.
 - This is plain text and can be edited by anyone who can edit the pull request. It is not a signed attestation. Signed attestations are a separate, later step.
 

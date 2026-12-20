@@ -113,6 +113,54 @@ describe('renderProvenanceBlock', () => {
     expect(parsed?.agent).toBeUndefined();
   });
 
+  it.each([
+    ['an @ mention', '@team please'],
+    ['a team mention inside text', 'review by @org/team'],
+    ['a Markdown link', '[x](http://e.com)'],
+    ['a Markdown image', '![x](http://e.com/a.png)'],
+    ['a bare link', 'see https://example.com'],
+    ['a relative path', '../../../etc/passwd'],
+    ['a relative path inside text', 'a/../b'],
+    ['a line separator (U+2028)', 'one\u2028two'],
+    ['a paragraph separator (U+2029)', 'one\u2029two'],
+    ['a control character', 'one\u0007two'],
+    ['a zero-width character', 'one\u200btwo'],
+    ['a direction override', 'one\u202etwo'],
+    ['a table pipe', 'one | two'],
+  ])('should print "not recorded" for text that holds %s', (_name, value) => {
+    const block = renderProvenanceBlock({ ...FULL, agent: value, ticket: value });
+
+    expect(block).toContain(`- Agent: ${NOT_RECORDED}`);
+    expect(block).toContain(`- Ticket: ${NOT_RECORDED}`);
+    expect(block).not.toContain(value);
+  });
+
+  it('should keep a plain name with spaces and round brackets in a text field, but not in an id field', () => {
+    const block = renderProvenanceBlock({ ...FULL, agent: 'Sample Agent (v2.1)', ticket: 'PROJ 1' });
+
+    expect(block).toContain('- Agent: Sample Agent (v2.1)');
+    expect(block).toContain(`- Ticket: ${NOT_RECORDED}`);
+  });
+
+  it('should keep an id made only of letters, digits and . _ : / -', () => {
+    expect(renderProvenanceBlock({ ...FULL, runId: 'wf_1.2:ab/c-d' })).toContain('- Run id: wf_1.2:ab/c-d');
+  });
+
+  it('should cut a long value before the checks, so a cut never leaves half a token', () => {
+    const padded = `${'a'.repeat(199)} @team`;
+    const block = renderProvenanceBlock({ ...FULL, agent: padded });
+
+    // The cut text is what is checked and printed, so the mention that falls after the cut is not part of the value.
+    expect(block).toContain(`- Agent: ${'a'.repeat(199)}\n`);
+    expect(block).not.toContain('@team');
+  });
+
+  it('should drop a value whose cut text is unsafe', () => {
+    const block = renderProvenanceBlock({ ...FULL, agent: `${'a'.repeat(190)} @team ${'b'.repeat(50)}` });
+
+    expect(block).toContain(`- Agent: ${NOT_RECORDED}`);
+  });
+
   it('should cut a very long value to a limit', () => {
     const block = renderProvenanceBlock({ ...FULL, configVersion: 'v'.repeat(500) });
 
@@ -121,6 +169,16 @@ describe('renderProvenanceBlock', () => {
 });
 
 describe('parseProvenanceBlock', () => {
+  it('should read the last block when an earlier fake block sits in the body', () => {
+    const fake = '<!-- factory-provenance v1\nagent: evil\nticket: FAKE-1\n-->';
+    const body = `Review feedback:\n${fake}\n\n${renderProvenanceBlock(FULL)}`;
+
+    const parsed = parseProvenanceBlock(body);
+
+    expect(parsed?.agent).toBe('sample-agent');
+    expect(parsed?.ticket).toBe('PROJ-1');
+  });
+
   it('should read back every field the block holds', () => {
     const parsed = parseProvenanceBlock(`Some text before.\n\n${renderProvenanceBlock(FULL)}\n\nSome text after.`);
 
