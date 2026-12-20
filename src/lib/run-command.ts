@@ -28,7 +28,24 @@ function describeSpawnFailure(command: string, cwd: string, error: { code?: unkn
  * A git hook exports variables that pick the repository (GIT_DIR and friends). Left in place they send every git command in
  * another folder back to the hook's repository, so the factory's own workspaces and clones break when it runs under a hook.
  */
-const GIT_REPOSITORY_VARIABLES = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'GIT_NAMESPACE'];
+// Git's own list of repository-local variables (`git rev-parse --local-env-vars`) without the config ones (GIT_CONFIG,
+// GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT), which are kept, plus GIT_NAMESPACE and GIT_QUARANTINE_PATH.
+const GIT_REPOSITORY_VARIABLES = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_IMPLICIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_PREFIX',
+  'GIT_GRAFT_FILE',
+  'GIT_SHALLOW_FILE',
+  'GIT_NO_REPLACE_OBJECTS',
+  'GIT_REPLACE_REF_BASE',
+  'GIT_NAMESPACE',
+  'GIT_QUARANTINE_PATH',
+];
 
 function environmentFor(command: string, env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
   const base = env ?? process.env;

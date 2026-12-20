@@ -13,6 +13,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const TSX = path.join(ROOT, 'node_modules/.bin/tsx');
 // Root ignores folder permissions, so a read-only folder refuses nothing; the cases below that do not need
 // permissions cover the same code paths for every user.
+// The two read-only cases below are not run as root, because root ignores folder permissions.
 const RUNNING_AS_ROOT = process.getuid?.() === 0;
 let work: string;
 
@@ -66,7 +67,7 @@ describe('when the database path is refused by the disk', () => {
   it.skipIf(RUNNING_AS_ROOT).each([
     ['sits in a read-only folder', () => path.join(work, 'readonly', 'm.db'), 'could not start: SQLITE_CANTOPEN: the database file cannot be opened. Check that its folder exists and is writable (SQLITE_DB_PATH).'],
     ['sits under a read-only parent', () => path.join(work, 'readonly', 'sub', 'm.db'), 'could not start: EACCES: permission denied. Give the user running the factory write access to that folder, or choose another folder.'],
-  ])('should exit 1 with one plain line when the database path %s (skipped as root: root ignores folder permissions)', { timeout: 30_000 }, (_name, dbPath, line) => {
+  ])('should exit 1 with one plain line when the database path %s', { timeout: 30_000 }, (_name, dbPath, line) => {
     const run = startWithDatabase(dbPath());
 
     expect([run.code, run.stderr.split('\n').at(-1)]).toEqual([1, line]);
@@ -74,6 +75,12 @@ describe('when the database path is refused by the disk', () => {
 
   it('should print no stack trace when the database path is refused', { timeout: 30_000 }, () => {
     const run = startWithDatabase(path.join(work, 'afile', 'sub', 'm.db'));
+
+    expect(/    at |SqliteError/.test(run.stderr)).toBe(false);
+  });
+
+  it.skipIf(RUNNING_AS_ROOT)('should print no stack trace when the database path is under a read-only parent', { timeout: 30_000 }, () => {
+    const run = startWithDatabase(path.join(work, 'readonly', 'sub', 'm.db'));
 
     expect(/    at |SqliteError/.test(run.stderr)).toBe(false);
   });
