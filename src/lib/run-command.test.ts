@@ -34,4 +34,24 @@ describe('runCommand', () => {
 
     expect([result.exitCode, fs.realpathSync(result.stdout.trim())]).toEqual([0, fs.realpathSync(path.join(folder, '.git'))]);
   });
+
+  it('should run git in the folder it is given when no environment is passed and the process itself has GIT_DIR set', async () => {
+    const folder = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'run-command-'));
+    const elsewhere = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'run-command-'));
+    await runCommand('git', ['init', '--quiet'], { cwd: folder });
+    const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
+    process.env.GIT_DIR = path.join(elsewhere, 'not-a-repo');
+    process.env.GIT_WORK_TREE = elsewhere;
+
+    try {
+      const result = await runCommand('git', ['rev-parse', '--absolute-git-dir'], { cwd: folder });
+
+      expect([result.exitCode, fs.realpathSync(result.stdout.trim())]).toEqual([0, fs.realpathSync(path.join(folder, '.git'))]);
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
 });
