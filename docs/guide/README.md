@@ -24,3 +24,4 @@ A test (`npm run docs:guide-check`) runs in CI and before every push. It fails i
 - [The console: what each screen shows](screens.md)
 - [Ask the factory from a chat app (MCP)](factory-mcp.md)
 - [Benchmarks: the golden tickets under several setups, side by side](benchmarks.md)
+- [Tracing export: the OpenTelemetry names for run events (export not built yet)](tracing.md)
