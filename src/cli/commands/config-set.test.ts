@@ -123,6 +123,15 @@ describe('configSet', () => {
     expect(fs.existsSync(context.envFile)).toBe(false);
   });
 
+  it('should leave the file alone when the shell holds a shown value and that shown value is sent back', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://***@h.example' } });
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://u:FILESECRET@h.example\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@h.example');
+
+    expect([result.exitCode, result.data.changed, fs.readFileSync(context.envFile, 'utf8')]).toEqual([0, false, 'DECISION_URL=https://u:FILESECRET@h.example\n']);
+  });
+
   it('should write nothing when the shown shell value is sent back unchanged', () => {
     const context = makeMockCliContext({ env: { DECISION_URL: 'https://acme-user:SECRET@decisions.acme-widgets.example/v1?token=SECRET2' } });
 

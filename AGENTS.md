@@ -92,6 +92,7 @@ The docs-sync hook points here when source changes without a doc change. Update 
 - One terse `//` line, or a `/** */` block. Never stack `//` lines. Explain why, not what.
 - No `any`. Avoid `as unknown as`. Read outside data through a zod schema.
 - Tests sit next to the file: `thing.ts` and `thing.test.ts`. Names read `should <behaviour> when <condition>`. Assert against literals; no logic in a test. A fixture used twice goes in `__mocks__/makeMock<Thing>.mock.ts`.
+- Property tests are the accepted exception to "no logic in a test": their generators and oracles live under `__mocks__` (for example `src/cli/__mocks__/addressProbe.mock.ts`), and the test compares their output with literals.
 - Delete code that is no longer used. Do not leave history notes in comments.
 
 ## Git

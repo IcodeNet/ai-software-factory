@@ -1,0 +1,56 @@
+# How setting values are shown: user names, passwords and tokens as `***`
+
+Wherever the factory shows a setting value, it hides the parts of an address where a password or token is often written.
+
+## What it is for
+
+`config show`, what `config set` prints, and the console's Setup page show the value of each setting that is not a secret. A value can still hold a password or a token inside an address, such as `https://user:password@host` or `https://host/v1?token=…`. Those parts are shown as `***`, so the screen can be shared or pasted. The settings file itself is never changed by this.
+
+## How to turn it on
+
+It is always on. Nothing needs to be set.
+
+## What happens, step by step
+
+1. **A setting of type `url`** (`DECISION_URL`, `MODEL_LOW_URL`, `MODEL_HIGH_URL`, `AGENT_HUB_URL`, `VCS_ORG_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT` and `TICKET_URL`) is read whole as one web address, the way the factory itself sends requests to it. The scheme (`https:`), the host and the path are shown as written. The user name and password show as `***@`, and everything after the first `?` (the query) or `#` (the fragment) shows as `?***` or `#***`. `https://u:p@host/v1?token=…#part` shows as `https://***@host/v1?***#***`.
+2. **Any other setting** (a command, a list, plain text) can hold several addresses. An address starts at a scheme, or at `//`, anywhere in the value, also behind a flag, a key, quotes or brackets (`--url=https://…`, `url=https://…`, `"https://…"`, `(https://…)`). Its user name and password show as `***`, and its query and fragment as `***` up to the next address that has a host, so a list still reads as a list.
+3. **A password that holds `#` or `?`** is hidden whole. Git and database clients read the user part up to the last `@` before the first `/` after `://`, so `https://admin:pa#ss@host/x` shows as `https://***`. This can hide the host too, which is safe.
+4. **When an address cannot be read** as a web address, everything after its first `?` or `#` is hidden, since its parts cannot be told apart. After a SQL Server scheme (`jdbc:sqlserver:` or `mssql:`), everything after the first `;` is hidden too, since `;password=…` is written there.
+5. **Each rule only adds to what is hidden.** Every rule marks what it would hide on the value as written, and all the marked parts are hidden together. So no rule can undo another, and when there is doubt, more is hidden, never less. A value that was already shown reads the same when it is shown again.
+6. **Text that is not an address stays as written**: `why?`, `issue #42`, `#ff0000`, a cron line such as `0 0 12 ? * MON`, an email address such as `bot@acme-widgets.example`, a git address such as `git@host:org/repo.git`, and file paths such as `C:/work/a?b#c`.
+
+## Where you see the result
+
+- `npm run factory -- config show`, in the value column.
+- The line that `npm run factory -- config set NAME=value` prints.
+- The console's Setup page.
+
+Saving a shown value back unchanged, on the Setup page or with `config set`, writes nothing: the stored user name, password and query are kept. A changed value that still holds `***` is refused while the shown value hides something, and the Fix line says where the value in use is set (the settings file, the shell or the factory definition). Type the whole value to change it.
+
+## How to turn it off
+
+It cannot be turned off. To see a full value, read the settings file itself.
+
+## What is not hidden
+
+Only the user part, the query and the fragment of an address are hidden. These are shown as written, so keep tokens out of command settings such as `VERIFY_COMMANDS`, `PREPARE_COMMANDS` and `SCAN_COMMAND`, and pass them to the command from the shell instead:
+
+- A header: `curl -H "Authorization: Bearer …"`.
+- A user name and password given as a flag: `curl -u user:password …`.
+- A password in a variable: `PGPASSWORD=… psql …`.
+- A token in the path of an address: `https://host/hooks/TOKEN/send`, `https://host/cb;sig=…`.
+- The query of an address with no scheme: `host/warm?token=…`.
+- In a setting that is not of type `url`, a second address with a host written inside an address's query (`https://h/?a=1, https://y/cb;sig=…`) is read as its own address, so its query is shown only when it has one.
+
+## How it is tested
+
+The rules are in `maskUrlCredentials` in `src/cli/settings.ts`. Besides tests for each shape above, a seeded property test in `src/cli/settings.test.ts` builds thousands of values from a fixed starting number (the seed), so every run builds the same values and a failure can be repeated. It checks, for four seeds, that no invented secret is shown when a reader would see it in a user part, query or fragment (`new URL()`, git's reading of the user part, and the whole value read as one address for a setting of type `url`), that nothing the earlier masking hid is shown now, and that masking twice gives the same text.
+
+## Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `DECISION_URL` | blank | One of the settings of type `url`, read whole as one address when it is shown. |
+| `VERIFY_COMMANDS` | blank | A command setting: each address in it is masked on its own. |
+
+Technical record: `docs/architecture/components.md`, the `src/cli/` entry.

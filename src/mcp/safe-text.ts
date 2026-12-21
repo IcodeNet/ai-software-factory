@@ -80,14 +80,28 @@ const URL_SCHEME_PREFIX =
 
 /**
  * Masks the user part after each scheme (`http:u:p@host`, `http:\\\u:p@host`, any number of slashes or backslashes,
- * any length): everything from the end of the slashes to the last `@` before the next `/` or `\`. One pass from left
- * to right, so a long value stays fast however many scheme names it holds. The scheme may sit inside a longer word
- * (`xhttp:`), which can hide more than needed and is safe.
+ * any length): everything from the end of the slashes to the last `@` before the next `/` or `\`. The scheme may sit
+ * inside a longer word (`xhttp:`), which can hide more than needed and is safe.
  */
 function maskAfterSchemes(text: string): string {
+  let out = '';
+  let from = 0;
+  for (const [start, end] of schemeUserParts(text)) {
+    out += `${text.slice(from, start)}${MASKED_USERINFO}`;
+    from = end;
+  }
+  return out + text.slice(from);
+}
+
+/**
+ * Where {@link maskAfterSchemes} hides text: `[start, end)` from the end of each scheme's slashes to the last `@`
+ * before the next `/` or `\`, in order and not overlapping. One pass from left to right, so a long value stays fast
+ * however many scheme names it holds.
+ */
+export function schemeUserParts(text: string): Array<[number, number]> {
   const starts = [...text.matchAll(URL_SCHEME_PREFIX)].map((match) => match.index + match[0].length);
-  if (starts.length === 0) return text;
   const ranges: Array<[number, number]> = [];
+  if (starts.length === 0) return ranges;
   let next = 0;
   let open = -1;
   let lastAt = -1;
@@ -106,13 +120,7 @@ function maskAfterSchemes(text: string): string {
     if (index === text.length || char === '/' || char === '\\') close();
     else if (char === '@' && open !== -1) lastAt = index;
   }
-  let out = '';
-  let from = 0;
-  for (const [start, end] of ranges) {
-    out += `${text.slice(from, start)}${MASKED_USERINFO}`;
-    from = end;
-  }
-  return out + text.slice(from);
+  return ranges;
 }
 
 /** The address in double quotes with its user part left out, or {@link UNPARSED_ADDRESS} (unquoted) when it does not parse. */

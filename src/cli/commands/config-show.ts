@@ -71,7 +71,7 @@ export function configShow(context: CliContext): CommandResult<ConfigShowData> {
     const raw = merged[setting.name];
     const source = sourceFor(setting.name);
     const hasValue = raw !== undefined && raw.trim() !== '';
-    const plainValue = hasValue ? maskUrlCredentials(raw) : '(default)';
+    const plainValue = hasValue ? maskUrlCredentials(raw, setting.name) : '(default)';
     return {
       name: setting.name,
       group: setting.group,

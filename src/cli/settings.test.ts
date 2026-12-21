@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { findSetting, listSettings, looksSecretByName, maskUrlCredentials, schemaKeys, suggestNames, validateValue } from './settings';
 import { SETTING_META } from './settings-meta';
-import { makeAddressProbes } from './__mocks__/addressProbe.mock';
+import { makeAddressProbes, markersShownAgain, shownMarkers } from './__mocks__/addressProbe.mock';
+import { mainMask } from './__mocks__/mainMask.mock';
 
 describe('listSettings', () => {
   it('should describe every key loadConfig reads when the metadata table is complete', () => {
@@ -209,11 +210,11 @@ describe('maskUrlCredentials', () => {
 
   it('should hide a query or fragment whose first character is a list separator, with the rest of it', () => {
     const cases: Array<[string, string]> = [
-      ['https://h.example/?;token=SECRET', 'https://h.example/?***;***'],
-      ['https://h.example/? token=SECRET', 'https://h.example/?*** ***'],
-      ['https://h.example/#,x=SECRET', 'https://h.example/#***,***'],
-      ['https://h.example/?#,x=SECRET', 'https://h.example/?#***,***'],
-      ['https://u:SECRET@h.example/?\ttoken=SECRET2', 'https://***@h.example/?***\t***'],
+      ['https://h.example/?;token=SECRET', 'https://h.example/?;***'],
+      ['https://h.example/? token=SECRET', 'https://h.example/? ***'],
+      ['https://h.example/#,x=SECRET', 'https://h.example/#,***'],
+      ['https://h.example/?#,x=SECRET', 'https://h.example/?#,***'],
+      ['https://u:SECRET@h.example/?\ttoken=SECRET2', 'https://***@h.example/?\t***'],
     ];
     for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
   });
@@ -239,8 +240,8 @@ describe('maskUrlCredentials', () => {
       ['https://h.example;?token=SECRET', 'https://h.example;?***'],
       ['https://h.example/\t?token=SECRET', 'https://h.example/\t?***'],
       ['https://h.ex\tample/?token=SECRET', 'https://h.ex\tample/?***'],
-      ['https://h.example/pa\nth?;SECRET', 'https://h.example/pa\nth?***;***'],
-      ['https://h.example/?\t#x=SECRET', 'https://h.example/?***\t***'],
+      ['https://h.example/pa\nth?;SECRET', 'https://h.example/pa\nth?;***'],
+      ['https://h.example/?\t#x=SECRET', 'https://h.example/?\t#***'],
     ];
     for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
   });
@@ -257,10 +258,10 @@ describe('maskUrlCredentials', () => {
 
   it('should read an address after a bare ? or # as part of the query when new URL() reads it so', () => {
     const cases: Array<[string, string]> = [
-      ['https://h.example/?;http:SECRET', 'https://h.example/?***;***'],
-      ['https://h.example/?;http://SECRET', 'https://h.example/?***;***'],
-      ['https://h.example/?;https://b.example/x;SECRET', 'https://h.example/?***;***;***'],
-      ['https://h.example/?,https://b.example/x?t=SECRET', 'https://h.example/?***,***'],
+      ['https://h.example/?;http:SECRET', 'https://h.example/?;***'],
+      ['https://h.example/?;http://SECRET', 'https://h.example/?;***'],
+      ['https://h.example/?;https://b.example/x;SECRET', 'https://h.example/?;***;***'],
+      ['https://h.example/?,https://b.example/x?t=SECRET', 'https://h.example/?,***'],
     ];
     for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
   });
@@ -270,7 +271,7 @@ describe('maskUrlCredentials', () => {
   });
 
   it('should hide the rest of a list that follows text ending in ? when the text sits inside an address', () => {
-    expect([maskUrlCredentials('https://a.example/x, why?'), maskUrlCredentials('https://a.example/x, why? really')]).toEqual(['https://a.example/x, why?', 'https://a.example/x, why?*** ***']);
+    expect([maskUrlCredentials('https://a.example/x, why?'), maskUrlCredentials('https://a.example/x, why? really')]).toEqual(['https://a.example/x, why?', 'https://a.example/x, why? ***']);
   });
 
   it('should hide the query of an address with a scheme but no host when it has one', () => {
@@ -288,7 +289,7 @@ describe('maskUrlCredentials', () => {
       ['https://a.example:8080 ;?t=SECRET', 'https://a.example:8080 ;?***'],
       ['http://[::1]:8080;?t=SECRET', 'http://[::1]:8080;?***'],
       ['http://[fe80::1%25eth0]/?t=SECRET', 'http://[fe80::1%25eth0]/?***'],
-      ['https://a.example:8080 #;SECRET', 'https://a.example:8080 #***;***'],
+      ['https://a.example:8080 #;SECRET', 'https://a.example:8080 #;***'],
     ];
     for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
   });
@@ -297,9 +298,9 @@ describe('maskUrlCredentials', () => {
     expect([maskUrlCredentials('https://a.example:8080 ;?'), maskUrlCredentials('https://a.example:8080 ?#;')]).toEqual(['https://a.example:8080 ;?', 'https://a.example:8080 ?#;']);
   });
 
-  it('should keep the scheme and hide the query when an address with no host has an @ before or inside its query', () => {
+  it('should hide the query, and the text before the last @, when an address with no host has an @ before or inside its query', () => {
     const cases: Array<[string, string]> = [
-      ['jdbc:mysql://h.example/db?user=u@x&password=SECRET', 'jdbc:mysql://h.example/db?***'],
+      ['jdbc:mysql://h.example/db?user=u@x&password=SECRET', 'jdbc:mysql://***'],
       ['jdbc:mysql://u:SECRET@h.example/db?password=SECRET2', 'jdbc:mysql://***@h.example/db?***'],
       ['mailto:a@b.example?subject=SECRET', '***@b.example?***'],
       ['localhost:3000/a@b?t=SECRET', '***@b?***'],
@@ -309,19 +310,79 @@ describe('maskUrlCredentials', () => {
     for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
   });
 
-  it('should hide the query when an @ in the query of an address with a host follows the //', () => {
-    expect([maskUrlCredentials('http://h.example?u=a@b&p=SECRET'), maskUrlCredentials('https://h.example/x?u=a@b.example#SECRET2')]).toEqual(['http://h.example?***', 'https://h.example/x?***#***']);
+  it('should hide the host with the query when an @ in the query follows a bare host, since git reads the user part up to that @', () => {
+    expect([maskUrlCredentials('http://h.example?u=a@b&p=SECRET'), maskUrlCredentials('https://h.example/x?u=a@b.example#SECRET2')]).toEqual(['http://***', 'https://h.example/x?***#***']);
   });
 
-  it('should never show a marker that new URL() reads in a user part, query or fragment of an address when values are built from many pieces', () => {
+  /**
+   * A seeded property test: values built from a fixed starting number, so every run builds the same values. Each seed
+   * builds addresses alone, behind quotes, flags, keys, brackets and JSON, with `#` and `?` in passwords.
+   */
+  it.each([20261221, 1, 42, 99999999])('should hide every marker a reader puts in a hidden part, and all the old masking hid, when values are built from seed %i', (seed) => {
+    const probes = makeAddressProbes(seed, 2500);
+    const shown = probes.map((probe) => maskUrlCredentials(probe.value));
+    const shownAsUrl = probes.map((probe) => maskUrlCredentials(probe.value, 'DECISION_URL'));
+    const before = probes.map((probe) => mainMask(probe.value));
+    expect(probes.flatMap((probe, index) => shownMarkers(probe, shown[index] ?? '', false))).toEqual([]);
+    expect(probes.flatMap((probe, index) => shownMarkers(probe, shownAsUrl[index] ?? '', true))).toEqual([]);
+    expect(probes.flatMap((probe, index) => markersShownAgain(probe, before[index] ?? '', shown[index] ?? ''))).toEqual([]);
+    expect(probes.flatMap((probe, index) => markersShownAgain(probe, before[index] ?? '', shownAsUrl[index] ?? ''))).toEqual([]);
+    expect(shown.filter((value) => maskUrlCredentials(value) !== value)).toEqual([]);
+    expect(shownAsUrl.filter((value) => maskUrlCredentials(value, 'DECISION_URL') !== value)).toEqual([]);
+    expect(probes.reduce((total, probe) => total + probe.hidden.length, 0)).toBeGreaterThan(8_000);
+  });
+
+  it('should mask thousands of built values quickly', () => {
     const probes = makeAddressProbes(20261221, 6000);
     const started = Date.now();
-    const shown = probes.map((probe) => maskUrlCredentials(probe.value));
-    const elapsed = Date.now() - started;
-    expect(probes.filter((probe, index) => probe.hidden.some((marker) => shown[index]?.includes(marker)))).toEqual([]);
-    expect(shown.filter((value) => maskUrlCredentials(value) !== value)).toEqual([]);
-    expect(probes.reduce((total, probe) => total + probe.hidden.length, 0)).toBeGreaterThan(15_000);
-    expect(elapsed).toBeLessThan(1500);
+    for (const probe of probes) maskUrlCredentials(probe.value);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it('should hide the whole user part when a password holds # or ?, as git and database clients read it', () => {
+    const cases: Array<[string, string]> = [
+      ['https://admin:SECRET#word@h.example/v1', 'https://***'],
+      ['https://admin:SECRET?word@h.example/v1', 'https://***'],
+      ['postgres://user:SECRET#ss@h.example/db', 'postgres://***'],
+      ['redis://:SECRET#x@h.example:6379', 'redis://***'],
+      ['https://SECRETTOKEN#x@h.example/', 'https://***'],
+      ['curl -sf https://admin:SECRET#word@h.example/ok', 'curl -sf https://***'],
+      ['x:u:SECRET#w@h.example/a', '***'],
+    ];
+    for (const [value, shown] of cases) expect([maskUrlCredentials(value), maskUrlCredentials(value, 'DECISION_URL')]).toEqual([shown, shown]);
+  });
+
+  it('should hide the query of an address that stands behind a flag, a key, quotes or brackets', () => {
+    const cases: Array<[string, string]> = [
+      ['curl --url=https://u:SECRET@h.example/x?token=SECRET2', 'curl --url=https://***@h.example/x?***'],
+      ['npm test;smoke --url=https://h.example/health?token=SECRET', 'npm test;smoke --url=https://h.example/health?***'],
+      ['scanner --api "https://h.example/v1?key=SECRET"', 'scanner --api "https://h.example/v1?***'],
+      ["scanner --api 'https://h.example/v1?key=SECRET'", "scanner --api 'https://h.example/v1?***"],
+      ['url=https://h.example/?t=SECRET', 'url=https://h.example/?***'],
+      ['(https://h.example/?t=SECRET)', '(https://h.example/?***'],
+      ['<https://h.example/?t=SECRET>', '<https://h.example/?***'],
+      ['{"url":"https://h.example/?t=SECRET"}', '{"url":"https://h.example/?***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should hide the query when a control character or a line break stands before or inside the scheme', () => {
+    expect([maskUrlCredentials('\u0001https://h.example/?t=SECRET'), maskUrlCredentials('http\n://h.example/?t=SECRET')]).toEqual(['\u0001https://h.example/?***', 'http\n://h.example/?***']);
+  });
+
+  it('should hide everything after the first ? or # when a setting of type url holds addresses in its query', () => {
+    const cases: Array<[string, string]> = [
+      ['https://d.example/v1?cb=https://a.example/x,https://b.example/y&token=SECRET', 'https://d.example/v1?***'],
+      ['https://d.example/v1?scope=a https://b.example/&token=SECRET', 'https://d.example/v1?***'],
+      ['https://u:SECRET@h.example/v1?k=SECRET2#part', 'https://***@h.example/v1?***#***'],
+      ['https://h.example/?', 'https://h.example/?'],
+      ['https://h.example/?#SECRET', 'https://h.example/?#***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value, 'DECISION_URL')).toBe(shown);
+  });
+
+  it('should hide everything after the first ; of a SQL Server address', () => {
+    expect([maskUrlCredentials('jdbc:sqlserver://h.example;databaseName=db;user=sa;password=SECRET'), maskUrlCredentials('mssql://h.example;password=SECRET')]).toEqual(['jdbc:sqlserver://h.example;***;***;***', 'mssql://h.example;***']);
   });
 
   it('should give the same text when a shown value is masked again', () => {
@@ -347,7 +408,7 @@ describe('maskUrlCredentials', () => {
   });
 
   it('should leave a path or text with ? or # that is not an address as written', () => {
-    for (const value of ['/work/acme?draft', 'issue #42', 'why?', 'abc#1', './a?b', 'C:\\work\\a?b', 'C:/work/a?b#c', '#ff0000', 'en-GB,fr#x', '0 0 12 ? * MON', 'bot@acme.example', 'http://h.example/path/@me']) expect(maskUrlCredentials(value)).toBe(value);
+    for (const value of ['/work/acme?draft', 'issue #42', 'why?', 'abc#1', './a?b', 'C:\\work\\a?b', 'C:/work/a?b#c', '#ff0000', 'en-GB,fr#x', '0 0 12 ? * MON', 'bot@acme.example', 'http://h.example/path/@me', 'git@h.example:org/repo.git', 'a%3Fb%23c', 'a\uff1fb\uff20c', 'note: ask bot@acme.example']) expect(maskUrlCredentials(value)).toBe(value);
   });
 
   it('should mask a long value full of queries and fragments quickly', () => {

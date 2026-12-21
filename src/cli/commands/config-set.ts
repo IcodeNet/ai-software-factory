@@ -34,14 +34,15 @@ interface Candidate {
  * `***` while a shown value holds one is refused, wherever the `***` stands: `***@`, `?***`, `#***` and the bare `***`
  * over the rest of a cut query all mark hidden text, so the mask is never written over the hidden parts.
  */
-function shownValueSentBack(value: string, candidates: readonly Candidate[]): { action: 'keep' } | { action: 'refuse'; source: HiddenSource } | undefined {
-  if (candidates.some((candidate) => candidate.raw === value)) return undefined;
+function shownValueSentBack(key: string, value: string, candidates: readonly Candidate[]): { action: 'keep' } | { action: 'refuse'; source: HiddenSource } | undefined {
   const masked = candidates.flatMap((candidate) => {
     if (candidate.raw === undefined) return [];
-    const shown = maskUrlCredentials(candidate.raw);
+    const shown = maskUrlCredentials(candidate.raw, key);
     return shown === candidate.raw ? [] : [{ shown, source: candidate.source }];
   });
+  // Checked before an exact match: a shell value that is itself a shown value (`https://***@h`) must not let the mask be written over the file's hidden parts.
   if (masked.some((candidate) => candidate.shown === value)) return { action: 'keep' };
+  if (!value.includes(MASKED_USERINFO) && candidates.some((candidate) => candidate.raw === value)) return undefined;
   const holder = masked.find((candidate) => candidate.shown.includes(MASKED_USERINFO));
   return holder !== undefined && value.includes(MASKED_USERINFO) ? { action: 'refuse', source: holder.source } : undefined;
 }
@@ -71,7 +72,7 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
     // shows as `***@host`), and a refusal says more than a format error.
     const before = readEnvFile(context.envFile);
     const storedValue = before.error === undefined ? before.values[key] : undefined;
-    const sentBack = shownValueSentBack(value, candidatesFor(context, key, storedValue));
+    const sentBack = shownValueSentBack(key, value, candidatesFor(context, key, storedValue));
     if (sentBack?.action === 'keep') return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value, changed: false, refused: false }, problems: [] };
     if (sentBack?.action === 'refuse') {
       return {
@@ -89,7 +90,7 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
   const stored = current.values[key];
   const text = current.exists ? fs.readFileSync(context.envFile, 'utf8') : '';
   writeFileAtomic(context.envFile, upsertLine(text, key, value));
-  return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: maskUrlCredentials(value), changed: stored !== value, refused: false }, problems: [] };
+  return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: maskUrlCredentials(value, key), changed: stored !== value, refused: false }, problems: [] };
 }
 
 /** Unknown keys may be removed so a stale line can be cleaned up; secrets are refused like `set`. */
