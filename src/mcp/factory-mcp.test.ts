@@ -329,6 +329,22 @@ describe.each(ERAS)('factory MCP server rate limit, protocol revision $name', (e
     });
 });
 
+describe('factory MCP server, both protocol revisions at once', () => {
+  it('should share one limit between a 2025-11-25 connection and a 2026-07-28 connection, since the limit is for the process', async () => {
+    const fetchImpl = makeMockFetch({ items: [] });
+    const context = makeMockCliContext({ env: { EVENTS_READ_TOKEN: MOCK_SECRET_VALUE } });
+    const factory = createFactoryMcpServer({ context, gatewayUrl: GATEWAY, fetchImpl, toolCallsPerMinute: 2, now: () => 5_000_000 }, '0.0.0-test');
+    const older = await makeMockMcpClient(factory, ERAS[0]);
+    const newer = await makeMockMcpClient(factory, ERAS[1]);
+    await older.callTool({ name: 'waiting_on_you', arguments: {} });
+    await newer.callTool({ name: 'waiting_on_you', arguments: {} });
+
+    const refused = await Promise.all([older.callTool({ name: 'waiting_on_you', arguments: {} }), newer.callTool({ name: 'waiting_on_you', arguments: {} })]);
+
+    expect([refused.map((result) => result.isError), fetchImpl.calls.length]).toEqual([[true, true], 2]);
+  });
+});
+
 describe('matchesJob', () => {
   it.each([
     ['ACME-42', true],
