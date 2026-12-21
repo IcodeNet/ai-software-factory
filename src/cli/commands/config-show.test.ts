@@ -31,6 +31,18 @@ describe('configShow', () => {
     expect(configShow(context).data.settings[9]).toMatchObject({ name: 'DECISION_URL', value: 'https://***@decide.example/v1' });
   });
 
+  it('should hide the whole password when a URL setting holds more than one @', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://acme-user:p@ss@decide.acme-widgets.example/v1' } });
+
+    expect(configShow(context).data.settings[9]).toMatchObject({ name: 'DECISION_URL', value: 'https://***@decide.acme-widgets.example/v1' });
+  });
+
+  it('should show a repository address in the scp form as written when it has no password', () => {
+    const context = makeMockCliContext({ env: { REPO_URL: 'git@code.acme-widgets.example:acme/widgets.git' } });
+
+    expect(configShow(context).data.settings.find((setting) => setting.name === 'REPO_URL')).toMatchObject({ value: 'git@code.acme-widgets.example:acme/widgets.git' });
+  });
+
   it('should read a setting from .env when no other settings file is named', () => {
     const context = makeMockCliContext({ env: {} });
     fs.writeFileSync(path.join(context.cwd, '.env'), 'PORT=4242\n');

@@ -30,6 +30,49 @@ describe('configSet', () => {
     expect(result.problems[0]).toEqual({ key: 'PORT', message: 'PORT must be a number', fix: 'npm run factory -- config set PORT=1   # all rules: npm run factory -- config schema --json' });
   });
 
+  it('should show the saved URL without its password when the password holds an @', () => {
+    const result = configSet(makeMockCliContext(), 'DECISION_URL=https://acme-user:p@ss@decide.acme-widgets.example/v1');
+
+    expect(result.data.value).toBe('https://***@decide.acme-widgets.example/v1');
+  });
+
+  it('should keep the stored credentials when the shown masked value is sent back unchanged', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'DECISION_URL=http:acme-user:SE CRET@decisions.acme-widgets.example\n');
+    const shown = configSet(context, 'DECISION_URL=http:acme-user:SE CRET@decisions.acme-widgets.example').data.value ?? '';
+    const before = fs.readFileSync(context.envFile, 'utf8');
+
+    const result = configSet(context, `DECISION_URL=${shown}`);
+
+    expect(shown).not.toContain('SE CRET');
+    expect(result.exitCode).toBe(0);
+    expect(result.data.changed).toBe(false);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe(before);
+    expect(before).toContain('SE CRET');
+  });
+
+  it('should keep a stored odd form when its shown value is saved back, even if that shown value is not an address', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'DECISION_URL=u:SECRET@@decisions.acme-widgets.example\n');
+
+    const result = configSet(context, 'DECISION_URL=***@decisions.acme-widgets.example');
+
+    expect(result.exitCode).toBe(0);
+    expect(result.data.changed).toBe(false);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=u:SECRET@@decisions.acme-widgets.example\n');
+  });
+
+  it('should refuse a new value that still holds the mask over stored credentials', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example');
+
+    expect(result.exitCode).toBe(1);
+    expect(result.problems[0]?.message).toBe('DECISION_URL still holds *** where the stored user name and password are hidden');
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\n');
+  });
+
   it('should suggest close names when the key is unknown', () => {
     expect(configSet(makeMockCliContext(), 'VCS_PROVIDR=none').problems[0]?.message).toBe('VCS_PROVIDR is not a setting the gateway reads; did you mean VCS_PROVIDER, VCS_TOKEN, VCS_ORG_URL?');
   });

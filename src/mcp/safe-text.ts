@@ -14,27 +14,38 @@ const MIN_MASKED_SETTING_CHARS = 4;
 export const UNPARSED_ADDRESS = 'an address that is not a valid URL (not shown)';
 
 /**
- * The address with any user name and password left out, so it can be shown in a message. It is read the way a browser
- * reads it (the WHATWG URL rules behind `new URL()`, which `isLoopbackUrl` uses too): the user part ends at the last
- * `@` before the host, and `http:user:password@host` without `//` counts. An address with no host part, or one that
- * does not parse, is not shown at all ({@link UNPARSED_ADDRESS}), because there is no safe way to tell its user part
- * from the rest.
+ * The address with any user name, password, query (`?…`) and fragment (`#…`) left out, so it can be shown in a
+ * message: a token written as `?token=…` is not shown either. It is read the way a browser reads it (the WHATWG URL
+ * rules behind `new URL()`, which `isLoopbackUrl` uses too): the user part ends at the last `@` before the host, and
+ * `http:user:password@host` without `//` counts. An address with no host part, or one that does not parse, is not
+ * shown at all ({@link UNPARSED_ADDRESS}), because there is no safe way to tell its user part from the rest.
  */
 export function withoutUserinfo(address: string): string {
   const written = address.trim();
-  let url: URL;
-  try {
-    url = new URL(written);
-  } catch {
-    return UNPARSED_ADDRESS;
-  }
-  if (url.host === '') return UNPARSED_ADDRESS;
+  const url = parsedUrl(written);
+  if (url === undefined || url.host === '') return UNPARSED_ADDRESS;
+  const bare = bareHost(url, written);
   url.username = '';
   url.password = '';
-  // `href` adds a `/` after a bare host; leave it off when the person did not write one, so the address reads as given.
-  const bareHost = url.pathname === '/' && url.search === '' && url.hash === '' && !written.endsWith('/');
-  return bareHost ? url.href.slice(0, -1) : url.href;
+  url.search = '';
+  url.hash = '';
+  return hrefAsWritten(url, bare);
 }
+
+/** The address parsed by the WHATWG URL rules, or undefined when it does not parse. */
+export function parsedUrl(written: string): URL | undefined {
+  try {
+    return new URL(written);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the person wrote the host with nothing after it, so the `/` that `href` adds should be left off. Read it before changing the URL. */
+export const bareHost = (url: URL, written: string): boolean => url.pathname === '/' && url.search === '' && url.hash === '' && !written.endsWith('/');
+
+/** `href`, without the `/` it adds after a bare host when the person did not write one, so the address reads as given. */
+export const hrefAsWritten = (url: URL, bare: boolean): string => (bare ? url.href.slice(0, -1) : url.href);
 
 /** The address in double quotes with its user part left out, or {@link UNPARSED_ADDRESS} (unquoted) when it does not parse. */
 export function quotedAddress(address: string): string {

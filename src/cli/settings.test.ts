@@ -53,8 +53,138 @@ describe('validateValue', () => {
 });
 
 describe('maskUrlCredentials', () => {
+  it('should hide the user part of every address when a value holds more than one', () => {
+    const cases: Array<[string, string]> = [
+      ['https://u:SECRET@a.acme-widgets.example/v1,https://u2:SECRET2@b.acme-widgets.example', 'https://***@a.acme-widgets.example/v1,https://***@b.acme-widgets.example'],
+      ['https://ok.acme-widgets.example/v1 https://u2:SECRET2@b.acme-widgets.example', 'https://ok.acme-widgets.example/v1 https://***@b.acme-widgets.example'],
+      ['http://a@b.example/ http://u:SECRET@c.example', 'http://***@b.example/ http://***@c.example'],
+      ['http://a@b.example\nhttp://u:SECRET@c.example', 'http://***@b.example\nhttp://***@c.example'],
+      ['http://u:SECRET@a.example,http://u2:SECRET2@b.example', 'http://***@a.example,http://***@b.example'],
+    ];
+    for (const [value, shown] of cases) {
+      expect(maskUrlCredentials(value)).toBe(shown);
+      expect(maskUrlCredentials(value)).not.toMatch(/SECRET/);
+    }
+  });
+
+  it('should hide a password that holds a space, tab or line break', () => {
+    for (const value of ['http://u:SE CRET@host.example', 'http://u:SE\tCRET@host.example', 'http://u:SE\nCRET@host.example', 'http://u:SE\r\nCRET@host.example']) {
+      expect(maskUrlCredentials(value)).toBe('http://***@host.example');
+    }
+  });
+
+  it('should hide a password with blank space in an address written with fewer than two slashes', () => {
+    for (const value of ['http:u:SE CRET@host.example', 'http:/u:SE CRET@host.example', 'http:\\\\u:SE CRET@host.example', 'http:u:SE\tCRET@host.example', 'http:u:SE\nCRET@host.example']) {
+      const shown = maskUrlCredentials(value);
+      expect(shown).not.toMatch(/SE|CRET/);
+      expect(shown).toContain('***@host.example');
+    }
+  });
+
+  it('should hide a slash-less address that follows another in a list', () => {
+    const shown = maskUrlCredentials('http://ok.example/x http:u:SE CRET@c.example');
+    expect(shown).not.toMatch(/SE|CRET/);
+  });
+
+  it('should leave an email, a git address and plain text with a colon as written', () => {
+    for (const value of ['bot@acme-widgets.example', 'git@github.com:acme/repo.git', 'note: ask bot@acme-widgets.example']) {
+      expect(maskUrlCredentials(value)).toBe(value);
+    }
+  });
+
+  it('should hide a password with blank space after three or more mixed slashes or backslashes', () => {
+    for (const value of ['http:\\\\\\u:SE CRET@host.example', 'https:\\\\\\u:SE CRET@host.example', 'http:\\/\\u:SE CRET@host.example', 'http:/\\/u:SE CRET@host.example', 'smtp:u:SE CRET@host.example', 'jdbc:mysql:u:SE CRET@host.example']) {
+      const shown = maskUrlCredentials(value);
+      expect(shown).not.toMatch(/SE|CRET/);
+      expect(shown).toContain('***@host.example');
+    }
+  });
+
+  it('should hide a user part of any length after any number of slashes or backslashes', () => {
+    for (const value of [`http:u:${'x'.repeat(2100)} y@host.example`, `http:${'\\\\'.repeat(9)}u:SE CRET@host.example`, 'http:u:p@ss@host.example/x']) {
+      const shown = maskUrlCredentials(value);
+      expect(shown).not.toMatch(/xxxx|SE|CRET|p@ss/);
+      expect(shown).toContain('***@host.example');
+    }
+  });
+
+  it('should leave file paths that hold an @ as written', () => {
+    for (const value of ['/work/@acme/widget', './vendor/@acme/widget', '~/src/@acme/widget', 'C:\\work\\@acme\\widget', 'D:/work/@acme']) {
+      expect(maskUrlCredentials(value)).toBe(value);
+    }
+  });
+
+  it('should hide the user part of a whole value that new URL() reads as one address', () => {
+    const cases = [
+      'https://u:SE@,CRET@host.example',
+      'http:a@b:SE CRET@host.example',
+      'http:/\t/u:SECRET@host.example',
+      'ht\ttp:u:SE CRET@host.example',
+      'http://a@ok.example/x/foo://u:SE\\CR,ET@h.example',
+    ];
+    for (const value of cases) expect(maskUrlCredentials(value)).not.toMatch(/SE|CRET/);
+  });
+
+  it('should never show the user name or password that new URL() reads in a value', () => {
+    const values = [
+      'https://u:SE@,CRET@host.example', 'http:a@b:SE CRET@host.example', 'http:/\t/u:SECRET@host.example', 'ht\ttp:u:SE CRET@host.example',
+      'http:\\\\\\u:SE CRET@host.example', 'http://u:SE CRET@host.example', 'https://user:p@ss@factory.example', 'http:u:p@host.example',
+      'HTTPS:U:SECRET@HOST.EXAMPLE', 'ws://u:SECRET@h.example/x', 'ftp:\\\\u:SECRET@h.example', 'ssh://git:SECRET@h.example',
+    ];
+    for (const value of values) {
+      const url = new URL(value.trim());
+      const shown = maskUrlCredentials(value);
+      for (const part of [url.username, url.password].map((text) => decodeURIComponent(text)).filter((text) => text.length > 1 && text !== 'git')) {
+        expect(shown).not.toContain(part);
+      }
+    }
+  });
+
+  it('should mask a long value quickly', () => {
+    const started = Date.now();
+    maskUrlCredentials(`${'http:'.repeat(200_000)} http://h.example/@`);
+    maskUrlCredentials(`${'http:u'.repeat(200_000)}@`);
+    maskUrlCredentials(',@'.repeat(500_000));
+    maskUrlCredentials(' @'.repeat(500_000));
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
+  it('should hide the user part of an address packed into the path of another', () => {
+    const shown = maskUrlCredentials('http://ok.example/x/http://u:SECRET@c.example');
+    expect(shown).not.toMatch(/SECRET/);
+    expect(shown).toContain('//***@c.example');
+  });
+
   it('should hide user and password when a URL carries them', () => {
     expect(maskUrlCredentials('https://user:pw@host.example/v1')).toBe('https://***@host.example/v1');
+  });
+
+  it('should hide the whole password when it holds more than one @', () => {
+    expect([maskUrlCredentials('https://acme-user:p@ss@factory.acme-widgets.example'), maskUrlCredentials('http://a@b@c@factory.acme-widgets.example/v1')]).toEqual(['https://***@factory.acme-widgets.example', 'http://***@factory.acme-widgets.example/v1']);
+  });
+
+  it('should hide the user and password when the address has no // or a single /', () => {
+    expect([maskUrlCredentials('http:acme-user:planted-marker@factory.acme-widgets.example'), maskUrlCredentials('http:/acme-user:planted-marker@factory.acme-widgets.example')]).toEqual(['http://***@factory.acme-widgets.example', 'http://***@factory.acme-widgets.example']);
+  });
+
+  it('should hide the user name when only a user name or only a password is written', () => {
+    expect([maskUrlCredentials('http://acme-user@127.0.0.1:3000'), maskUrlCredentials('http://:planted-marker@127.0.0.1:3000')]).toEqual(['http://***@127.0.0.1:3000', 'http://***@127.0.0.1:3000']);
+  });
+
+  it('should hide a percent-encoded user and password when they hold escaped characters', () => {
+    expect(maskUrlCredentials('http://acme%40user:planted%3Amarker@127.0.0.1:3000/')).toBe('http://***@127.0.0.1:3000/');
+  });
+
+  it('should hide the user and password when the host is an IPv6 address', () => {
+    expect(maskUrlCredentials('https://acme-user:planted-marker@[::1]:3000')).toBe('https://***@[::1]:3000');
+  });
+
+  it('should keep only what follows the last @ when the value does not parse as a URL', () => {
+    expect([maskUrlCredentials('acme-user:planted-marker@127.0.0.1:3000'), maskUrlCredentials('http://acme-user:planted-marker@'), maskUrlCredentials('acme:acme-user:planted-marker@127.0.0.1')]).toEqual(['***@127.0.0.1:3000', '***@', '***@127.0.0.1']);
+  });
+
+  it('should show the value as written when it has no user part', () => {
+    expect([maskUrlCredentials('http://127.0.0.1:3000/people/@acme'), maskUrlCredentials('bot@acme-widgets.example'), maskUrlCredentials('4000'), maskUrlCredentials('')]).toEqual(['http://127.0.0.1:3000/people/@acme', 'bot@acme-widgets.example', '4000', '']);
   });
 });
 

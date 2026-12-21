@@ -5,6 +5,14 @@ import { UNPARSED_ADDRESS, quotedAddress, safeGatewayError, sdkErrorLine, withou
 const TOKEN = MOCK_SECRET_VALUE;
 
 describe('withoutUserinfo', () => {
+  it('should leave out the query and fragment when the address has them', () => {
+    expect(withoutUserinfo('http://127.0.0.1:3000/path?token=planted-marker#planted-marker')).toBe('http://127.0.0.1:3000/path');
+  });
+
+  it('should keep the slash after the host when the person wrote one before the query', () => {
+    expect(withoutUserinfo('http://127.0.0.1:3000/?token=planted-marker')).toBe('http://127.0.0.1:3000/');
+  });
+
   it('should leave out the user and password when the address has them', () => {
     expect(withoutUserinfo(`https://acme-user:${MOCK_SECRET_VALUE}@factory.acme-widgets.example:8443/path`)).toBe('https://factory.acme-widgets.example:8443/path');
   });
