@@ -192,19 +192,54 @@ export function maskUrlCredentials(value: string): string {
   // written with any other run of slashes or backslashes (`http:u:p@host`, `http:/u:p@host`, `http:\\\u:p@host`).
   // `***@` stays as it is.
   // This can hide more than the user part, which is safe.
-  return pieces
-    .replace(/\/\/[^/]*@/g, `//${MASKED_USERINFO}@`)
-    .replace(URL_SCHEME_USER_PART, `$1:$2${MASKED_USERINFO}@`);
+  return maskAfterSchemes(pieces.replace(/\/\/[^/]*@/g, `//${MASKED_USERINFO}@`));
 }
 
+/** A scheme that a setting address can use, with the run of slashes or backslashes after it, of any length. */
+const URL_SCHEME_PREFIX =
+  /(?:jdbc:)?(?:https?|wss?|s?ftps?|ssh|git|postgres(?:ql)?|mysql|mssql|sqlserver|mongodb(?:\+srv)?|rediss?|amqps?|smtps?|imaps?|ldaps?|nats|kafka):[/\\]*/gi;
+
 /**
- * The user part after a scheme that a setting address can use, followed by any short run of slashes or backslashes
- * other than the `//***@` already masked (`http:u:p@host`, `http:/u:p@host`, `http:\\\u:p@host`). Both runs are capped
- * so a long value with many scheme names stays fast; no real address comes near the caps. The scheme may sit inside a
- * longer word (`xhttp:`), which can hide more than needed and is safe.
+ * Masks the user part after each scheme (`http:u:p@host`, `http:\\\u:p@host`, any number of slashes or backslashes,
+ * any length): everything from the end of the slashes to the last `@` before the next `/` or `\`. One pass from left
+ * to right, so a long value stays fast however many scheme names it holds. The scheme may sit inside a longer word
+ * (`xhttp:`), which can hide more than needed and is safe.
  */
-const URL_SCHEME_USER_PART =
-  /((?:jdbc:)?(?:https?|wss?|s?ftps?|ssh|git|postgres(?:ql)?|mysql|mssql|sqlserver|mongodb(?:\+srv)?|rediss?|amqps?|smtps?|imaps?|ldaps?|nats|kafka)):(?![/\\]{0,8}\*\*\*@)([/\\]{0,8})[^/\\]{0,2048}@/gi;
+function maskAfterSchemes(text: string): string {
+  const starts = [...text.matchAll(URL_SCHEME_PREFIX)].map((match) => match.index + match[0].length);
+  if (starts.length === 0) return text;
+  const ranges: Array<[number, number]> = [];
+  let next = 0;
+  let open = -1;
+  let lastAt = -1;
+  const close = (): void => {
+    if (open !== -1 && lastAt > open) ranges.push([open, lastAt]);
+    open = -1;
+    lastAt = -1;
+  };
+  for (let index = 0; index <= text.length; index += 1) {
+    if (next < starts.length && starts[next] === index) {
+      close();
+      open = index;
+      while ((starts[next] ?? Number.POSITIVE_INFINITY) <= index) next += 1;
+    }
+    const char = text[index];
+    if (index === text.length || char === '/' || char === '\\') close();
+    else if (char === '@' && open !== -1) lastAt = index;
+  }
+  let out = '';
+  let from = 0;
+  for (const [start, end] of ranges) {
+    out += `${text.slice(from, start)}${MASKED_USERINFO}`;
+    from = end;
+  }
+  return out + text.slice(from);
+}
+
+/** A file path (`/work/@acme/widget`, `./x`, `~/x`, `C:\\work\\@acme`) holds no user name or password. */
+function looksLikePath(value: string): boolean {
+  return /^(?:[/~]|\.{1,2}[/\\]|[A-Za-z]:[/\\])/.test(value);
+}
 
 function maskOneUrl(value: string): string {
   // A piece with no `:` or `/` can neither parse as an address nor hold a user name and password before its `@`.
@@ -218,6 +253,7 @@ function maskOneUrl(value: string): string {
     url.password = '';
     return hrefAsWritten(url, bare);
   }
+  if (looksLikePath(written)) return value;
   const lastAt = written.lastIndexOf('@');
   return /[:/]/.test(written.slice(0, lastAt)) ? `${MASKED_USERINFO}${written.slice(lastAt)}` : value;
 }

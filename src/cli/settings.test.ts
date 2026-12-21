@@ -100,9 +100,24 @@ describe('maskUrlCredentials', () => {
     }
   });
 
+  it('should hide a user part of any length after any number of slashes or backslashes', () => {
+    for (const value of [`http:u:${'x'.repeat(2100)} y@host.example`, `http:${'\\\\'.repeat(9)}u:SE CRET@host.example`, 'http:u:p@ss@host.example/x']) {
+      const shown = maskUrlCredentials(value);
+      expect(shown).not.toMatch(/xxxx|SE|CRET|p@ss/);
+      expect(shown).toContain('***@host.example');
+    }
+  });
+
+  it('should leave file paths that hold an @ as written', () => {
+    for (const value of ['/work/@acme/widget', './vendor/@acme/widget', '~/src/@acme/widget', 'C:\\work\\@acme\\widget', 'D:/work/@acme']) {
+      expect(maskUrlCredentials(value)).toBe(value);
+    }
+  });
+
   it('should mask a long value quickly', () => {
     const started = Date.now();
     maskUrlCredentials(`${'http:'.repeat(200_000)} http://h.example/@`);
+    maskUrlCredentials(`${'http:u'.repeat(200_000)}@`);
     maskUrlCredentials(',@'.repeat(500_000));
     maskUrlCredentials(' @'.repeat(500_000));
     expect(Date.now() - started).toBeLessThan(3000);
