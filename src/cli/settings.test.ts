@@ -53,6 +53,26 @@ describe('validateValue', () => {
 });
 
 describe('maskUrlCredentials', () => {
+  it('should hide the user part of every address when a value holds more than one', () => {
+    const cases: Array<[string, string]> = [
+      ['https://u:SECRET@a.acme-widgets.example/v1,https://u2:SECRET2@b.acme-widgets.example', 'https://***@a.acme-widgets.example/v1,https://***@b.acme-widgets.example'],
+      ['https://ok.acme-widgets.example/v1 https://u2:SECRET2@b.acme-widgets.example', 'https://ok.acme-widgets.example/v1 https://***@b.acme-widgets.example'],
+      ['http://a@b.example/ http://u:SECRET@c.example', 'http://***@b.example/ http://***@c.example'],
+      ['http://a@b.example\nhttp://u:SECRET@c.example', 'http://***@b.example\nhttp://***@c.example'],
+      ['http://u:SECRET@a.example,http://u2:SECRET2@b.example', 'http://***@a.example,http://***@b.example'],
+    ];
+    for (const [value, shown] of cases) {
+      expect(maskUrlCredentials(value)).toBe(shown);
+      expect(maskUrlCredentials(value)).not.toMatch(/SECRET/);
+    }
+  });
+
+  it('should hide the user part of an address packed into the path of another', () => {
+    const shown = maskUrlCredentials('http://ok.example/x/http://u:SECRET@c.example');
+    expect(shown).not.toMatch(/SECRET/);
+    expect(shown).toContain('//***@c.example');
+  });
+
   it('should hide user and password when a URL carries them', () => {
     expect(maskUrlCredentials('https://user:pw@host.example/v1')).toBe('https://***@host.example/v1');
   });

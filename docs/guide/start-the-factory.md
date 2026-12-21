@@ -38,7 +38,7 @@ The same checks exist as commands. Each one starts with `npm run factory --`:
 |---|---|
 | `doctor` | Runs the same checks as the Doctor screen. Exit code 1 means a required check failed. |
 | `config check` | Checks the settings the gateway would see, with the shell on top of the file. Each problem has a Fix line. |
-| `config show` | Lists every setting with its value, where the value came from (`shell`, `file` or `default`), and whether it is required. A secret only shows `set` or `not set`. The user name and password in a web address (`https://user:password@host`) show as `***` here, in what `config set` prints, and on the console's Setup page. |
+| `config show` | Lists every setting with its value, where the value came from (`shell`, `file` or `default`), and whether it is required. A secret only shows `set` or `not set`. The user name and password in a web address (`https://user:password@host`) show as `***` here, in what `config set` prints, and on the console's Setup page, for every address in the value. |
 | `config set KEY=VALUE` | Saves one non-secret setting into the settings file. It refuses a secret or a bad value. |
 | `config unset KEY` | Removes one non-secret setting from the settings file. |
 | `config init` | Writes a starter settings file. If the file exists it refuses, unless you add `--force`, which keeps the old file as `<file>.bak`. |

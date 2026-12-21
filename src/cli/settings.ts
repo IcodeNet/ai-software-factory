@@ -176,9 +176,23 @@ const MASKED_USERINFO = '***';
  * shown. The URL is read the way a browser reads it (`new URL()`): the user part ends at the last `@` before the host,
  * and `http:user:pass@host` without `//` counts. A value with an `@` that is not such a URL keeps only what follows its
  * last `@` when the text before it holds a `:` or `/`, since that text may be a user name and password; an email
- * address such as `bot@acme-widgets.example` has neither and is shown as written.
+ * address such as `bot@acme-widgets.example` has neither and is shown as written. A value that holds several addresses
+ * has each one masked.
  */
 export function maskUrlCredentials(value: string): string {
+  if (!value.includes('@')) return value;
+  // A value can hold several addresses (a list split by commas, spaces or line breaks). `new URL()` would read the
+  // later ones as part of the first one's host or path, so each piece is masked on its own.
+  const masked = value
+    .split(/([\s,;]+)/)
+    .map((piece, index) => (index % 2 === 1 ? piece : maskOneUrl(piece)))
+    .join('');
+  // A second address packed into a path (`https://a.example/https://u:p@b.example`) is still one piece, so every
+  // `//user:pass@` left anywhere is masked as well; `//***@` stays as it is.
+  return masked.replace(/\/\/[^/\s]*@/g, `//${MASKED_USERINFO}@`);
+}
+
+function maskOneUrl(value: string): string {
   if (!value.includes('@')) return value;
   const written = value.trim();
   const url = parsedUrl(written);
