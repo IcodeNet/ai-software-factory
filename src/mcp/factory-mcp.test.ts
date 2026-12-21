@@ -205,7 +205,7 @@ describe.each(ERAS)('factory MCP server gateway address, protocol revision $name
     const result = await callWith(`http://127.0.0.1:${standIn.port}/?token=planted-marker`);
     await standIn.close();
 
-    expect([result.isError, textOf(result), standIn.paths]).toEqual([true, `The gateway answered 404 with something that is not JSON.\nFix: curl -s http://127.0.0.1:${standIn.port}/healthz   # check that GATEWAY_URL points at the factory gateway`, ['/inbox']]);
+    expect([result.isError, textOf(result), standIn.paths]).toEqual([true, `The gateway answered 404 with something that is not JSON.\nFix: curl -s 'http://127.0.0.1:${standIn.port}/healthz'   # check that GATEWAY_URL points at the factory gateway`, ['/inbox']]);
   });
 
   it('should keep the path prefix and drop the user part and fragment when GATEWAY_URL holds them', async () => {
@@ -214,7 +214,16 @@ describe.each(ERAS)('factory MCP server gateway address, protocol revision $name
     const result = await callWith(`http://acme-user:planted-password-marker@127.0.0.1:${standIn.port}/factory/?token=planted-marker#frag`);
     await standIn.close();
 
-    expect([textOf(result).split('\n')[1], standIn.paths]).toEqual([`Fix: curl -s http://127.0.0.1:${standIn.port}/factory/healthz   # check that GATEWAY_URL points at the factory gateway`, ['/factory/inbox']]);
+    expect([textOf(result).split('\n')[1], standIn.paths]).toEqual([`Fix: curl -s 'http://127.0.0.1:${standIn.port}/factory/healthz'   # check that GATEWAY_URL points at the factory gateway`, ['/factory/inbox']]);
+  });
+
+  it('should single-quote the Fix line address so copying it never runs shell syntax from GATEWAY_URL', async () => {
+    const standIn = await startHtmlStandIn();
+
+    const result = await callWith(`http://127.0.0.1:${standIn.port}/$(whoami)/`);
+    await standIn.close();
+
+    expect(textOf(result).split('\n')[1]).toBe(`Fix: curl -s 'http://127.0.0.1:${standIn.port}/$(whoami)/healthz'   # check that GATEWAY_URL points at the factory gateway`);
   });
 
   it('should ask the gateway for the route query under the path prefix when metrics_summary gets days', async () => {

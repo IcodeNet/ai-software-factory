@@ -11,6 +11,11 @@ import { MAX_METRIC_DAYS } from '../metrics/summary';
 import { DEFAULT_TOOL_CALLS_PER_MINUTE, createRateLimiter } from './rate-limit';
 import { safeGatewayError, withoutUserinfo } from './safe-text';
 
+/** Text wrapped in single quotes for a POSIX shell, so a copied command never runs `$(...)` or backticks from it. */
+function shellQuoted(text: string): string {
+  return `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
 /** The gateway's own page cap for `/jobs`; a job older than the newest 200 is not found. */
 export const JOB_SEARCH_LIMIT = 200;
 const TIMEOUT_MS = 10_000;
@@ -54,7 +59,7 @@ async function readGateway(options: FactoryMcpOptions, route: string): Promise<{
   try {
     body = await response.json();
   } catch {
-    return { ok: false, result: failure(`The gateway answered ${response.status} with something that is not JSON.`, `curl -s ${withoutUserinfo(gatewayRequestUrl(options.gatewayUrl, '/healthz'))}   # check that GATEWAY_URL points at the factory gateway`) };
+    return { ok: false, result: failure(`The gateway answered ${response.status} with something that is not JSON.`, `curl -s ${shellQuoted(withoutUserinfo(gatewayRequestUrl(options.gatewayUrl, '/healthz')))}   # check that GATEWAY_URL points at the factory gateway`) };
   }
   if (response.ok) return { ok: true, body };
   if (response.status === 401) return { ok: false, result: failure('The gateway refused the read token (401): this server and the gateway hold different EVENTS_READ_TOKEN values.', 'export the gateway\'s EVENTS_READ_TOKEN in the shell or .env this server reads, then restart your chat app') };
