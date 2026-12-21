@@ -208,6 +208,56 @@ describe('configSet', () => {
     expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
   });
 
+  it('should say the shell value stays in use until it is unset when the stored value is written again while the shell sets another', () => {
+    const context = makeMockCliContext({ env: { PORT: '3000' } });
+    fs.writeFileSync(context.envFile, 'PORT=4000\n');
+
+    const result = configSet(context, 'PORT=4000');
+
+    expect([result.data.changed, result.data.kept]).toEqual([false, undefined]);
+    expect(formatText(result)).toBe(`unchanged PORT=4000 in ${context.envFile}; the value set in the shell is the one in use until you run \`unset PORT\` in that shell`);
+  });
+
+  it('should name the shell in the Fix line when the shell sets the key to a blank value', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: '  ' } });
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example/v1');
+
+    expect(result.problems[0]?.fix).toBe('type the whole value, including the hidden parts, or leave DECISION_URL as it is; the value set in the shell is the one in use until you run `unset DECISION_URL` in that shell');
+  });
+
+  it('should name the factory definition when a blank shell value lets it fill the key a plain write sets', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', MODEL_LOW_URL: '' } });
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","models":{"low":{"url":"https://models.acme-widgets.example/v1"}}}');
+
+    const result = configSet(context, 'MODEL_LOW_URL=https://models.acme-widgets.example/v3');
+
+    expect([result.data.shellInUse, result.data.inUseFrom]).toEqual([true, 'definition']);
+    expect(formatText(result)).toBe(`set MODEL_LOW_URL=https://models.acme-widgets.example/v3 in ${context.envFile}; the shell sets MODEL_LOW_URL to an empty value, so the factory definition's value is the one in use until you run \`unset MODEL_LOW_URL\` in that shell`);
+  });
+
+  it('should name the factory definition in the Fix line when a blank shell value lets it fill the key', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', MODEL_LOW_URL: '' } });
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","models":{"low":{"url":"https://models.acme-widgets.example/v1"}}}');
+    fs.writeFileSync(context.envFile, 'MODEL_LOW_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+
+    const result = configSet(context, 'MODEL_LOW_URL=https://***@other.acme-widgets.example/v1');
+
+    expect(result.problems[0]?.fix).toBe("type the whole value, including the hidden parts, or leave MODEL_LOW_URL as it is; the shell sets MODEL_LOW_URL to an empty value, so the factory definition's value is the one in use until you run `unset MODEL_LOW_URL` in that shell");
+  });
+
+  it('should say the file is left as it is and name the factory definition when the file line\'s shown value is sent back under a blank shell value', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', MODEL_LOW_URL: '' } });
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","models":{"low":{"url":"https://models.acme-widgets.example/v1"}}}');
+    fs.writeFileSync(context.envFile, 'MODEL_LOW_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+
+    const result = configSet(context, 'MODEL_LOW_URL=https://***@file.acme-widgets.example/v1');
+
+    expect(formatText(result)).toBe(`unchanged MODEL_LOW_URL=https://***@file.acme-widgets.example/v1 in ${context.envFile}; the file is left as it is, and the shell sets MODEL_LOW_URL to an empty value, so the factory definition's value is the one in use`);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('MODEL_LOW_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+  });
+
   it('should keep the file Fix line without the shell clause when no shell value is set', () => {
     const context = makeMockCliContext();
     fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');

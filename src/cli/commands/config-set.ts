@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { contextEnv, readEnvFile, removeLine, upsertLine, writeFileAtomic } from '../env-file';
+import { contextEnv, readEnvFile, removeLine, settingsLayers, upsertLine, writeFileAtomic } from '../env-file';
 import { secretFix, secretWhere } from '../fixes';
 import { MASKED_USERINFO } from '../../mcp/safe-text';
 import { findSetting, looksSecretByName, maskUrlCredentials } from '../settings';
@@ -15,6 +15,10 @@ export interface ConfigSetData {
   refused: boolean;
   /** Set when the shell sets another value, which stays in use: the value sent is only the file line's shown form, or it is written to a file the shell outranks. */
   shellInUse?: boolean;
+  /** Set with shellInUse when the shell's value is blank and the factory definition fills the key, so the definition's value is the one in use. */
+  inUseFrom?: 'definition';
+  /** Set when nothing was written because the value sent is the shown form of a current value; `changed` alone cannot say so, as a write of the stored value is unchanged too. */
+  kept?: boolean;
 }
 
 function refuseSecret(command: string, path: string, key: string): CommandResult<ConfigSetData> {
@@ -36,7 +40,7 @@ interface Candidate {
  * `***` while a shown value holds one is refused, wherever the `***` stands: `***@`, `?***`, `#***` and the bare `***`
  * over the rest of a cut query all mark hidden text, so the mask is never written over the hidden parts.
  */
-function shownValueSentBack(key: string, value: string, candidates: readonly Candidate[]): { action: 'keep'; shellInUse: boolean } | { action: 'refuse'; source: HiddenSource } | undefined {
+function shownValueSentBack(key: string, value: string, candidates: readonly Candidate[]): { action: 'keep'; fileLineOnly: boolean } | { action: 'refuse'; source: HiddenSource } | undefined {
   const masked = candidates.flatMap((candidate) => {
     if (candidate.raw === undefined) return [];
     const shown = maskUrlCredentials(candidate.raw, key);
@@ -46,7 +50,7 @@ function shownValueSentBack(key: string, value: string, candidates: readonly Can
   // Each candidate's shown form counts, a stable one too, so the shell's own `https://***@shell.example` sent back changes nothing.
   const shownMatch = value.includes(MASKED_USERINFO) ? candidates.find((candidate) => candidate.raw !== undefined && maskUrlCredentials(candidate.raw, key) === value) : undefined;
   // The value in use is checked first, so a match on a later candidate means the value sent is only the file line's shown form.
-  if (shownMatch !== undefined) return { action: 'keep', shellInUse: shownMatch !== candidates[0] && candidates[0]?.source === 'shell' };
+  if (shownMatch !== undefined) return { action: 'keep', fileLineOnly: shownMatch !== candidates[0] };
   if (!value.includes(MASKED_USERINFO) && candidates.some((candidate) => candidate.raw === value)) return undefined;
   const holder = masked.find((candidate) => candidate.shown.includes(MASKED_USERINFO));
   return holder !== undefined && value.includes(MASKED_USERINFO) ? { action: 'refuse', source: holder.source } : undefined;
@@ -63,13 +67,38 @@ function candidatesFor(context: CliContext, key: string, stored: string | undefi
   ];
 }
 
-/** The clause both a plain write and a refusal add while the shell outranks the settings file. */
-export const shellInUseClause = (key: string): string => `the value set in the shell is the one in use until you run \`unset ${key}\` in that shell`;
+type ShellOutrank = 'shell' | 'definition';
 
-function hiddenFix(key: string, source: HiddenSource, shellInUse: boolean): string {
+/**
+ * Whether the shell hides the settings file line for this key. Even a blank shell value does (`effectiveEnv`), and
+ * then the factory definition fills the key when it names it, so its value is the one in use.
+ */
+function shellOutranks(context: CliContext, key: string): ShellOutrank | undefined {
+  const shell = context.env[key];
+  if (shell === undefined) return undefined;
+  if (shell.trim() !== '') return 'shell';
+  const layer = settingsLayers(context.envFile, context.env, context.cwd);
+  return layer.state === 'loaded' && layer.applied.includes(key) ? 'definition' : 'shell';
+}
+
+const inUseText = (key: string, from: ShellOutrank | undefined): string =>
+  from === 'definition' ? `the shell sets ${key} to an empty value, so the factory definition's value is the one in use` : 'the value set in the shell is the one in use';
+
+/** The clause a plain write and a refusal add while the shell hides the settings file line. */
+export const shellInUseClause = (key: string, from?: ShellOutrank): string => `${inUseText(key, from)} until you run \`unset ${key}\` in that shell`;
+
+/** The clause for a shown value sent back that leaves the file alone while the shell hides its line. */
+export const shellKeptClause = (key: string, from?: ShellOutrank): string => `the file is left as it is, and ${inUseText(key, from)}`;
+
+function hiddenFix(key: string, source: HiddenSource, outrank: ShellOutrank | undefined): string {
   if (source === 'shell') return `the value in use is set in the shell; change it there, or run \`unset ${key}\` first and then type the whole value`;
-  if (source === 'definition') return `the value in use comes from the factory definition (the FACTORY_DEFINITION file); change it there, or type the whole value, including the hidden parts`;
-  return `type the whole value, including the hidden parts, or leave ${key} as it is${shellInUse ? `; ${shellInUseClause(key)}` : ''}`;
+  const fix = source === 'definition' ? 'the value in use comes from the factory definition (the FACTORY_DEFINITION file); change it there, or type the whole value, including the hidden parts' : `type the whole value, including the hidden parts, or leave ${key} as it is`;
+  return outrank === undefined ? fix : `${fix}; ${shellInUseClause(key, outrank)}`;
+}
+
+function shellFields(outrank: ShellOutrank | undefined): Pick<ConfigSetData, 'shellInUse' | 'inUseFrom'> {
+  if (outrank === undefined) return {};
+  return outrank === 'definition' ? { shellInUse: true, inUseFrom: 'definition' } : { shellInUse: true };
 }
 
 export function configSet(context: CliContext, pair: string): CommandResult<ConfigSetData> {
@@ -82,13 +111,16 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
     const storedValue = before.error === undefined ? before.values[key] : undefined;
     const candidates = candidatesFor(context, key, storedValue);
     const sentBack = shownValueSentBack(key, value, candidates);
-    if (sentBack?.action === 'keep') return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value, changed: false, refused: false, ...(sentBack.shellInUse ? { shellInUse: true } : {}) }, problems: [] };
+    if (sentBack?.action === 'keep') {
+      const outrank = sentBack.fileLineOnly ? shellOutranks(context, key) : undefined;
+      return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value, changed: false, refused: false, kept: true, ...shellFields(outrank) }, problems: [] };
+    }
     if (sentBack?.action === 'refuse') {
       return {
         command: 'config set',
         exitCode: 1,
         data: { path: context.envFile, key, changed: false, refused: true },
-        problems: [{ key, message: `${key} still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)`, fix: hiddenFix(key, sentBack.source, candidates[0]?.source === 'shell') }],
+        problems: [{ key, message: `${key} still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)`, fix: hiddenFix(key, sentBack.source, shellOutranks(context, key)) }],
       };
     }
   }
@@ -99,10 +131,8 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
   const stored = current.values[key];
   const text = current.exists ? fs.readFileSync(context.envFile, 'utf8') : '';
   writeFileAtomic(context.envFile, upsertLine(text, key, value));
-  // Even an empty shell value outranks the file, so the line just written has no effect while the shell sets another.
-  const shell = context.env[key];
-  const shellInUse = shell !== undefined && shell !== value;
-  return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: maskUrlCredentials(value, key), changed: stored !== value, refused: false, ...(shellInUse ? { shellInUse: true } : {}) }, problems: [] };
+  const outrank = context.env[key] === value ? undefined : shellOutranks(context, key);
+  return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: maskUrlCredentials(value, key), changed: stored !== value, refused: false, ...shellFields(outrank) }, problems: [] };
 }
 
 /** Unknown keys may be removed so a stale line can be cleaned up; secrets are refused like `set`. */
