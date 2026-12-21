@@ -228,6 +228,14 @@ describe('monitor', () => {
     expect(response.body.error).toBe('gateway at http://127.0.0.1:3000 did not answer');
   });
 
+  it('should send the monitor request without the user name and password when GATEWAY_URL holds them', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } }));
+
+    await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl, gatewayUrl: 'http://acme-user:planted-marker@127.0.0.1:3000/factory?token=planted-marker' })).get('/api/monitor/runs?limit=5').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://127.0.0.1:3000/factory/runs?limit=5');
+  });
+
   it('should answer 400 and skip the gateway when the run id has a slash', async () => {
     const fetchImpl = vi.fn<typeof fetch>();
 
@@ -306,6 +314,22 @@ describe('GET /api/status', () => {
     const response = await request(makeApp({ fetchImpl, gatewayUrl: 'http://acme-user:planted-marker@127.0.0.1:3000/?token=planted-marker' })).get('/api/status').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect(response.body).toEqual({ gateway: 'up', gatewayUrl: 'http://127.0.0.1:3000/' });
+  });
+
+  it('should probe the health route without the user name, password or query when GATEWAY_URL holds them', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('ok', { status: 200 }));
+
+    await request(makeApp({ fetchImpl, gatewayUrl: 'http://acme-user:planted-marker@127.0.0.1:3000/?token=planted-marker' })).get('/api/status').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://127.0.0.1:3000/healthz');
+  });
+
+  it('should probe the health route under the path prefix when GATEWAY_URL has one', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('ok', { status: 200 }));
+
+    await request(makeApp({ fetchImpl, gatewayUrl: 'http://gateway.acme.example/factory/' })).get('/api/status').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://gateway.acme.example/factory/healthz');
   });
 
   it('should refuse the request without the ui token', async () => {

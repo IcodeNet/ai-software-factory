@@ -1,6 +1,6 @@
 import { AGENT_RUNNERS, ConfigError, DECISION_PROVIDERS, MODEL_PROVIDERS, loadConfig } from '../config/env';
 import { SETTING_META, type SettingType } from './settings-meta';
-import { bareHost, hrefAsWritten, parsedUrl } from '../mcp/safe-text';
+import { bareHost, hrefAsWritten, MASKED_USERINFO, maskLeftovers, parsedUrl } from '../mcp/safe-text';
 
 export interface Setting {
   name: string;
@@ -169,8 +169,6 @@ export function validateValue(name: string, value: string): string | undefined {
   return issue?.slice(issue.indexOf(':') + 1).trim();
 }
 
-const MASKED_USERINFO = '***';
-
 /**
  * The value with the user name and password of a URL (`https://user:pass@host`) shown as `***`, wherever a value is
  * shown. The URL is read the way a browser reads it (`new URL()`): the user part ends at the last `@` before the host,
@@ -189,16 +187,8 @@ export function maskUrlCredentials(value: string): string {
     .split(/([\s,;]+)/)
     .map((piece, index) => (index % 2 === 1 ? piece : maskOneUrl(piece)))
     .join('');
-  // Whatever is left: an address packed into another's path, or a password cut in two by the split. Everything from a
-  // `//` to the last `@` before the next `/` is masked, across blank space, and so is the user part of an address
-  // written with any other run of slashes or backslashes (`http:u:p@host`, `http:/u:p@host`, `http:\\\u:p@host`).
-  // `***@` stays as it is.
-  // This can hide more than the user part, which is safe.
+  // Whatever is left: an address packed into another's path, or a password cut in two by the split.
   return maskLeftovers(pieces);
-}
-
-function maskLeftovers(text: string): string {
-  return maskAfterSchemes(text.replace(/\/\/[^/]*@/g, `//${MASKED_USERINFO}@`));
 }
 
 /** The schemes after which `new URL()` skips any run of slashes or backslashes, and ends the user part at a `\` too. */
@@ -210,47 +200,6 @@ function maskLeadingUserPart(value: string): string {
   if (url === undefined || (url.username === '' && url.password === '')) return value;
   const userPart = SPECIAL_SCHEMES.has(url.protocol) ? /^([^:]*:[/\\\t\n\r]*)[^/\\?#]*@/ : /^([^:]*:[/\t\n\r]*)[^/?#]*@/;
   return value.replace(userPart, `$1${MASKED_USERINFO}@`);
-}
-
-/** A scheme that a setting address can use, with the run of slashes or backslashes after it, of any length. */
-const URL_SCHEME_PREFIX =
-  /(?:jdbc:)?(?:https?|wss?|s?ftps?|ssh|git|postgres(?:ql)?|mysql|mssql|sqlserver|mongodb(?:\+srv)?|rediss?|amqps?|smtps?|imaps?|ldaps?|nats|kafka):[/\\]*/gi;
-
-/**
- * Masks the user part after each scheme (`http:u:p@host`, `http:\\\u:p@host`, any number of slashes or backslashes,
- * any length): everything from the end of the slashes to the last `@` before the next `/` or `\`. One pass from left
- * to right, so a long value stays fast however many scheme names it holds. The scheme may sit inside a longer word
- * (`xhttp:`), which can hide more than needed and is safe.
- */
-function maskAfterSchemes(text: string): string {
-  const starts = [...text.matchAll(URL_SCHEME_PREFIX)].map((match) => match.index + match[0].length);
-  if (starts.length === 0) return text;
-  const ranges: Array<[number, number]> = [];
-  let next = 0;
-  let open = -1;
-  let lastAt = -1;
-  const close = (): void => {
-    if (open !== -1 && lastAt > open) ranges.push([open, lastAt]);
-    open = -1;
-    lastAt = -1;
-  };
-  for (let index = 0; index <= text.length; index += 1) {
-    if (next < starts.length && starts[next] === index) {
-      close();
-      open = index;
-      while ((starts[next] ?? Number.POSITIVE_INFINITY) <= index) next += 1;
-    }
-    const char = text[index];
-    if (index === text.length || char === '/' || char === '\\') close();
-    else if (char === '@' && open !== -1) lastAt = index;
-  }
-  let out = '';
-  let from = 0;
-  for (const [start, end] of ranges) {
-    out += `${text.slice(from, start)}${MASKED_USERINFO}`;
-    from = end;
-  }
-  return out + text.slice(from);
 }
 
 /** A file path (`/work/@acme/widget`, `./x`, `~/x`, `C:\\work\\@acme`) holds no user name or password. */

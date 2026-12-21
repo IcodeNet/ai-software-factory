@@ -53,6 +53,30 @@ describe('withoutUserinfo', () => {
     expect(withoutUserinfo('http://acme%40user:planted%3Amarker@127.0.0.1:3000/')).toBe('http://127.0.0.1:3000/');
   });
 
+  it('should hide the user part of a second address when it is packed into the path after blank space', () => {
+    expect(withoutUserinfo('http://ok.example/x http://acme-user:planted-marker@host.example')).toBe('http://ok.example/x%20http://***@host.example');
+  });
+
+  it('should hide the user part of a second address when it is packed into the path after a comma', () => {
+    expect(withoutUserinfo('http://ok.example/x,http://acme-user:planted-marker@host.example/y')).toBe('http://ok.example/x,http://***@host.example/y');
+  });
+
+  it('should hide the user part of a second address when it is written without // in the path', () => {
+    expect(withoutUserinfo('http://ok.example/x,http:acme-user:planted-marker@host.example')).toBe('http://ok.example/x,http:***@host.example');
+  });
+
+  it('should keep the address without a trailing slash when it has a fragment after a bare host', () => {
+    expect(withoutUserinfo('http://127.0.0.1:3000#frag')).toBe('http://127.0.0.1:3000');
+  });
+
+  it('should keep the address without a trailing slash when it has a query after a bare host', () => {
+    expect(withoutUserinfo('http://127.0.0.1:3000?token=planted-marker')).toBe('http://127.0.0.1:3000');
+  });
+
+  it('should keep the slash after the host when the person wrote one before the fragment', () => {
+    expect(withoutUserinfo('http://127.0.0.1:3000/#frag')).toBe('http://127.0.0.1:3000/');
+  });
+
   it('should not show the address at all when it does not parse as a URL', () => {
     expect([withoutUserinfo('acme-user:planted-marker@127.0.0.1:3000'), withoutUserinfo('http://acme-user:planted-marker@'), withoutUserinfo('')]).toEqual([UNPARSED_ADDRESS, UNPARSED_ADDRESS, UNPARSED_ADDRESS]);
   });

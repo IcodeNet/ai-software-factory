@@ -21,6 +21,7 @@ import { listSettings, maskUrlCredentials } from '../cli/settings';
 import type { CliContext, CommandResult } from '../cli/types';
 import { secretsMatch } from '../lib/secret-compare';
 import { withoutUserinfo } from '../mcp/safe-text';
+import { gatewayRequestUrl } from './gateway-url';
 import { RUN_ID_PATTERN } from '../ports/run-event';
 
 export const DEFAULT_UI_PORT = 4317;
@@ -279,21 +280,19 @@ function requireUiReadToken(options: ProxyOptions, screen: string): express.Requ
 
 function monitorRouter(options: ProxyOptions): express.Router {
   const router = express.Router();
-  const base = options.gatewayUrl.replace(/\/$/, '');
-
   router.use(requireUiReadToken(options, 'monitor'));
 
-  const fetchUpstream = (url: string, req: Request, extraSignal?: AbortSignal): Promise<globalThis.Response> => {
+  const fetchUpstream = (route: string, req: Request, extraSignal?: AbortSignal): Promise<globalThis.Response> => {
     const token = readToken(options.envFile, options.env) ?? '';
     const lastEventId = req.headers['last-event-id'];
     const signal = extraSignal === undefined ? AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) : AbortSignal.any([AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS), extraSignal]);
-    return options.fetchImpl(url, { headers: upstreamHeaders(token, typeof lastEventId === 'string' ? lastEventId : undefined), signal });
+    return options.fetchImpl(gatewayRequestUrl(options.gatewayUrl, route), { headers: upstreamHeaders(token, typeof lastEventId === 'string' ? lastEventId : undefined), signal });
   };
 
   router.get('/runs', async (req, res) => {
     const limit = typeof req.query.limit === 'string' && /^\d{1,4}$/.test(req.query.limit) ? `?limit=${req.query.limit}` : '';
     try {
-      await relayJson(res, await fetchUpstream(`${base}/runs${limit}`, req));
+      await relayJson(res, await fetchUpstream(`/runs${limit}`, req));
     } catch {
       gatewayUnreachable(res, options.gatewayUrl);
     }
@@ -305,7 +304,7 @@ function monitorRouter(options: ProxyOptions): express.Router {
     if (typeof req.query.state === 'string' && /^[a-z]{1,16}$/.test(req.query.state)) params.set('state', req.query.state);
     const query = params.size === 0 ? '' : `?${params.toString()}`;
     try {
-      await relayJson(res, await fetchUpstream(`${base}/jobs${query}`, req));
+      await relayJson(res, await fetchUpstream(`/jobs${query}`, req));
     } catch {
       gatewayUnreachable(res, options.gatewayUrl);
     }
@@ -314,7 +313,7 @@ function monitorRouter(options: ProxyOptions): express.Router {
   router.get('/scans', async (req, res) => {
     const limit = typeof req.query.limit === 'string' && /^\d{1,4}$/.test(req.query.limit) ? `?limit=${req.query.limit}` : '';
     try {
-      await relayJson(res, await fetchUpstream(`${base}/scans${limit}`, req));
+      await relayJson(res, await fetchUpstream(`/scans${limit}`, req));
     } catch {
       gatewayUnreachable(res, options.gatewayUrl);
     }
@@ -323,7 +322,7 @@ function monitorRouter(options: ProxyOptions): express.Router {
   router.get('/metrics/summary', async (req, res) => {
     const days = typeof req.query.days === 'string' && /^\d{1,3}$/.test(req.query.days) ? `?days=${req.query.days}` : '';
     try {
-      await relayJson(res, await fetchUpstream(`${base}/metrics/summary${days}`, req));
+      await relayJson(res, await fetchUpstream(`/metrics/summary${days}`, req));
     } catch {
       gatewayUnreachable(res, options.gatewayUrl);
     }
@@ -331,7 +330,7 @@ function monitorRouter(options: ProxyOptions): express.Router {
 
   router.get('/inbox', async (req, res) => {
     try {
-      await relayJson(res, await fetchUpstream(`${base}/inbox`, req));
+      await relayJson(res, await fetchUpstream(`/inbox`, req));
     } catch {
       gatewayUnreachable(res, options.gatewayUrl);
     }
@@ -343,7 +342,7 @@ function monitorRouter(options: ProxyOptions): express.Router {
       return;
     }
     try {
-      await relayJson(res, await fetchUpstream(`${base}/runs/${encodeURIComponent(req.params.id)}`, req));
+      await relayJson(res, await fetchUpstream(`/runs/${encodeURIComponent(req.params.id)}`, req));
     } catch {
       gatewayUnreachable(res, options.gatewayUrl);
     }
@@ -360,7 +359,7 @@ function monitorRouter(options: ProxyOptions): express.Router {
     req.on('close', () => closed.abort());
     let upstream: globalThis.Response;
     try {
-      upstream = await fetchUpstream(`${base}/events`, req, closed.signal);
+      upstream = await fetchUpstream(`/events`, req, closed.signal);
     } catch {
       if (!res.headersSent) gatewayUnreachable(res, options.gatewayUrl);
       return;
@@ -391,7 +390,6 @@ function monitorRouter(options: ProxyOptions): express.Router {
 /** The gateway's `/cost/summary` sits behind the read token, so the Cost screen sends it the same way the Monitor does. */
 function costProxyRouter(options: ProxyOptions): express.Router {
   const router = express.Router();
-  const base = options.gatewayUrl.replace(/\/$/, '');
   router.use(requireUiReadToken(options, 'cost screen'));
   router.get('/summary', async (req, res) => {
     const query = new URLSearchParams();
@@ -399,7 +397,7 @@ function costProxyRouter(options: ProxyOptions): express.Router {
     if (typeof req.query.days === 'string') query.set('days', req.query.days);
     const token = readToken(options.envFile, options.env) ?? '';
     try {
-      await relayJson(res, await options.fetchImpl(`${base}/cost/summary?${query.toString()}`, { headers: upstreamHeaders(token, undefined), signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) }));
+      await relayJson(res, await options.fetchImpl(gatewayRequestUrl(options.gatewayUrl, `/cost/summary?${query.toString()}`), { headers: upstreamHeaders(token, undefined), signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) }));
     } catch {
       gatewayUnreachable(res, options.gatewayUrl);
     }
@@ -410,12 +408,11 @@ function costProxyRouter(options: ProxyOptions): express.Router {
 /** The gateway's `/pr-templates` sits behind the read token too, so the Setup picker sends it the same way. */
 function prTemplatesProxyRouter(options: ProxyOptions): express.Router {
   const router = express.Router();
-  const base = options.gatewayUrl.replace(/\/$/, '');
   router.use(requireUiReadToken(options, 'PR template picker'));
   router.get('/', async (_req, res) => {
     const token = readToken(options.envFile, options.env) ?? '';
     try {
-      await relayJson(res, await options.fetchImpl(`${base}/pr-templates`, { headers: upstreamHeaders(token, undefined), signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) }));
+      await relayJson(res, await options.fetchImpl(gatewayRequestUrl(options.gatewayUrl, '/pr-templates'), { headers: upstreamHeaders(token, undefined), signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) }));
     } catch {
       gatewayUnreachable(res, options.gatewayUrl);
     }
@@ -478,7 +475,7 @@ export function createUiApp(options: UiServerOptions): express.Express {
   app.get('/api/status', async (_req, res) => {
     const fetchImpl = options.fetchImpl ?? fetch;
     try {
-      const upstream = await fetchImpl(`${options.gatewayUrl.replace(/\/$/, '')}/healthz`, { signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) });
+      const upstream = await fetchImpl(gatewayRequestUrl(options.gatewayUrl, '/healthz'), { signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) });
       res.json({ gateway: upstream.ok ? 'up' : 'unhealthy', gatewayUrl: withoutUserinfo(options.gatewayUrl) });
     } catch {
       res.json({ gateway: 'down', gatewayUrl: withoutUserinfo(options.gatewayUrl) });
@@ -503,7 +500,7 @@ export function createUiApp(options: UiServerOptions): express.Express {
     }
     const fetchImpl = options.fetchImpl ?? fetch;
     try {
-      const upstream = await fetchImpl(`${options.gatewayUrl.replace(/\/$/, '')}/sources/generic-json`, {
+      const upstream = await fetchImpl(gatewayRequestUrl(options.gatewayUrl, '/sources/generic-json'), {
         method: 'POST',
         headers: { 'content-type': 'application/json', [SIGNATURE_HEADER]: built.signatureFor(secret) },
         body: built.raw,
@@ -545,7 +542,7 @@ export function createUiApp(options: UiServerOptions): express.Express {
     const fetchImpl = options.fetchImpl ?? fetch;
     const startPort = contextEnv(options.context).PORT ?? DEFAULT_GATEWAY_PORT;
     const collides = new URL(options.gatewayUrl).port === startPort;
-    const answers = collides && (await fetchImpl(`${options.gatewayUrl.replace(/\/$/, '')}/healthz`, { signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) }).then((upstream) => upstream.ok, () => false));
+    const answers = collides && (await Promise.resolve().then(() => fetchImpl(gatewayRequestUrl(options.gatewayUrl, '/healthz'), { signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) })).then((upstream) => upstream.ok, () => false));
     res.json({ services: services.list().map((service) => (service.id === 'gateway' && answers && (service.state === 'stopped' || service.state === 'exited') ? { id: service.id, state: 'external' as const } : service)) });
   });
   app.get('/api/services/:id/log', (req, res) => {
