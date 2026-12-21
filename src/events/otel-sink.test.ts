@@ -773,7 +773,7 @@ describe('a partly refused batch', () => {
 
 
 describe('plain http warning', () => {
-  const SECRET = 'sk-very-secret-value-123';
+  const SECRET = 'fake-collector-key-value-123';
   const WITH_KEY = { 'x-api-key': SECRET };
   const built = (endpoint: string, headers?: Record<string, string>) => {
     const log = logger();
@@ -793,11 +793,14 @@ describe('plain http warning', () => {
     ['an IPv6 address next to unique-local', 'http://[fe00::1]', '[fe00::1]'],
     ['an IPv6 address next to link-local', 'http://[fec0::1]', '[fec0::1]'],
     ['an IPv4-mapped public address', 'http://[::ffff:808:808]', '[::ffff:808:808]'],
+    ['a container service name', 'http://otel-collector:4318', 'otel-collector'],
+    ['the any-address 0.0.0.0', 'http://0.0.0.0:4318', '0.0.0.0'],
+    ['the shared provider range 100.64.0.0/10', 'http://100.64.0.1:4318', '100.64.0.1'],
   ])('should warn once, naming scheme and host only, for %s with headers', async (_label, endpoint, host) => {
     const { sink, log } = built(endpoint, WITH_KEY);
 
     expect(log.warn).toHaveBeenCalledTimes(1);
-    expect(log.warn.mock.calls[0]?.[0]).toEqual({ scheme: 'http', host });
+    expect(log.warn.mock.calls[0]).toEqual([{ scheme: 'http', host }, 'trace export sends headers that may carry credentials over plain http to a collector that is not on this machine or a private network, so they travel unencrypted; use an https endpoint']);
     await sink.close();
   });
 
@@ -811,6 +814,7 @@ describe('plain http warning', () => {
     ['IPv6 loopback', 'http://[::1]:4318'],
     ['IPv6 loopback written out', 'http://[0:0:0:0:0:0:0:1]:4318'],
     ['IPv4-mapped loopback', 'http://[::ffff:127.0.0.1]:4318'],
+    ['IPv4-mapped 10.0.0.1 written in hex', 'http://[::ffff:a00:1]:4318'],
     ['10.0.0.0/8', 'http://10.1.2.3:4318'],
     ['172.16.0.0/12 low edge', 'http://172.16.0.1'],
     ['172.16.0.0/12 high edge', 'http://172.31.255.255'],

@@ -173,7 +173,7 @@ export function createOtelSink(options: OtelSinkOptions): OtelSink {
   const exposedHost = Object.keys(options.headers ?? {}).length > 0 ? plainHttpHost(options.endpoint) : undefined;
   if (exposedHost !== undefined) {
     // Once, when the sink is built (one sink per process). Scheme and host only: never a header name or value, the path or a query.
-    logger.warn({ scheme: 'http', host: exposedHost }, 'trace export sends credential headers over plain http to a collector that is not on this machine or a private network, so they travel unencrypted; use an https endpoint');
+    logger.warn({ scheme: 'http', host: exposedHost }, 'trace export sends headers that may carry credentials over plain http to a collector that is not on this machine or a private network, so they travel unencrypted; use an https endpoint');
   }
   const send = options.fetch ?? fetch;
   const now = options.now ?? (() => new Date());

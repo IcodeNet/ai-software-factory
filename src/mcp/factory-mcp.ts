@@ -100,10 +100,11 @@ export function matchesJob(job: { id: string; key: string }, wanted: string): bo
 /**
  * How long a client may keep the tool list and the `server/discover` answer (revision 2026-07-28 only; a 2025-11-25
  * connection never carries these fields). The list is four fixed registrations that change only when the factory is
- * upgraded, and a chat app starts a new server process after an upgrade, so a client never holds a list across one.
- * One hour is long enough to save repeat requests and short enough to be safe if a long-lived client does outlast an
- * upgrade. `public` is accurate because the list does not depend on who asks: it is the same for every caller.
- * Review this whenever a tool is added or removed.
+ * upgraded. A chat app usually starts a new server process after an upgrade, but no test checks that, so a client may
+ * hold an old list across one. One hour is long enough to save repeat requests and short enough to be safe if a
+ * long-lived client does outlast an upgrade. `public` is accurate because the list does not depend on who asks: it is
+ * the same for every caller. Review this whenever a tool is added or removed, and if the tool list ever depends on who
+ * is asking, change the scope away from `public`.
  */
 export const TOOL_LIST_CACHE_HINT = { ttlMs: 3_600_000, cacheScope: 'public' } as const;
 

@@ -7,6 +7,8 @@
 
 ## Context
 
+The Context and Options sections describe the state before this decision: where they say the server speaks `2025-11-25` only, that is how it was then.
+
 **Terms used here.**
 - An **ADR** (architecture decision record) is a short page that records one design decision and why it was made.
 - The **SDK** (software development kit) is the MCP library the server is built on.
