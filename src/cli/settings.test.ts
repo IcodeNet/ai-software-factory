@@ -67,6 +67,12 @@ describe('maskUrlCredentials', () => {
     }
   });
 
+  it('should hide a password that holds a space, tab or line break', () => {
+    for (const value of ['http://u:SE CRET@host.example', 'http://u:SE\tCRET@host.example', 'http://u:SE\nCRET@host.example', 'http://u:SE\r\nCRET@host.example']) {
+      expect(maskUrlCredentials(value)).toBe('http://***@host.example');
+    }
+  });
+
   it('should hide the user part of an address packed into the path of another', () => {
     const shown = maskUrlCredentials('http://ok.example/x/http://u:SECRET@c.example');
     expect(shown).not.toMatch(/SECRET/);

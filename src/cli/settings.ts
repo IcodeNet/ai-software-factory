@@ -181,15 +181,17 @@ const MASKED_USERINFO = '***';
  */
 export function maskUrlCredentials(value: string): string {
   if (!value.includes('@')) return value;
-  // A value can hold several addresses (a list split by commas, spaces or line breaks). `new URL()` would read the
+  // A value can hold several addresses (a list split by commas, semicolons, spaces, tabs or line breaks). `new URL()` would read the
   // later ones as part of the first one's host or path, so each piece is masked on its own.
   const masked = value
     .split(/([\s,;]+)/)
     .map((piece, index) => (index % 2 === 1 ? piece : maskOneUrl(piece)))
     .join('');
-  // A second address packed into a path (`https://a.example/https://u:p@b.example`) is still one piece, so every
-  // `//user:pass@` left anywhere is masked as well; `//***@` stays as it is.
-  return masked.replace(/\/\/[^/\s]*@/g, `//${MASKED_USERINFO}@`);
+  // A second address packed into a path (`https://a.example/https://u:p@b.example`) is still one piece, and a password
+  // that holds a space, tab or line break is cut in two by the split above. So everything from a `//` to the last `@`
+  // before the next `/` is masked as well, across blank space; `//***@` stays as it is. This can hide more than the
+  // user part, which is safe.
+  return masked.replace(/\/\/[^/]*@/g, `//${MASKED_USERINFO}@`);
 }
 
 function maskOneUrl(value: string): string {
