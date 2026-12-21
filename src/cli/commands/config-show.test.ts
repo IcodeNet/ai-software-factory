@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { MOCK_SECRET_VALUE, makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
 import { makeMockDefinitionFile } from '../__mocks__/makeMockDefinitionFile.mock';
+import { formatText } from '../format';
 import { configShow } from './config-show';
 
 describe('configShow', () => {
@@ -98,5 +99,73 @@ describe('configShow', () => {
 
   it('should add no note when an empty shell variable hides nothing', () => {
     expect(configShow(makeMockCliContext({ env: { CHANGE_RISK_MODE: '' } })).notes).toEqual([]);
+  });
+
+  it('should note the unknown hook and say to unset it when the shell sets HOOKS_ENABLED to a name the factory does not know', () => {
+    const context = makeMockCliContext({ env: { HOOKS_ENABLED: 'other' } });
+
+    expect(configShow(context).notes).toEqual([{ key: 'HOOKS_ENABLED', message: 'HOOKS_ENABLED (set in the shell) lists a hook the factory does not know: other. The known hooks are: protected-paths. The gateway refuses to start until it is fixed, and npm run factory -- config check fails', fix: 'unset HOOKS_ENABLED   # in this shell; lets the settings file (.env) or the factory definition decide' }]);
+  });
+
+  it('should say to export only the known hooks when the shell lists a known and an unknown hook', () => {
+    const context = makeMockCliContext({ env: { HOOKS_ENABLED: 'protected-paths, other' } });
+
+    expect(configShow(context).notes).toEqual([{ key: 'HOOKS_ENABLED', message: 'HOOKS_ENABLED (set in the shell) lists a hook the factory does not know: other. The known hooks are: protected-paths. The gateway refuses to start until it is fixed, and npm run factory -- config check fails', fix: 'export HOOKS_ENABLED=protected-paths   # in this shell; keeps only the known hooks' }]);
+  });
+
+  it('should say to set only the known hooks when the settings file lists a known and an unknown hook', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'HOOKS_ENABLED=other-hook,protected-paths,acme-check\n');
+
+    expect(configShow(context).notes).toEqual([{ key: 'HOOKS_ENABLED', message: 'HOOKS_ENABLED (set in the settings file, .env) lists hooks the factory does not know: other-hook, acme-check. The known hooks are: protected-paths. The gateway refuses to start until it is fixed, and npm run factory -- config check fails', fix: 'npm run factory -- config set HOOKS_ENABLED=protected-paths' }]);
+  });
+
+  it('should say to remove the line when the settings file lists only unknown hooks', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'HOOKS_ENABLED=other-hook\n');
+
+    expect(configShow(context).notes).toEqual([{ key: 'HOOKS_ENABLED', message: 'HOOKS_ENABLED (set in the settings file, .env) lists a hook the factory does not know: other-hook. The known hooks are: protected-paths. The gateway refuses to start until it is fixed, and npm run factory -- config check fails', fix: 'npm run factory -- config unset HOOKS_ENABLED' }]);
+  });
+
+  it('should name the settings file in the Fix line when --file chose a file other than the default', () => {
+    const context = makeMockCliContext();
+    const envFile = path.join(context.cwd, 'acme widgets.env');
+    fs.writeFileSync(envFile, 'HOOKS_ENABLED=other-hook\n');
+
+    expect(configShow({ ...context, envFile }).notes?.[0]?.fix).toBe(`npm run factory -- config unset HOOKS_ENABLED --file '${envFile}'`);
+  });
+
+  it('should note the unknown hook from the shell when the definition adds its hooks to the shell\'s HOOKS_ENABLED', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', HOOKS_ENABLED: 'other' } });
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","limits":{"protectedPaths":["infra/**"]}}');
+
+    expect(configShow(context).notes).toEqual([{ key: 'HOOKS_ENABLED', message: 'HOOKS_ENABLED (set in the shell, together with the factory definition\'s hooks) lists a hook the factory does not know: other. The known hooks are: protected-paths. The gateway refuses to start until it is fixed, and npm run factory -- config check fails', fix: 'unset HOOKS_ENABLED   # in this shell; lets the settings file (.env) or the factory definition decide' }]);
+  });
+
+  it('should say to remove the file line when the definition already adds the only known hook to an unknown one in the settings file', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json' } });
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","limits":{"protectedPaths":["infra/**"]}}');
+    fs.writeFileSync(context.envFile, 'HOOKS_ENABLED=other-hook\n');
+
+    expect(configShow(context).notes).toEqual([{ key: 'HOOKS_ENABLED', message: 'HOOKS_ENABLED (set in the settings file, .env, together with the factory definition\'s hooks) lists a hook the factory does not know: other-hook. The known hooks are: protected-paths. The gateway refuses to start until it is fixed, and npm run factory -- config check fails', fix: 'npm run factory -- config unset HOOKS_ENABLED' }]);
+  });
+
+  it('should add the unknown and known hooks to the HOOKS_ENABLED row when it lists an unknown hook', () => {
+    const context = makeMockCliContext({ env: { HOOKS_ENABLED: 'other' } });
+
+    expect(configShow(context).data.settings.find((setting) => setting.name === 'HOOKS_ENABLED')).toEqual({ name: 'HOOKS_ENABLED', group: 'personas', required: false, secret: false, value: 'other', source: 'shell', unknown: ['other'], allowed: ['protected-paths'] });
+  });
+
+  it('should print the unknown hook as a NOTE line with its Fix line when HOOKS_ENABLED lists one', () => {
+    const text = formatText(configShow(makeMockCliContext({ env: { HOOKS_ENABLED: 'other' } })));
+
+    expect(text.split('\n').slice(-2)).toEqual(['NOTE HOOKS_ENABLED (set in the shell) lists a hook the factory does not know: other. The known hooks are: protected-paths. The gateway refuses to start until it is fixed, and npm run factory -- config check fails', '  Fix: unset HOOKS_ENABLED   # in this shell; lets the settings file (.env) or the factory definition decide']);
+  });
+
+  it('should add no note and no extra row fields when HOOKS_ENABLED lists only known hooks', () => {
+    const result = configShow(makeMockCliContext({ env: { HOOKS_ENABLED: 'protected-paths' } }));
+
+    expect(result.notes).toEqual([]);
+    expect(result.data.settings.find((setting) => setting.name === 'HOOKS_ENABLED')).toEqual({ name: 'HOOKS_ENABLED', group: 'personas', required: false, secret: false, value: 'protected-paths', source: 'shell' });
   });
 });
