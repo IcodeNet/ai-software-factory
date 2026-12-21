@@ -218,7 +218,7 @@ function maskOnce(value: string, name: string | undefined): string {
   const mark = (start: number, end: number, kind: Kind): void => {
     for (let at = start; at < end; at += 1) if ((hidden[at] ?? 0) < kind) hidden[at] = kind;
   };
-  for (const match of value.matchAll(SLASHES_TO_LAST_AT)) mark(match.index + 2, match.index + match[0].length - 1, WHOLE);
+  for (const match of value.matchAll(SLASHES_TO_LAST_AT)) mark(match.index + (match[1]?.length ?? 2), match.index + match[0].length - 1, WHOLE);
   for (const [start, end] of schemeUserParts(value)) mark(start, end, WHOLE);
   markUrlUserPart(value, 0, mark);
   markPieces(value, mark);
@@ -234,10 +234,11 @@ const KEEP_SEPARATORS: Kind = 1;
 type Mark = (start: number, end: number, kind: Kind) => void;
 
 /**
- * `//` up to the last `@` before the next `/`, as git reads it; or a start with a backslash (`/\`, `\\`) up to the last
- * `@` before either slash, as a browser reads it.
+ * `//` up to the last `@` before the next `/`, as git reads it; or a run of two or more slashes that holds a backslash
+ * (`/\`, `\\`, `/\/`, `///\`) up to the last `@` before either slash, as a browser reads it. The run is matched only
+ * from its first slash, so a long run is read once.
  */
-const SLASHES_TO_LAST_AT = /\/\/[^/]*@|(?<![/\\])(?:\/\\|\\[/\\])[^/\\]*@/g;
+const SLASHES_TO_LAST_AT = /\/\/[^/]*@|(?<![/\\])(?=[/\\]*\\)([/\\]{2,})[^/\\]*@/g;
 const SEMICOLON_SCHEME = /(?:jdbc:(?:jtds:)?sqlserver|mssql):/i;
 const SEMICOLON_SCHEME_AT_START = /^(?:jdbc:(?:jtds:)?sqlserver|mssql):/i;
 const SEPARATOR = /[\s,;]/;
@@ -300,7 +301,7 @@ function markUrlUserPart(text: string, offset: number, mark: Mark): void {
  */
 const ADDRESS_START = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:|\/\/|(?<![/\\])(?:\/\\|\\[/\\])/g;
 const SCHEME_AT_START = /^[A-Za-z][A-Za-z0-9+.-]*:/;
-const PROTOCOL_RELATIVE = /^[/\\]{2}[^/\\]/;
+const PROTOCOL_RELATIVE = /^(?:\/\/[^/\\]|(?=[/\\]*\\)[/\\]{2,}[^/\\])/;
 
 /**
  * Where an address starts in the piece, or -1. A drive letter (`C:/work`) and a file path are not addresses, but `//`
@@ -478,6 +479,6 @@ function markPiece(piece: string, offset: number, mark: Mark): void {
   const lastAt = address.lastIndexOf('@');
   const before = address.slice(0, lastAt);
   if (lastAt === -1 || !/[:/]/.test(before)) return;
-  const scheme = /^(?:(?:[A-Za-z][A-Za-z0-9+.-]*:)+[/\\]{2,}|[/\\]{2})/.exec(before)?.[0] ?? '';
+  const scheme = /^(?:(?:[A-Za-z][A-Za-z0-9+.-]*:)+[/\\]{2,}|[/\\]{2,})/.exec(before)?.[0] ?? '';
   mark(offset + start + scheme.length, offset + start + lastAt, WHOLE);
 }

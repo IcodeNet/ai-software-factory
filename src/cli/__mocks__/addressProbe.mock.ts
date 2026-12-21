@@ -18,7 +18,7 @@ export interface AddressProbe {
   hiddenWhole: string[];
 }
 
-const SCHEMES = ['http://', 'https://', 'HTTPS://', 'http:', 'https:/', 'ws://', 'ftp://', 'redis://', 'postgres://', 'jdbc:mysql://', 'git+ssh://', 'x:', 'http\n://', '//', '/\\', '\\/', '\\\\'];
+const SCHEMES = ['http://', 'https://', 'HTTPS://', 'http:', 'https:/', 'ws://', 'ftp://', 'redis://', 'postgres://', 'jdbc:mysql://', 'git+ssh://', 'x:', 'http\n://', '//', '/\\', '\\/', '\\\\', '/\\/', '//\\'];
 const HOSTS = ['h.example', 'a-b.example', '127.0.0.1', '[::1]', 'H.EXAMPLE'];
 const PORTS = ['', '', ':8080', ':6379'];
 const PATHS = ['', '/', '/a', '/a;b', '/a,b', '/a b', '/a\tb', '/a@b', '/v1;', '/db', '/x/y z', '/p;x=1,y'];
