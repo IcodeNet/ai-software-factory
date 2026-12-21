@@ -24,9 +24,25 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
   if (problem !== undefined) return { command: 'config set', exitCode: 1, data: { path: context.envFile, key, changed: false, refused: true }, problems: [problem] };
   const current = readEnvFile(context.envFile);
   if (current.error !== undefined) return { command: 'config set', exitCode: 1, data: { path: context.envFile, key, changed: false, refused: true }, problems: [{ message: `cannot read ${context.envFile} (${current.error})`, fix: `ls -l ${context.envFile}` }] };
+  const stored = current.values[key];
+  const storedShown = stored === undefined ? undefined : maskUrlCredentials(stored);
+  // The settings page and `config show` show a user name and password as `***`. Sending that shown value back must
+  // not overwrite the stored credentials with the mask: the same shown value keeps the stored one, and any other value
+  // that still holds the mask is refused so the person types the whole address.
+  if (stored !== undefined && storedShown !== stored && value !== stored) {
+    if (value === storedShown) return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: storedShown, changed: false, refused: false }, problems: [] };
+    if (value.includes('***@')) {
+      return {
+        command: 'config set',
+        exitCode: 1,
+        data: { path: context.envFile, key, changed: false, refused: true },
+        problems: [{ key, message: `${key} still holds *** where the stored user name and password are hidden`, fix: `type the whole address, including the user name and password, or leave ${key} as it is` }],
+      };
+    }
+  }
   const text = current.exists ? fs.readFileSync(context.envFile, 'utf8') : '';
   writeFileAtomic(context.envFile, upsertLine(text, key, value));
-  return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: maskUrlCredentials(value), changed: current.values[key] !== value, refused: false }, problems: [] };
+  return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: maskUrlCredentials(value), changed: stored !== value, refused: false }, problems: [] };
 }
 
 /** Unknown keys may be removed so a stale line can be cleaned up; secrets are refused like `set`. */
