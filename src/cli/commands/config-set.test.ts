@@ -180,6 +180,43 @@ describe('configSet', () => {
     expect(formatText(result)).toBe(`unchanged DECISION_URL=https://***@decisions.acme-widgets.example/v1 in ${context.envFile}`);
   });
 
+  it('should say the shell value stays in use until it is unset when a plain write goes to a file the shell outranks', () => {
+    const context = makeMockCliContext({ env: { PORT: '3000' } });
+
+    const result = configSet(context, 'PORT=4000');
+
+    expect([result.exitCode, result.data.changed, result.data.shellInUse]).toEqual([0, true, true]);
+    expect(formatText(result)).toBe(`set PORT=4000 in ${context.envFile}; the value set in the shell is the one in use until you run \`unset PORT\` in that shell`);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('PORT=4000\n');
+  });
+
+  it('should print only set when a plain write sends the value the shell already sets', () => {
+    const context = makeMockCliContext({ env: { PORT: '4000' } });
+
+    const result = configSet(context, 'PORT=4000');
+
+    expect(formatText(result)).toBe(`set PORT=4000 in ${context.envFile}`);
+  });
+
+  it('should name the shell in the Fix line when a changed value keeps the file line\'s *** while the shell sets the value in use', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://shell.acme-widgets.example/v1' } });
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example/v1');
+
+    expect([result.exitCode, result.problems[0]?.fix]).toEqual([1, 'type the whole value, including the hidden parts, or leave DECISION_URL as it is; the value set in the shell is the one in use until you run `unset DECISION_URL` in that shell']);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+  });
+
+  it('should keep the file Fix line without the shell clause when no shell value is set', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example/v1');
+
+    expect(result.problems[0]?.fix).toBe('type the whole value, including the hidden parts, or leave DECISION_URL as it is');
+  });
+
   it('should leave a first line that holds credentials alone when the file has two lines for the key', () => {
     const context = makeMockCliContext();
     fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\nDECISION_URL=https://decisions.acme-widgets.example\n');

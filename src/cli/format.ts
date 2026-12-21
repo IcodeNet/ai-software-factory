@@ -1,7 +1,7 @@
 import { formatBench, type BenchData } from './commands/bench';
 import type { ConfigCheckData } from './commands/config-check';
 import type { ConfigInitData } from './commands/config-init';
-import type { ConfigSetData } from './commands/config-set';
+import { shellInUseClause, type ConfigSetData } from './commands/config-set';
 import type { ConfigShowData } from './commands/config-show';
 import type { DefinitionValidateData } from './commands/definition';
 import type { DemoData } from './commands/demo';
@@ -37,7 +37,7 @@ const FORMATTERS: Record<string, (data: never) => string> = {
   'config check': (data: ConfigCheckData) => [envFileLine(data.envFile), data.valid ? `ok: loadConfig accepted all ${data.checked} settings` : data.definitionValid ? 'loadConfig rejected the settings:' : 'the factory definition is not valid; the other settings were checked without it:'].join('\n'),
   'config init': (data: ConfigInitData) =>
     data.written.length === 0 && data.secretPlaceholders.length === 0 ? '' : [`wrote ${data.path}${data.overwrote ? ' (replaced)' : ''}`, `  settings: ${data.written.join(', ') || '(none; all defaults)'}`, `  secret placeholders (names only): ${data.secretPlaceholders.join(', ')}`].join('\n'),
-  'config set': (data: ConfigSetData) => (data.refused || data.value === undefined ? '' : `${data.changed ? 'set' : 'unchanged'} ${data.key}=${data.value} in ${data.path}${data.shellInUse === true ? '; the file is left as it is, and the value set in the shell is the one in use' : ''}`),
+  'config set': (data: ConfigSetData) => (data.refused || data.value === undefined ? '' : `${data.changed ? 'set' : 'unchanged'} ${data.key}=${data.value} in ${data.path}${data.shellInUse !== true ? '' : data.changed ? `; ${shellInUseClause(data.key)}` : '; the file is left as it is, and the value set in the shell is the one in use'}`),
   'config unset': (data: ConfigSetData) => data.refused ? '' : `${data.changed ? 'removed' : 'not present:'} ${data.key} ${data.changed ? 'from' : 'in'} ${data.path}`,
   doctor: (data: DoctorData) => (data.report === '' ? envFileLine(data.envFile) : [envFileLine(data.envFile), `doctor: runner=${data.runner ?? '?'} vcs=${data.vcs ?? '?'}`, data.report].join('\n')),
   demo: (data: DemoData) => [data.output, '', `result: ${data.status ?? 'unknown'}`, ...(data.whereToLook.length > 0 ? ['See the result:', ...data.whereToLook.map((line) => `  ${line}`)] : [])].join('\n'),

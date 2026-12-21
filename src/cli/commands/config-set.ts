@@ -13,7 +13,7 @@ export interface ConfigSetData {
   value?: string;
   changed: boolean;
   refused: boolean;
-  /** Set when the value sent is the shown form of the settings-file line while the shell sets another value, which stays in use. */
+  /** Set when the shell sets another value, which stays in use: the value sent is only the file line's shown form, or it is written to a file the shell outranks. */
   shellInUse?: boolean;
 }
 
@@ -63,10 +63,13 @@ function candidatesFor(context: CliContext, key: string, stored: string | undefi
   ];
 }
 
-function hiddenFix(key: string, source: HiddenSource): string {
+/** The clause both a plain write and a refusal add while the shell outranks the settings file. */
+export const shellInUseClause = (key: string): string => `the value set in the shell is the one in use until you run \`unset ${key}\` in that shell`;
+
+function hiddenFix(key: string, source: HiddenSource, shellInUse: boolean): string {
   if (source === 'shell') return `the value in use is set in the shell; change it there, or run \`unset ${key}\` first and then type the whole value`;
   if (source === 'definition') return `the value in use comes from the factory definition (the FACTORY_DEFINITION file); change it there, or type the whole value, including the hidden parts`;
-  return `type the whole value, including the hidden parts, or leave ${key} as it is`;
+  return `type the whole value, including the hidden parts, or leave ${key} as it is${shellInUse ? `; ${shellInUseClause(key)}` : ''}`;
 }
 
 export function configSet(context: CliContext, pair: string): CommandResult<ConfigSetData> {
@@ -77,14 +80,15 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
     // shows as `***@host`), and a refusal says more than a format error.
     const before = readEnvFile(context.envFile);
     const storedValue = before.error === undefined ? before.values[key] : undefined;
-    const sentBack = shownValueSentBack(key, value, candidatesFor(context, key, storedValue));
+    const candidates = candidatesFor(context, key, storedValue);
+    const sentBack = shownValueSentBack(key, value, candidates);
     if (sentBack?.action === 'keep') return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value, changed: false, refused: false, ...(sentBack.shellInUse ? { shellInUse: true } : {}) }, problems: [] };
     if (sentBack?.action === 'refuse') {
       return {
         command: 'config set',
         exitCode: 1,
         data: { path: context.envFile, key, changed: false, refused: true },
-        problems: [{ key, message: `${key} still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)`, fix: hiddenFix(key, sentBack.source) }],
+        problems: [{ key, message: `${key} still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)`, fix: hiddenFix(key, sentBack.source, candidates[0]?.source === 'shell') }],
       };
     }
   }
@@ -95,7 +99,10 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
   const stored = current.values[key];
   const text = current.exists ? fs.readFileSync(context.envFile, 'utf8') : '';
   writeFileAtomic(context.envFile, upsertLine(text, key, value));
-  return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: maskUrlCredentials(value, key), changed: stored !== value, refused: false }, problems: [] };
+  // Even an empty shell value outranks the file, so the line just written has no effect while the shell sets another.
+  const shell = context.env[key];
+  const shellInUse = shell !== undefined && shell !== value;
+  return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: maskUrlCredentials(value, key), changed: stored !== value, refused: false, ...(shellInUse ? { shellInUse: true } : {}) }, problems: [] };
 }
 
 /** Unknown keys may be removed so a stale line can be cleaned up; secrets are refused like `set`. */
