@@ -73,7 +73,7 @@ describe('configSet', () => {
     const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example');
 
     expect(result.exitCode).toBe(1);
-    expect(result.problems[0]?.message).toBe('DECISION_URL still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)');
+    expect(result.problems[0]?.message).toBe('DECISION_URL still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #, or the path of an address that follows a query)');
     expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\n');
   });
 
@@ -324,7 +324,7 @@ describe('configSet', () => {
 
     const result = configSet(context, 'DECISION_URL=https://d.example/v1?a=2,***');
 
-    expect([result.exitCode, result.data.refused, result.problems[0]?.message]).toEqual([1, true, 'DECISION_URL still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)']);
+    expect([result.exitCode, result.data.refused, result.problems[0]?.message]).toEqual([1, true, 'DECISION_URL still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #, or the path of an address that follows a query)']);
     expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://d.example/v1?a=1,b=SECRET\n');
   });
 
