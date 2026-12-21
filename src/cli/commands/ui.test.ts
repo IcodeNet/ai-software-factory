@@ -46,6 +46,14 @@ describe('uiCommand', () => {
 
     expect(formatText(result)).toContain('Press Ctrl+C to stop.');
   });
+
+  it('should print the gateway line without the user name and password when GATEWAY_URL holds them', async () => {
+    const context = makeMockCliContext({ env: { GATEWAY_URL: 'http://acme-user:planted-marker@127.0.0.1:3000' } });
+
+    const result = await uiCommand(context, { port: '4791', distDir: builtPages() }, listener());
+
+    expect([result.data.gatewayUrl, formatText(result).includes('planted-marker'), formatText(result).includes('acme-user')]).toEqual(['http://127.0.0.1:3000', false, false]);
+  });
 });
 
 describe('uiCommand when the page files are missing', () => {

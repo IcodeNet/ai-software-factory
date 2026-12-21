@@ -6,7 +6,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeMockCliContext, MOCK_SECRET_VALUE } from '../cli/__mocks__/makeMockCliContext.mock';
 import { makeMockDefinitionFile } from '../cli/__mocks__/makeMockDefinitionFile.mock';
-import { bodyErrorMessage, createUiApp, isLoopbackUrl, makeToken, settingsView, UI_TOKEN_HEADER } from './server';
+import { bodyErrorMessage, createUiApp, isLoopbackUrl, makeToken, settingsView, UI_TOKEN_HEADER, type SettingsView } from './server';
 
 const PORT = 4999;
 const TOKEN = 'a'.repeat(64);
@@ -63,6 +63,13 @@ describe('api guard', () => {
     const response = await request(makeApp()).get('/api/settings').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect(response.status).toBe(200);
+  });
+
+  it('should show a URL setting without its password when the password holds an @', async () => {
+    const response = await request(makeApp({ env: { DECISION_URL: 'https://acme-user:p@ss@decide.acme-widgets.example/v1' } })).get('/api/settings').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    const decision = (response.body as SettingsView).groups.flatMap((group) => group.settings).find((setting) => setting.key === 'DECISION_URL');
+    expect(decision?.value).toBe('https://***@decide.acme-widgets.example/v1');
   });
 
   it('should answer 403 when a write has no Origin', async () => {
@@ -291,6 +298,14 @@ describe('GET /api/status', () => {
     const response = await request(makeApp({ fetchImpl })).get('/api/status').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect([response.status, response.body]).toEqual([200, { gateway: 'down', gatewayUrl: GATEWAY }]);
+  });
+
+  it('should leave the user name, password and query out of the address when GATEWAY_URL holds them', async () => {
+    const fetchImpl = vi.fn(async () => new Response('ok', { status: 200 })) as unknown as typeof fetch;
+
+    const response = await request(makeApp({ fetchImpl, gatewayUrl: 'http://acme-user:planted-marker@127.0.0.1:3000/?token=planted-marker' })).get('/api/status').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(response.body).toEqual({ gateway: 'up', gatewayUrl: 'http://127.0.0.1:3000/' });
   });
 
   it('should refuse the request without the ui token', async () => {

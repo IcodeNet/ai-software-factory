@@ -30,6 +30,12 @@ describe('configSet', () => {
     expect(result.problems[0]).toEqual({ key: 'PORT', message: 'PORT must be a number', fix: 'npm run factory -- config set PORT=1   # all rules: npm run factory -- config schema --json' });
   });
 
+  it('should show the saved URL without its password when the password holds an @', () => {
+    const result = configSet(makeMockCliContext(), 'DECISION_URL=https://acme-user:p@ss@decide.acme-widgets.example/v1');
+
+    expect(result.data.value).toBe('https://***@decide.acme-widgets.example/v1');
+  });
+
   it('should suggest close names when the key is unknown', () => {
     expect(configSet(makeMockCliContext(), 'VCS_PROVIDR=none').problems[0]?.message).toBe('VCS_PROVIDR is not a setting the gateway reads; did you mean VCS_PROVIDER, VCS_TOKEN, VCS_ORG_URL?');
   });

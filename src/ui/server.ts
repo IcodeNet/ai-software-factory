@@ -479,9 +479,9 @@ export function createUiApp(options: UiServerOptions): express.Express {
     const fetchImpl = options.fetchImpl ?? fetch;
     try {
       const upstream = await fetchImpl(`${options.gatewayUrl.replace(/\/$/, '')}/healthz`, { signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) });
-      res.json({ gateway: upstream.ok ? 'up' : 'unhealthy', gatewayUrl: options.gatewayUrl });
+      res.json({ gateway: upstream.ok ? 'up' : 'unhealthy', gatewayUrl: withoutUserinfo(options.gatewayUrl) });
     } catch {
-      res.json({ gateway: 'down', gatewayUrl: options.gatewayUrl });
+      res.json({ gateway: 'down', gatewayUrl: withoutUserinfo(options.gatewayUrl) });
     }
   });
 

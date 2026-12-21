@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { contextEnv } from '../env-file';
 import { createUiApp, DEFAULT_GATEWAY_URL, DEFAULT_UI_PORT, isLoopbackUrl, listenUi, LOOPBACK_HOST, makeToken, type UiServerOptions } from '../../ui/server';
-import { quotedAddress } from '../../mcp/safe-text';
+import { quotedAddress, withoutUserinfo } from '../../mcp/safe-text';
 import { UsageError, type CliContext, type CommandResult } from '../types';
 import { findPackageRoot } from './demo';
 
@@ -10,6 +10,7 @@ export interface UiData {
   /** The only place the token appears: the link to open. It is not stored anywhere. */
   url: string;
   port: number;
+  /** GATEWAY_URL as printed at start-up: without a user name, password, query or fragment. */
   gatewayUrl: string;
   envFile: string;
   distDir: string;
@@ -47,5 +48,5 @@ export async function uiCommand(context: CliContext, options: UiCommandOptions =
   const token = makeToken();
   const app = createUiApp({ port, token, context, gatewayUrl, distDir, ...(options.commands === undefined ? {} : { commands: options.commands }), ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }) });
   await listen(app, port, LOOPBACK_HOST);
-  return { command: 'ui', exitCode: 0, data: { url: `http://${LOOPBACK_HOST}:${port}/#t=${token}`, port, gatewayUrl, envFile: context.envFile, distDir }, problems: [] };
+  return { command: 'ui', exitCode: 0, data: { url: `http://${LOOPBACK_HOST}:${port}/#t=${token}`, port, gatewayUrl: withoutUserinfo(gatewayUrl), envFile: context.envFile, distDir }, problems: [] };
 }

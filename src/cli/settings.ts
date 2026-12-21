@@ -1,5 +1,6 @@
 import { AGENT_RUNNERS, ConfigError, DECISION_PROVIDERS, MODEL_PROVIDERS, loadConfig } from '../config/env';
 import { SETTING_META, type SettingType } from './settings-meta';
+import { bareHost, hrefAsWritten, parsedUrl } from '../mcp/safe-text';
 
 export interface Setting {
   name: string;
@@ -168,7 +169,26 @@ export function validateValue(name: string, value: string): string | undefined {
   return issue?.slice(issue.indexOf(':') + 1).trim();
 }
 
-/** Credentials inside a URL (`https://user:pass@host`) are hidden wherever a value is shown. */
+const MASKED_USERINFO = '***';
+
+/**
+ * The value with the user name and password of a URL (`https://user:pass@host`) shown as `***`, wherever a value is
+ * shown. The URL is read the way a browser reads it (`new URL()`): the user part ends at the last `@` before the host,
+ * and `http:user:pass@host` without `//` counts. A value with an `@` that is not such a URL keeps only what follows its
+ * last `@` when the text before it holds a `:` or `/`, since that text may be a user name and password; an email
+ * address such as `bot@acme-widgets.example` has neither and is shown as written.
+ */
 export function maskUrlCredentials(value: string): string {
-  return value.replace(/\/\/[^/@\s]+@/g, '//***@');
+  if (!value.includes('@')) return value;
+  const written = value.trim();
+  const url = parsedUrl(written);
+  if (url !== undefined && url.host !== '') {
+    if (url.username === '' && url.password === '') return value;
+    const bare = bareHost(url, written);
+    url.username = MASKED_USERINFO;
+    url.password = '';
+    return hrefAsWritten(url, bare);
+  }
+  const lastAt = written.lastIndexOf('@');
+  return /[:/]/.test(written.slice(0, lastAt)) ? `${MASKED_USERINFO}${written.slice(lastAt)}` : value;
 }

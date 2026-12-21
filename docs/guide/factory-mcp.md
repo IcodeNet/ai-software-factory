@@ -69,7 +69,7 @@ Keep `--silent`: without it `npm run` prints two lines of its own before the ser
 | `EVENTS_READ_TOKEN` | not set | The read token. The gateway and this server must hold the same value. |
 | `MCP_TOOL_CALLS_PER_MINUTE` | `60` | A burst of up to this many tool calls, then this many a minute on average, all tools together. A whole number of at least 1; blank means 60. |
 
-GATEWAY_URL (default `http://127.0.0.1:3000`), read from the shell or the settings file, is not a factory setting: it only tells the server where the gateway is. It must point at this computer (`127.0.0.1` or `localhost`), or the server refuses to start, so the token never leaves the machine. The refusal shows the address it was given, with any user name and password written into it (the `user:password@` part before the host) left out. An address that is not a valid URL is not shown at all, since its parts cannot be told apart.
+GATEWAY_URL (default `http://127.0.0.1:3000`), read from the shell or the settings file, is not a factory setting: it only tells the server where the gateway is. It must point at this computer (`127.0.0.1` or `localhost`), or the server refuses to start, so the token never leaves the machine. The refusal shows the address it was given, with any user name and password written into it (the `user:password@` part before the host), any query (the part from `?`) and any fragment (the part from `#`) left out, so a token written as `?token=…` is not shown either. An address that is not a valid URL is not shown at all, since its parts cannot be told apart.
 
 ## Checks that are not done yet
 

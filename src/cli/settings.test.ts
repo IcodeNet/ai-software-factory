@@ -56,6 +56,34 @@ describe('maskUrlCredentials', () => {
   it('should hide user and password when a URL carries them', () => {
     expect(maskUrlCredentials('https://user:pw@host.example/v1')).toBe('https://***@host.example/v1');
   });
+
+  it('should hide the whole password when it holds more than one @', () => {
+    expect([maskUrlCredentials('https://acme-user:p@ss@factory.acme-widgets.example'), maskUrlCredentials('http://a@b@c@factory.acme-widgets.example/v1')]).toEqual(['https://***@factory.acme-widgets.example', 'http://***@factory.acme-widgets.example/v1']);
+  });
+
+  it('should hide the user and password when the address has no // or a single /', () => {
+    expect([maskUrlCredentials('http:acme-user:planted-marker@factory.acme-widgets.example'), maskUrlCredentials('http:/acme-user:planted-marker@factory.acme-widgets.example')]).toEqual(['http://***@factory.acme-widgets.example', 'http://***@factory.acme-widgets.example']);
+  });
+
+  it('should hide the user name when only a user name or only a password is written', () => {
+    expect([maskUrlCredentials('http://acme-user@127.0.0.1:3000'), maskUrlCredentials('http://:planted-marker@127.0.0.1:3000')]).toEqual(['http://***@127.0.0.1:3000', 'http://***@127.0.0.1:3000']);
+  });
+
+  it('should hide a percent-encoded user and password when they hold escaped characters', () => {
+    expect(maskUrlCredentials('http://acme%40user:planted%3Amarker@127.0.0.1:3000/')).toBe('http://***@127.0.0.1:3000/');
+  });
+
+  it('should hide the user and password when the host is an IPv6 address', () => {
+    expect(maskUrlCredentials('https://acme-user:planted-marker@[::1]:3000')).toBe('https://***@[::1]:3000');
+  });
+
+  it('should keep only what follows the last @ when the value does not parse as a URL', () => {
+    expect([maskUrlCredentials('acme-user:planted-marker@127.0.0.1:3000'), maskUrlCredentials('http://acme-user:planted-marker@'), maskUrlCredentials('acme:acme-user:planted-marker@127.0.0.1')]).toEqual(['***@127.0.0.1:3000', '***@', '***@127.0.0.1']);
+  });
+
+  it('should show the value as written when it has no user part', () => {
+    expect([maskUrlCredentials('http://127.0.0.1:3000/people/@acme'), maskUrlCredentials('bot@acme-widgets.example'), maskUrlCredentials('4000'), maskUrlCredentials('')]).toEqual(['http://127.0.0.1:3000/people/@acme', 'bot@acme-widgets.example', '4000', '']);
+  });
 });
 
 describe('suggestNames', () => {
