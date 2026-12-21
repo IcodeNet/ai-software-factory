@@ -187,8 +187,9 @@ export function validateValue(name: string, value: string): string | undefined {
  * - A setting of type `url` is read whole by `new URL()`, as `fetch` reads it, and everything after its first `?` or
  *   `#` is hidden. Any other value can hold several addresses (a command, a list): an address starts at a scheme or
  *   `//` anywhere in a piece (`--url=https://…`, `"https://…"`), and its query and fragment are hidden up to the next
- *   address that has a host. When `new URL()` cannot read it, everything after its first `?` or `#` is hidden. After
- *   a `jdbc:sqlserver:` or `mssql:` scheme, everything after the first `;` is hidden too (`;password=…`).
+ *   address that has a host and stands at the start of a piece or behind a flag or a quote. When `new URL()` cannot
+ *   read it, everything after its first `?` or `#` is hidden. After a `jdbc:sqlserver:`, `jdbc:jtds:sqlserver:` or
+ *   `mssql:` scheme, everything after the first `;` is hidden too (`;password=…`).
  */
 export function maskUrlCredentials(value: string, name?: string): string {
   urlCache = new Map();
@@ -205,7 +206,8 @@ export function maskUrlCredentials(value: string, name?: string): string {
 /**
  * A `***` can cover the mark that told one address from the next (a `?`, a scheme), so the shown text can read as one
  * address where the value held two, and masking it again hides more. It is masked again until nothing changes, so a
- * shown value sent back reads the same. Each pass only hides more; the cap bounds the time on a hostile value.
+ * shown value sent back reads the same. Each pass only hides more; the cap bounds the time on a hostile value. For
+ * rare jumbled text the cap can return text that changes when masked again, which is safe: it only hides more.
  */
 const MAX_PASSES = 6;
 
@@ -231,8 +233,8 @@ const KEEP_SEPARATORS: Kind = 1;
 type Mark = (start: number, end: number, kind: Kind) => void;
 
 const SLASHES_TO_LAST_AT = /\/\/[^/]*@/g;
-const SEMICOLON_SCHEME = /(?:jdbc:sqlserver|mssql):/i;
-const SEMICOLON_SCHEME_AT_START = /^(?:jdbc:sqlserver|mssql):/i;
+const SEMICOLON_SCHEME = /(?:jdbc:(?:jtds:)?sqlserver|mssql):/i;
+const SEMICOLON_SCHEME_AT_START = /^(?:jdbc:(?:jtds:)?sqlserver|mssql):/i;
 const SEPARATOR = /[\s,;]/;
 
 /** Each run of hidden characters becomes one `***`; a separator hidden only as part of a query is shown, so a list still reads as a list. */
@@ -286,8 +288,12 @@ function markUrlUserPart(text: string, offset: number, mark: Mark): void {
   if (match !== null) mark(offset + (match[1] ?? '').length, offset + match[0].length - 1, WHOLE);
 }
 
-/** A scheme, or `//` (`new URL()` drops a line break inside `http\n://`), which may start an address anywhere in a piece. */
-const ADDRESS_START = /[A-Za-z][A-Za-z0-9+.-]*:|\/\//g;
+/**
+ * A scheme, or `//` (`new URL()` drops a line break inside `http\n://`), which may start an address anywhere in a
+ * piece. A scheme starts only where a run of scheme characters starts, so a long run with no `:` is read once, not
+ * once for each of its letters.
+ */
+const ADDRESS_START = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:|\/\//g;
 const SCHEME_AT_START = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
 /** Where an address starts in the piece, or -1. A drive letter (`C:/work`) and a file path are not addresses. */
@@ -341,9 +347,9 @@ function readTail(state: TailState, text: string): TailState {
 /**
  * The value cut into pieces at blank space and list separators, since `new URL()` reads later addresses in a list as
  * part of the first one's host or path. An address runs from its start over the pieces after it, since the cut can
- * fall inside it (`https://d.example/api;jsessionid=abc?token=…`, `https://h.example/?;token=…`), up to the next piece
- * that holds an address with a host. That piece is still read as part of the query when the query so far is only a
- * bare `?` or `#`, as `new URL()` reads it.
+ * fall inside it (`https://d.example/api;jsessionid=abc?token=…`, `https://h.example/?;token=…`), up to the next
+ * address with a host that {@link startsNewAddress} accepts; the text in front of that address in its piece stays part
+ * of this one.
  */
 function markPieces(value: string, mark: Mark): void {
   const parts = value.split(/([\s,;]+)/);
@@ -362,18 +368,36 @@ function markPieces(value: string, mark: Mark): void {
     }
     let tail = readTail('none', (parts[index] ?? '').slice(start));
     let end = index + 2;
+    let next = -1;
     for (; end < parts.length; end += 2) {
       const piece = parts[end] ?? '';
-      const next = addressStart(piece);
-      if (next !== -1 && !tail.startsWith('bare') && isAddressWithHost(piece.slice(next))) break;
+      next = addressStart(piece);
+      if (next !== -1 && startsNewAddress(tail, piece, next, parts[end - 2] ?? '')) break;
       tail = readTail(readTail(tail, parts[end - 1] ?? ''), piece);
+      next = -1;
     }
     const from = (offsets[index] ?? 0) + start;
-    const to = end - 1 < parts.length ? (offsets[end - 1] ?? value.length) : value.length;
+    // Text in front of the next address is still this one's query (`?ids=1,2&next=https://…`), unless it is only a flag or a quote.
+    const leadIsQuery = next > 0 && !FLAG_OR_QUOTE.test((parts[end] ?? '').slice(0, next));
+    const to = end >= parts.length ? value.length : leadIsQuery ? (offsets[end] ?? value.length) + next : (offsets[end - 1] ?? value.length);
     markAddress(value.slice(from, to), from, mark);
     index = end;
   }
 }
+
+/**
+ * Whether the address at `next` in `piece` starts a new address rather than going on with the query read so far.
+ * After a bare `?` or `#` it does not, as `new URL()` reads it. After a filled query it does only at the start of the
+ * piece or behind a flag or a quote (`--url=`, `"`), so a `redirect_uri=https://…` inside the query stays part of it.
+ */
+function startsNewAddress(tail: TailState, piece: string, next: number, before: string): boolean {
+  if (tail.startsWith('bare') || !isAddressWithHost(piece.slice(next))) return false;
+  if (tail !== 'filled' || next === 0) return true;
+  const lead = piece.slice(0, next);
+  return FLAG_OR_QUOTE.test(lead) || (lead === '=' && before.startsWith('--'));
+}
+
+const FLAG_OR_QUOTE = /^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*=)?["']*$/;
 
 /** Marks the user part, query and fragment of one address, `text`, which starts at `offset` in the value. */
 function markAddress(text: string, offset: number, mark: Mark): void {

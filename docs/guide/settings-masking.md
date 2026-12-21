@@ -13,10 +13,10 @@ It is always on. Nothing needs to be set.
 ## What happens, step by step
 
 1. **A setting of type `url`** (`DECISION_URL`, `MODEL_LOW_URL`, `MODEL_HIGH_URL`, `AGENT_HUB_URL`, `VCS_ORG_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT` and `TICKET_URL`) is read whole as one web address, the way the factory itself sends requests to it. The scheme (`https:`), the host and the path are shown as written. The user name and password show as `***@`, and everything after the first `?` (the query) or `#` (the fragment) shows as `?***` or `#***`. `https://u:p@host/v1?token=…#part` shows as `https://***@host/v1?***#***`.
-2. **Any other setting** (a command, a list, plain text) can hold several addresses. An address starts at a scheme, or at `//`, anywhere in the value, also behind a flag, a key, quotes or brackets (`--url=https://…`, `url=https://…`, `"https://…"`, `(https://…)`). Its user name and password show as `***`, and its query and fragment as `***` up to the next address that has a host, so a list still reads as a list.
+2. **Any other setting** (a command, a list, plain text) can hold several addresses. An address starts at a scheme, or at `//`, anywhere in the value, also behind a flag, a key, quotes or brackets (`--url=https://…`, `url=https://…`, `"https://…"`, `(https://…)`). Its user name and password show as `***`, and its query and fragment as `***` up to the next address that has a host and starts a new item: at the start of a list item or word, or behind a flag or a quote (`--url=`, `"`). So a list still reads as a list, and a `redirect_uri=https://…` inside a query is hidden with the rest of that query.
 3. **A password that holds `#` or `?`** is hidden whole. Git and database clients read the user part up to the last `@` before the first `/` after `://`, so `https://admin:pa#ss@host/x` shows as `https://***`. This can hide the host too, which is safe.
-4. **When an address cannot be read** as a web address, everything after its first `?` or `#` is hidden, since its parts cannot be told apart. After a SQL Server scheme (`jdbc:sqlserver:` or `mssql:`), everything after the first `;` is hidden too, since `;password=…` is written there.
-5. **Each rule only adds to what is hidden.** Every rule marks what it would hide on the value as written, and all the marked parts are hidden together. So no rule can undo another, and when there is doubt, more is hidden, never less. A value that was already shown reads the same when it is shown again.
+4. **When an address cannot be read** as a web address, everything after its first `?` or `#` is hidden, since its parts cannot be told apart. After a SQL Server scheme (`jdbc:sqlserver:`, `jdbc:jtds:sqlserver:` or `mssql:`), everything after the first `;` is hidden too, since `;password=…` is written there.
+5. **Each rule only adds to what is hidden.** Every rule marks what it would hide on the value as written, and all the marked parts are hidden together. So no rule can undo another, and when there is doubt, more is hidden, never less. A value that was already shown reads the same when it is shown again, in all but rare cases of jumbled text.
 6. **Text that is not an address stays as written**: `why?`, `issue #42`, `#ff0000`, a cron line such as `0 0 12 ? * MON`, an email address such as `bot@acme-widgets.example`, a git address such as `git@host:org/repo.git`, and file paths such as `C:/work/a?b#c`.
 
 ## Where you see the result
@@ -40,7 +40,7 @@ Only the user part, the query and the fragment of an address are hidden. These a
 - A password in a variable: `PGPASSWORD=… psql …`.
 - A token in the path of an address: `https://host/hooks/TOKEN/send`, `https://host/cb;sig=…`.
 - The query of an address with no scheme: `host/warm?token=…`.
-- In a setting that is not of type `url`, a second address with a host written inside an address's query (`https://h/?a=1, https://y/cb;sig=…`) is read as its own address, so its query is shown only when it has one.
+- In a setting that is not of type `url`, a second address with a host written inside an address's query (`https://h/?a=1, https://y/cb;sig=…`) is read as its own address, so text in its path, such as `;sig=…`, is shown; only its own query and fragment are hidden.
 
 ## How it is tested
 
