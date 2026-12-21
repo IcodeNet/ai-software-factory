@@ -535,8 +535,17 @@ describe('maskUrlCredentials', () => {
     for (const value of ['///work/a?b', '////work/a?b#c', '///work/@acme/widget']) expect(maskUrlCredentials(value)).toBe(value);
   });
 
+  it('should hide the query and fragment of a drive letter followed by // and a name behind a flag, a key or a quote', () => {
+    expect(maskUrlCredentials('--dir=C://h.example/?t=SECRET', 'VERIFY_COMMANDS')).toBe('--dir=C://h.example/?***');
+    expect(maskUrlCredentials('dir=C://h.example/#SECRET', 'VERIFY_COMMANDS')).toBe('dir=C://h.example/#***');
+    expect(maskUrlCredentials('"C://h.example/?t=SECRET"', 'VERIFY_COMMANDS')).not.toContain('SECRET');
+    expect(maskUrlCredentials('--dir=C://u@h.example/?t=SECRET', 'VERIFY_COMMANDS')).not.toContain('SECRET');
+    expect(maskUrlCredentials('--dir=C:/a/c://h.example/?t=SECRET', 'VERIFY_COMMANDS')).not.toContain('SECRET');
+    expect(maskUrlCredentials('--d=C:/a --e=C://h.example/?t=SECRET', 'VERIFY_COMMANDS')).not.toContain('SECRET');
+  });
+
   it('should leave a Windows path with a drive letter as written when a flag, a key or a quote stands before it', () => {
-    const values = ['--dir=C:\\\\work\\\\a?b', 'dir=C:\\\\work\\\\a?b', '"C:\\\\work\\\\a?b#c"', '--dir=C:\\work\\a?b', '--dir=C:////work/a?b', '--dir=C://work/a?b', '--url=x:\\\\h/?t=1'];
+    const values = ['--dir=C:\\\\work\\\\a?b', 'dir=C:\\\\work\\\\a?b', '"C:\\\\work\\\\a?b#c"', '--dir=C:\\work\\a?b', '--dir=C:////work/a?b', '--url=x:\\\\h/?t=1'];
     expect(values.map((value) => maskUrlCredentials(value))).toEqual(values);
   });
 

@@ -81,7 +81,7 @@ export function makeAddressProbes(seed: number, count: number): AddressProbe[] {
 }
 
 const DRIVES = ['C:', 'c:', 'D:', 'x:'];
-const DRIVE_SLASHES = ['\\\\', '\\', '/', '//', '\\/', '/\\', '////'];
+const DRIVE_SLASHES = ['\\\\', '\\', '/', '\\/', '/\\', '////'];
 const DRIVE_PREFIXES = ['--dir=', '-d=', 'dir=', 'path=', '"', "'", '--out="'];
 
 /**

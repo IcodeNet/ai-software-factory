@@ -314,7 +314,8 @@ function addressStart(piece: string): number {
   let afterDrive = false;
   for (const match of piece.matchAll(ADDRESS_START)) {
     if (afterDrive && /^[/\\]/.test(match[0])) continue;
-    const isDrive = /^[A-Za-z]:$/.test(match[0]) && /[/\\]/.test(piece[match.index + 2] ?? '');
+    // A drive letter only when a single `/` or a `\\` follows it: `C://name` has a host for `new URL()`, so it stays an address.
+    const isDrive = /^[A-Za-z]:$/.test(match[0]) && /^(?:\\|\/(?!\/[^/\\]))/.test(piece.slice(match.index + 2, match.index + 5));
     if (!isDrive) return match.index;
     afterDrive = true;
   }
