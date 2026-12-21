@@ -6,6 +6,7 @@ import { DEFAULT_DEFINITION_FILE, definitionValidate } from '../cli/commands/def
 import { settingsEnv } from '../cli/env-file';
 import { gatewaySecretFix, secretFix } from '../cli/fixes';
 import type { CliContext } from '../cli/types';
+import { gatewayRequestUrl } from '../lib/gateway-url';
 import { MAX_METRIC_DAYS } from '../metrics/summary';
 import { DEFAULT_TOOL_CALLS_PER_MINUTE, createRateLimiter } from './rate-limit';
 import { safeGatewayError, withoutUserinfo } from './safe-text';
@@ -43,10 +44,9 @@ function readToken(context: CliContext): string | undefined {
 async function readGateway(options: FactoryMcpOptions, route: string): Promise<{ ok: true; body: unknown } | { ok: false; result: CallToolResult }> {
   const token = readToken(options.context);
   if (token === undefined) return { ok: false, result: failure('EVENTS_READ_TOKEN is not set in .env or the shell that started this server, so it cannot read the gateway.', `${secretFix('EVENTS_READ_TOKEN')}; then restart your chat app so it starts this server again`) };
-  const base = options.gatewayUrl.replace(/\/$/, '');
   let response: Response;
   try {
-    response = await (options.fetchImpl ?? fetch)(`${base}${route}`, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
+    response = await (options.fetchImpl ?? fetch)(gatewayRequestUrl(options.gatewayUrl, route), { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch {
     return { ok: false, result: failure(`The gateway at ${withoutUserinfo(options.gatewayUrl)} did not answer.`, 'npm run dev   # starts the gateway; or set GATEWAY_URL to where it listens') };
   }
@@ -54,7 +54,7 @@ async function readGateway(options: FactoryMcpOptions, route: string): Promise<{
   try {
     body = await response.json();
   } catch {
-    return { ok: false, result: failure(`The gateway answered ${response.status} with something that is not JSON.`, `curl -s ${base}/healthz   # check that GATEWAY_URL points at the factory gateway`) };
+    return { ok: false, result: failure(`The gateway answered ${response.status} with something that is not JSON.`, `curl -s ${withoutUserinfo(gatewayRequestUrl(options.gatewayUrl, '/healthz'))}   # check that GATEWAY_URL points at the factory gateway`) };
   }
   if (response.ok) return { ok: true, body };
   if (response.status === 401) return { ok: false, result: failure('The gateway refused the read token (401): this server and the gateway hold different EVENTS_READ_TOKEN values.', 'export the gateway\'s EVENTS_READ_TOKEN in the shell or .env this server reads, then restart your chat app') };

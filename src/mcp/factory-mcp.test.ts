@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -177,6 +179,53 @@ describe.each(ERAS)('factory MCP server, protocol revision $name', (era) => {
 
       expect([result.isError, textOf(result).split('\n')[0]?.startsWith('"link.json" is a link to a file outside '), textOf(result).includes('client_secret')]).toEqual([true, true, false]);
     });
+});
+
+/** A stand-in gateway on 127.0.0.1 that answers every request with an HTML page, and records each path it is asked for. */
+async function startHtmlStandIn() {
+  const paths: string[] = [];
+  const server = http.createServer((req, res) => {
+    paths.push(req.url ?? '');
+    res.writeHead(404, { 'content-type': 'text/html' }).end('<html>not found</html>');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { paths, port: (server.address() as AddressInfo).port, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
+
+describe.each(ERAS)('factory MCP server gateway address, protocol revision $name', (era) => {
+  const callWith = async (gatewayUrl: string) => {
+    const context = makeMockCliContext({ env: { EVENTS_READ_TOKEN: MOCK_SECRET_VALUE } });
+    const client = await makeMockMcpClient(createFactoryMcpServer({ context, gatewayUrl }, '0.0.0-test'), era);
+    return client.callTool({ name: 'waiting_on_you', arguments: {} });
+  };
+
+  it('should keep the query token out of the request and the Fix line when the gateway answers with something that is not JSON', async () => {
+    const standIn = await startHtmlStandIn();
+
+    const result = await callWith(`http://127.0.0.1:${standIn.port}/?token=planted-marker`);
+    await standIn.close();
+
+    expect([result.isError, textOf(result), standIn.paths]).toEqual([true, `The gateway answered 404 with something that is not JSON.\nFix: curl -s http://127.0.0.1:${standIn.port}/healthz   # check that GATEWAY_URL points at the factory gateway`, ['/inbox']]);
+  });
+
+  it('should keep the path prefix and drop the user part and fragment when GATEWAY_URL holds them', async () => {
+    const standIn = await startHtmlStandIn();
+
+    const result = await callWith(`http://acme-user:planted-password-marker@127.0.0.1:${standIn.port}/factory/?token=planted-marker#frag`);
+    await standIn.close();
+
+    expect([textOf(result).split('\n')[1], standIn.paths]).toEqual([`Fix: curl -s http://127.0.0.1:${standIn.port}/factory/healthz   # check that GATEWAY_URL points at the factory gateway`, ['/factory/inbox']]);
+  });
+
+  it('should ask the gateway for the route query under the path prefix when metrics_summary gets days', async () => {
+    const fetchImpl = makeMockFetch({ window: { days: 7 } });
+    const context = makeMockCliContext({ env: { EVENTS_READ_TOKEN: MOCK_SECRET_VALUE } });
+    const client = await makeMockMcpClient(createFactoryMcpServer({ context, gatewayUrl: 'http://127.0.0.1:3000/factory?token=planted-marker', fetchImpl }, '0.0.0-test'), era);
+
+    await client.callTool({ name: 'metrics_summary', arguments: { days: 7 } });
+
+    expect(fetchImpl.calls[0]?.url).toBe('http://127.0.0.1:3000/factory/metrics/summary?days=7');
+  });
 });
 
 describe.each(ERAS)('factory MCP server rate limit, protocol revision $name', (era) => {

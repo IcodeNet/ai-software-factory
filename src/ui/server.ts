@@ -20,8 +20,8 @@ import { gatewaySecretFix, secretFix } from '../cli/fixes';
 import { listSettings, maskUrlCredentials } from '../cli/settings';
 import type { CliContext, CommandResult } from '../cli/types';
 import { secretsMatch } from '../lib/secret-compare';
-import { withoutUserinfo } from '../mcp/safe-text';
-import { gatewayRequestUrl } from './gateway-url';
+import { parsedUrl, withoutUserinfo } from '../mcp/safe-text';
+import { gatewayRequestUrl } from '../lib/gateway-url';
 import { RUN_ID_PATTERN } from '../ports/run-event';
 
 export const DEFAULT_UI_PORT = 4317;
@@ -537,11 +537,16 @@ export function createUiApp(options: UiServerOptions): express.Express {
     if (!(error instanceof ServiceRefusal)) throw error;
     res.status(error.status).json({ error: error.message, fix: error.fix });
   };
-  /** A gateway on the port Start would use, answering its health check, that this page did not start is `external`, so Start is not offered on a busy port. */
+  /**
+   * A gateway on the port Start would use, answering its health check, that this page did not start is `external`, so
+   * Start is not offered on a busy port. A GATEWAY_URL that is not a valid address names no port, so the list is
+   * answered as it is, the way `/api/status` answers `down` rather than failing.
+   */
   app.get('/api/services', async (_req, res) => {
     const fetchImpl = options.fetchImpl ?? fetch;
     const startPort = contextEnv(options.context).PORT ?? DEFAULT_GATEWAY_PORT;
-    const collides = new URL(options.gatewayUrl).port === startPort;
+    const collides = parsedUrl(options.gatewayUrl.trim())?.port === startPort;
+    // Promise.resolve().then turns a throw from gatewayRequestUrl into a rejection, so it lands in the `() => false` below.
     const answers = collides && (await Promise.resolve().then(() => fetchImpl(gatewayRequestUrl(options.gatewayUrl, '/healthz'), { signal: AbortSignal.timeout(UPSTREAM_CONNECT_TIMEOUT_MS) })).then((upstream) => upstream.ok, () => false));
     res.json({ services: services.list().map((service) => (service.id === 'gateway' && answers && (service.state === 'stopped' || service.state === 'exited') ? { id: service.id, state: 'external' as const } : service)) });
   });
