@@ -17,19 +17,22 @@ export const UNPARSED_ADDRESS = 'an address that is not a valid URL (not shown)'
  * The address with any user name, password, query (`?…`) and fragment (`#…`) left out, so it can be shown in a
  * message: a token written as `?token=…` is not shown either. It is read the way a browser reads it (the WHATWG URL
  * rules behind `new URL()`, which `isLoopbackUrl` uses too): the user part ends at the last `@` before the host, and
- * `http:user:password@host` without `//` counts. An address with no host part, or one that does not parse, is not
- * shown at all ({@link UNPARSED_ADDRESS}), because there is no safe way to tell its user part from the rest.
+ * `http:user:password@host` without `//` counts. A second address packed into the path (`http://ok/x http://u:p@c`)
+ * has its user part shown as `***` too ({@link maskLeftovers}). An address with no host part, or one that does not
+ * parse, is not shown at all ({@link UNPARSED_ADDRESS}), because there is no safe way to tell its user part from the
+ * rest.
  */
 export function withoutUserinfo(address: string): string {
   const written = address.trim();
   const url = parsedUrl(written);
   if (url === undefined || url.host === '') return UNPARSED_ADDRESS;
-  const bare = bareHost(url, written);
+  const bare = bareHostOnceTailCleared(url, written);
   url.username = '';
   url.password = '';
   url.search = '';
   url.hash = '';
-  return hrefAsWritten(url, bare);
+  const shown = hrefAsWritten(url, bare);
+  return shown.includes('@') ? maskLeftovers(shown) : shown;
 }
 
 /** The address parsed by the WHATWG URL rules, or undefined when it does not parse. */
@@ -44,8 +47,73 @@ export function parsedUrl(written: string): URL | undefined {
 /** Whether the person wrote the host with nothing after it, so the `/` that `href` adds should be left off. Read it before changing the URL. */
 export const bareHost = (url: URL, written: string): boolean => url.pathname === '/' && url.search === '' && url.hash === '' && !written.endsWith('/');
 
-/** `href`, without the `/` it adds after a bare host when the person did not write one, so the address reads as given. */
+/**
+ * {@link bareHost} for a URL whose query and fragment are about to be cleared: only the text before the first `?` or
+ * `#` counts, so `http://127.0.0.1:3000#frag` is shown as `http://127.0.0.1:3000`. Read it before changing the URL.
+ */
+const bareHostOnceTailCleared = (url: URL, written: string): boolean => url.pathname === '/' && !(written.split(/[?#]/, 1)[0] ?? '').endsWith('/');
+
+/**
+ * `href`, without the `/` it adds after a bare host when the person did not write one, so the address reads as given.
+ * `bare` must come from {@link bareHost} (or, when the query and fragment are cleared first, from the same check on
+ * the text before them), read before the URL is changed: any other `true` cuts the last character of an address
+ * that has a query or fragment.
+ */
 export const hrefAsWritten = (url: URL, bare: boolean): string => (bare ? url.href.slice(0, -1) : url.href);
+
+/** What a user name and password are shown as. */
+export const MASKED_USERINFO = '***';
+
+/**
+ * The user part of any address left in the text shown as `***`: an address packed into another's path, or a password
+ * cut in two when a list was split. Everything from a `//` to the last `@` before the next `/` is masked, across blank
+ * space, and so is the user part of an address written with any other run of slashes or backslashes (`http:u:p@host`,
+ * `http:/u:p@host`, `http:\\\u:p@host`). `***@` stays as it is. This can hide more than the user part, which is safe.
+ */
+export function maskLeftovers(text: string): string {
+  return maskAfterSchemes(text.replace(/\/\/[^/]*@/g, `//${MASKED_USERINFO}@`));
+}
+
+/** A scheme that a setting address can use, with the run of slashes or backslashes after it, of any length. */
+const URL_SCHEME_PREFIX =
+  /(?:jdbc:)?(?:https?|wss?|s?ftps?|ssh|git|postgres(?:ql)?|mysql|mssql|sqlserver|mongodb(?:\+srv)?|rediss?|amqps?|smtps?|imaps?|ldaps?|nats|kafka):[/\\]*/gi;
+
+/**
+ * Masks the user part after each scheme (`http:u:p@host`, `http:\\\u:p@host`, any number of slashes or backslashes,
+ * any length): everything from the end of the slashes to the last `@` before the next `/` or `\`. One pass from left
+ * to right, so a long value stays fast however many scheme names it holds. The scheme may sit inside a longer word
+ * (`xhttp:`), which can hide more than needed and is safe.
+ */
+function maskAfterSchemes(text: string): string {
+  const starts = [...text.matchAll(URL_SCHEME_PREFIX)].map((match) => match.index + match[0].length);
+  if (starts.length === 0) return text;
+  const ranges: Array<[number, number]> = [];
+  let next = 0;
+  let open = -1;
+  let lastAt = -1;
+  const close = (): void => {
+    if (open !== -1 && lastAt > open) ranges.push([open, lastAt]);
+    open = -1;
+    lastAt = -1;
+  };
+  for (let index = 0; index <= text.length; index += 1) {
+    if (next < starts.length && starts[next] === index) {
+      close();
+      open = index;
+      while ((starts[next] ?? Number.POSITIVE_INFINITY) <= index) next += 1;
+    }
+    const char = text[index];
+    if (index === text.length || char === '/' || char === '\\') close();
+    else if (char === '@' && open !== -1) lastAt = index;
+  }
+  let out = '';
+  let from = 0;
+  for (const [start, end] of ranges) {
+    out += `${text.slice(from, start)}${MASKED_USERINFO}`;
+    from = end;
+  }
+  return out + text.slice(from);
+}
 
 /** The address in double quotes with its user part left out, or {@link UNPARSED_ADDRESS} (unquoted) when it does not parse. */
 export function quotedAddress(address: string): string {
