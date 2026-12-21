@@ -187,7 +187,7 @@ export function validateValue(name: string, value: string): string | undefined {
  * - A setting of type `url` is read whole by `new URL()`, as `fetch` reads it, and everything after its first `?` or
  *   `#` is hidden. Any other value can hold several addresses (a command, a list): an address starts at a scheme or
  *   `//` anywhere in a piece (`--url=https://…`, `"https://…"`), or at `/\`, `\/` or `\\`, which a browser reads as
- *   `//`, and its query and fragment are hidden up to the next address that has a host and stands at the start of a piece or behind a flag or a quote; that next address has its
+ *   `//`, but not at the slashes after a drive letter (`--dir=C:\\work\\a?b`), and its query and fragment are hidden up to the next address that has a host and stands at the start of a piece or behind a flag or a quote; that next address has its
  *   path hidden too when the query or fragment before it holds text, and so does every address after it. When
  *   `new URL()` cannot read it, everything after its first `?` or `#` is hidden. After a `jdbc:sqlserver:`, `jdbc:jtds:sqlserver:` or
  *   `mssql:` scheme, everything after the first `;` is hidden too (`;password=…`).
@@ -310,9 +310,13 @@ const PROTOCOL_RELATIVE = /^(?:\/\/[^/\\]|(?=[/\\]*\\)[/\\]{2,}[^/\\])/;
  */
 function addressStart(piece: string): number {
   if (looksLikePath(piece) && !PROTOCOL_RELATIVE.test(piece)) return -1;
+  // After a drive letter, `//` and backslashes are the path's (`--dir=C:\\work\\a`), as with nothing in front; a scheme still counts.
+  let afterDrive = false;
   for (const match of piece.matchAll(ADDRESS_START)) {
+    if (afterDrive && /^[/\\]/.test(match[0])) continue;
     const isDrive = /^[A-Za-z]:$/.test(match[0]) && /[/\\]/.test(piece[match.index + 2] ?? '');
     if (!isDrive) return match.index;
+    afterDrive = true;
   }
   return -1;
 }
@@ -458,6 +462,9 @@ function looksLikePath(value: string): boolean {
   return /^(?:[/~]|\.{1,2}[/\\]|[A-Za-z]:[/\\])/.test(value);
 }
 
+/** A drive path behind a flag, a key or a quote (`--dir=C:/work/@acme`), read like one with nothing in front. */
+const DRIVE_BEHIND_LEAD = /^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*=|[A-Za-z0-9_.-]+=)?["']*[A-Za-z]:[/\\]/;
+
 /**
  * Marks the user part of one piece: as `new URL()` reads it when the piece is an address with a host; otherwise
  * everything before its last `@` when that text holds a `:` or `/` (`u:p@host`, `x:u:p#w@host`, `localhost:3000/a@b`),
@@ -469,6 +476,7 @@ function markPiece(piece: string, offset: number, mark: Mark): void {
   if (!piece.includes('@') || !/[:/]/.test(piece) || looksLikePath(piece)) return;
   // Text in front of the address (`--url=`, a quote) is kept, so the address is read from its own start; text with an `@` in it may be the rest of a user part cut by the split.
   const found = addressStart(piece);
+  if (found === -1 && DRIVE_BEHIND_LEAD.test(piece)) return;
   const start = found > 0 && !piece.slice(0, found).includes('@') ? found : 0;
   const address = piece.slice(start);
   const url = readUrl(address);

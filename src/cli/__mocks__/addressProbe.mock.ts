@@ -80,6 +80,22 @@ export function makeAddressProbes(seed: number, count: number): AddressProbe[] {
   });
 }
 
+const DRIVES = ['C:', 'c:', 'D:', 'x:'];
+const DRIVE_SLASHES = ['\\\\', '\\', '/', '//', '\\/', '/\\', '////'];
+const DRIVE_PREFIXES = ['--dir=', '-d=', 'dir=', 'path=', '"', "'", '--out="'];
+
+/**
+ * Builds `count` Windows paths with a drive letter behind a flag, a key or a quote (`--dir=C:\\work\\a?b`). No
+ * browser or `curl` sends a drive path anywhere, so each value must be shown as written, its `?` and `#` included.
+ */
+export function makeDrivePathProbes(seed: number, count: number): string[] {
+  const next = seededRandom(seed);
+  return Array.from({ length: count }, () => {
+    const slashes = pick(next, DRIVE_SLASHES);
+    return `${pick(next, DRIVE_PREFIXES)}${pick(next, DRIVES)}${slashes}work${slashes}a?b${pick(next, ['', '#c', '&d=1'])}`;
+  });
+}
+
 /** The markers in `text` that `new URL()` reads in a user part, query or fragment; none when it cannot read it. */
 function urlMarkers(text: string): string[] {
   let url: URL;
