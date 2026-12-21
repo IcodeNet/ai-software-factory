@@ -218,13 +218,54 @@ describe('configSet', () => {
     expect(formatText(result)).toBe(`unchanged PORT=4000 in ${context.envFile}; the value set in the shell is the one in use until you run \`unset PORT\` in that shell`);
   });
 
-  it('should name the shell in the Fix line when the shell sets the key to a blank value', () => {
+  it('should name the built-in default in the Fix line when the shell sets the key to a blank value and nothing fills it', () => {
     const context = makeMockCliContext({ env: { DECISION_URL: '  ' } });
     fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
 
     const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example/v1');
 
-    expect(result.problems[0]?.fix).toBe('type the whole value, including the hidden parts, or leave DECISION_URL as it is; the value set in the shell is the one in use until you run `unset DECISION_URL` in that shell');
+    expect(result.problems[0]?.fix).toBe('type the whole value, including the hidden parts, or leave DECISION_URL as it is; the shell sets DECISION_URL to an empty value, so the built-in default is the one in use until you run `unset DECISION_URL` in that shell');
+  });
+
+  it('should name the built-in default when a plain write goes to a file under a blank shell value that nothing fills', () => {
+    const context = makeMockCliContext({ env: { PORT: '' } });
+
+    const result = configSet(context, 'PORT=4000');
+
+    expect([result.data.shellInUse, result.data.inUseFrom]).toEqual([true, 'default']);
+    expect(formatText(result)).toBe(`set PORT=4000 in ${context.envFile}; the shell sets PORT to an empty value, so the built-in default is the one in use until you run \`unset PORT\` in that shell`);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('PORT=4000\n');
+  });
+
+  it('should name the built-in default when the factory definition is present but does not fill the key a blank shell value hides', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', PORT: '  ' } });
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","models":{"low":{"url":"https://models.acme-widgets.example/v1"}}}');
+    fs.writeFileSync(context.envFile, 'PORT=3500\n');
+
+    const result = configSet(context, 'PORT=4000');
+
+    expect(formatText(result)).toBe(`set PORT=4000 in ${context.envFile}; the shell sets PORT to an empty value, so the built-in default is the one in use until you run \`unset PORT\` in that shell`);
+  });
+
+  it('should say the file is left as it is and name the built-in default when the file line\'s shown value is sent back under a blank shell value', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: '' } });
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@file.acme-widgets.example/v1');
+
+    expect([result.data.kept, result.data.inUseFrom]).toEqual([true, 'default']);
+    expect(formatText(result)).toBe(`unchanged DECISION_URL=https://***@file.acme-widgets.example/v1 in ${context.envFile}; the file is left as it is, and the shell sets DECISION_URL to an empty value, so the built-in default is the one in use`);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+  });
+
+  it('should name the shell value together with the factory definition\'s hooks when the definition adds a hook to the shell\'s HOOKS_ENABLED', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', HOOKS_ENABLED: 'other' } });
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","limits":{"protectedPaths":["infra/**"]}}');
+
+    const result = configSet(context, 'HOOKS_ENABLED=protected-paths');
+
+    expect([result.data.shellInUse, result.data.inUseFrom]).toEqual([true, 'shell+definition']);
+    expect(formatText(result)).toBe(`set HOOKS_ENABLED=protected-paths in ${context.envFile}; the value set in the shell, together with the factory definition's hooks, is the one in use until you run \`unset HOOKS_ENABLED\` in that shell`);
   });
 
   it('should name the factory definition when a blank shell value lets it fill the key a plain write sets', () => {

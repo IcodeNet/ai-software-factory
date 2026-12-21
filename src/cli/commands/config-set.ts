@@ -15,8 +15,12 @@ export interface ConfigSetData {
   refused: boolean;
   /** Set when the shell sets another value, which stays in use: the value sent is only the file line's shown form, or it is written to a file the shell outranks. */
   shellInUse?: boolean;
-  /** Set with shellInUse when the shell's value is blank and the factory definition fills the key, so the definition's value is the one in use. */
-  inUseFrom?: 'definition';
+  /**
+   * Set with shellInUse when the value in use is not the shell's alone, as `config show`'s FROM column gives it:
+   * `definition` when the shell's value is blank and the factory definition fills the key, `default` when the shell's
+   * value is blank and nothing fills it, and `shell+definition` when the definition adds its hooks to the shell's HOOKS_ENABLED.
+   */
+  inUseFrom?: 'definition' | 'default' | 'shell+definition';
   /** Set when nothing was written because the value sent is the shown form of a current value; `changed` alone cannot say so, as a write of the stored value is unchanged too. */
   kept?: boolean;
 }
@@ -67,22 +71,34 @@ function candidatesFor(context: CliContext, key: string, stored: string | undefi
   ];
 }
 
-type ShellOutrank = 'shell' | 'definition';
+/**
+ * Where the value in use comes from while the shell hides the settings file line, worded like `config show`'s FROM
+ * column: `shell`, `shell+definition` (HOOKS_ENABLED, where the definition adds its hooks to the shell's list),
+ * `definition` (an empty shell value the definition fills) or `default` (an empty shell value nothing fills).
+ */
+type ShellOutrank = 'shell' | 'shell+definition' | 'definition' | 'default';
 
 /**
- * Whether the shell hides the settings file line for this key. Even a blank shell value does (`effectiveEnv`), and
- * then the factory definition fills the key when it names it, so its value is the one in use.
+ * Whether the shell hides the settings file line for this key. Even a blank shell value does (`effectiveEnv`); then
+ * the factory definition fills the key when it names it, and otherwise the built-in default applies.
  */
 function shellOutranks(context: CliContext, key: string): ShellOutrank | undefined {
   const shell = context.env[key];
   if (shell === undefined) return undefined;
-  if (shell.trim() !== '') return 'shell';
   const layer = settingsLayers(context.envFile, context.env, context.cwd);
-  return layer.state === 'loaded' && layer.applied.includes(key) ? 'definition' : 'shell';
+  const fromDefinition = layer.state === 'loaded' && layer.applied.includes(key);
+  if (shell.trim() !== '') return fromDefinition ? 'shell+definition' : 'shell';
+  return fromDefinition ? 'definition' : 'default';
 }
 
-const inUseText = (key: string, from: ShellOutrank | undefined): string =>
-  from === 'definition' ? `the shell sets ${key} to an empty value, so the factory definition's value is the one in use` : 'the value set in the shell is the one in use';
+const IN_USE_TEXT: Record<ShellOutrank, (key: string) => string> = {
+  shell: () => 'the value set in the shell is the one in use',
+  'shell+definition': () => "the value set in the shell, together with the factory definition's hooks, is the one in use",
+  definition: (key) => `the shell sets ${key} to an empty value, so the factory definition's value is the one in use`,
+  default: (key) => `the shell sets ${key} to an empty value, so the built-in default is the one in use`,
+};
+
+const inUseText = (key: string, from: ShellOutrank | undefined): string => IN_USE_TEXT[from ?? 'shell'](key);
 
 /** The clause a plain write and a refusal add while the shell hides the settings file line. */
 export const shellInUseClause = (key: string, from?: ShellOutrank): string => `${inUseText(key, from)} until you run \`unset ${key}\` in that shell`;
@@ -98,7 +114,7 @@ function hiddenFix(key: string, source: HiddenSource, outrank: ShellOutrank | un
 
 function shellFields(outrank: ShellOutrank | undefined): Pick<ConfigSetData, 'shellInUse' | 'inUseFrom'> {
   if (outrank === undefined) return {};
-  return outrank === 'definition' ? { shellInUse: true, inUseFrom: 'definition' } : { shellInUse: true };
+  return outrank === 'shell' ? { shellInUse: true } : { shellInUse: true, inUseFrom: outrank };
 }
 
 export function configSet(context: CliContext, pair: string): CommandResult<ConfigSetData> {
