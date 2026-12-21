@@ -183,6 +183,42 @@ describe('maskUrlCredentials', () => {
     expect([maskUrlCredentials('acme-user:planted-marker@127.0.0.1:3000'), maskUrlCredentials('http://acme-user:planted-marker@'), maskUrlCredentials('acme:acme-user:planted-marker@127.0.0.1')]).toEqual(['***@127.0.0.1:3000', '***@', '***@127.0.0.1']);
   });
 
+  it('should show a non-empty query and fragment as ?*** and #*** and keep the path when an address has them', () => {
+    const cases: Array<[string, string]> = [
+      ['http://host.example/?t=SECRET@x', 'http://host.example/?***'],
+      ['http://host.example/v1/jobs?token=SECRET#SECRET2', 'http://host.example/v1/jobs?***#***'],
+      ['http://127.0.0.1:3000#SECRET', 'http://127.0.0.1:3000#***'],
+      ['http://host.example/#a?SECRET', 'http://host.example/#***'],
+      ['https://acme-user:SECRET@host.example/v1?k=SECRET2', 'https://***@host.example/v1?***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should leave an empty query or fragment as written', () => {
+    expect([maskUrlCredentials('http://host.example/?'), maskUrlCredentials('http://host.example/?#'), maskUrlCredentials('http://host.example/?#SECRET')]).toEqual(['http://host.example/?', 'http://host.example/?#', 'http://host.example/?#***']);
+  });
+
+  it('should hide the query of every address when a value holds more than one', () => {
+    expect(maskUrlCredentials('http://a.example/?t=SECRET,http://b.example/x?t=SECRET2 http://c.example/')).toBe('http://a.example/?***,http://b.example/x?*** http://c.example/');
+  });
+
+  it('should hide the rest of a query that holds a comma, semicolon or blank space up to the next address', () => {
+    expect([maskUrlCredentials('http://a.example/?t=SE CRET'), maskUrlCredentials('http://a.example/?a=1,b=SECRET;c=SECRET2 http://b.example/')]).toEqual(['http://a.example/?*** ***', 'http://a.example/?***,***;*** http://b.example/']);
+  });
+
+  it('should leave a path or text with ? or # that is not an address as written', () => {
+    for (const value of ['/work/acme?draft', 'issue #42', 'why?']) expect(maskUrlCredentials(value)).toBe(value);
+  });
+
+  it('should mask a long value full of queries and fragments quickly', () => {
+    const started = Date.now();
+    maskUrlCredentials('http://h.example/?,'.repeat(200_000));
+    maskUrlCredentials(`http://h.example/? ${'a:b '.repeat(300_000)}`);
+    maskUrlCredentials(`${'http:'.repeat(200_000)}?#`);
+    maskUrlCredentials('?#'.repeat(500_000));
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
   it('should show the value as written when it has no user part', () => {
     expect([maskUrlCredentials('http://127.0.0.1:3000/people/@acme'), maskUrlCredentials('bot@acme-widgets.example'), maskUrlCredentials('4000'), maskUrlCredentials('')]).toEqual(['http://127.0.0.1:3000/people/@acme', 'bot@acme-widgets.example', '4000', '']);
   });

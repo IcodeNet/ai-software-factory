@@ -88,6 +88,10 @@ describe('upsertLine', () => {
   it('should replace an export-prefixed line when the key matches', () => {
     expect(upsertLine('export B=1\nC=3\n', 'B', '2')).toBe('B=2\nC=3\n');
   });
+
+  it('should change the last line for the key when the file has two, the one the reader uses', () => {
+    expect(upsertLine('B=1\nC=3\nB=4\n', 'B', '2')).toBe('B=1\nC=3\nB=2\n');
+  });
 });
 
 describe('removeLine', () => {

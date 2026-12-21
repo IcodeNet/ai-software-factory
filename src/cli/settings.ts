@@ -174,21 +174,56 @@ export function validateValue(name: string, value: string): string | undefined {
  * shown. The URL is read the way a browser reads it (`new URL()`): the user part ends at the last `@` before the host,
  * and `http:user:pass@host` without `//` counts. A value with an `@` that is not such a URL keeps only what follows its
  * last `@` when the text before it holds a `:` or `/`, since that text may be a user name and password; an email
- * address such as `bot@acme-widgets.example` has neither and is shown as written. A value that holds several addresses
- * has each one masked.
+ * address such as `bot@acme-widgets.example` has neither and is shown as written. The query (`?…`) and fragment (`#…`)
+ * of an address are shown as `?***` and `#***` when they are not empty, since a token is often written there; the
+ * path is kept. A value that holds several addresses has each one masked.
  */
 export function maskUrlCredentials(value: string): string {
-  if (!value.includes('@')) return value;
+  if (!/[@?#]/.test(value)) return value;
   // A value can hold several addresses (a list split by commas, semicolons, spaces, tabs or line breaks).
   // `new URL()` reads the later ones as part of the first one's host or path, so each piece is masked on its own.
   // First the user part of the whole value, as `new URL()` reads it (it ends at the last `@` and skips tabs and line
   // breaks), so a password that holds `@`, a comma or blank space is not cut apart by the split below.
-  const pieces = maskLeftovers(maskLeadingUserPart(value))
-    .split(/([\s,;]+)/)
-    .map((piece, index) => (index % 2 === 1 ? piece : maskOneUrl(piece)))
-    .join('');
+  const parts = maskLeftovers(maskLeadingUserPart(value)).split(/([\s,;]+)/);
+  let inHiddenTail = false;
+  for (let index = 0; index < parts.length; index += 2) {
+    const piece = parts[index] ?? '';
+    // A query or fragment that held a comma or blank space was cut by the split: the pieces after it, up to the next
+    // address, are the rest of it.
+    if (inHiddenTail && !isAddressWithHost(piece)) {
+      if (piece !== '') parts[index] = MASKED_USERINFO;
+      continue;
+    }
+    const masked = maskQueryAndFragment(maskOneUrl(piece));
+    parts[index] = masked.shown;
+    inHiddenTail = masked.hidden;
+  }
   // Whatever is left: an address packed into another's path, or a password cut in two by the split.
-  return maskLeftovers(pieces);
+  return maskLeftovers(parts.join(''));
+}
+
+const isAddressWithHost = (piece: string): boolean => piece.includes(':') && (parsedUrl(piece)?.host ?? '') !== '';
+
+/** What a query and a fragment are shown as. */
+export const MASKED_QUERY = `?${MASKED_USERINFO}`;
+export const MASKED_FRAGMENT = `#${MASKED_USERINFO}`;
+
+/**
+ * The query and fragment of one address shown as {@link MASKED_QUERY} and {@link MASKED_FRAGMENT} where they are
+ * written, when `new URL()` reads them as not empty. The first `?` or `#` in the text is where `new URL()` starts
+ * them, since either one ends the host. `hidden` says whether anything was masked.
+ */
+function maskQueryAndFragment(piece: string): { shown: string; hidden: boolean } {
+  if (!/[?#]/.test(piece)) return { shown: piece, hidden: false };
+  const url = parsedUrl(piece);
+  if (url === undefined || url.host === '' || (url.search === '' && url.hash === '')) return { shown: piece, hidden: false };
+  const queryAt = piece.indexOf('?');
+  const hashAt = piece.indexOf('#');
+  const queryFirst = queryAt !== -1 && (hashAt === -1 || queryAt < hashAt);
+  const head = piece.slice(0, queryFirst ? queryAt : hashAt);
+  const query = url.search !== '' ? MASKED_QUERY : queryFirst ? '?' : '';
+  const fragment = hashAt === -1 ? '' : url.hash !== '' ? MASKED_FRAGMENT : '#';
+  return { shown: `${head}${query}${fragment}`, hidden: true };
 }
 
 /** The schemes after which `new URL()` skips any run of slashes or backslashes, and ends the user part at a `\` too. */

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
-import { readEnvFile, removeLine, upsertLine, writeFileAtomic } from '../env-file';
+import { contextEnv, readEnvFile, removeLine, upsertLine, writeFileAtomic } from '../env-file';
 import { secretFix, secretWhere } from '../fixes';
-import { findSetting, looksSecretByName, maskUrlCredentials } from '../settings';
+import { MASKED_USERINFO } from '../../mcp/safe-text';
+import { findSetting, looksSecretByName, MASKED_FRAGMENT, MASKED_QUERY, maskUrlCredentials } from '../settings';
 import type { CliContext, CommandResult } from '../types';
 import { checkNonSecretPair, splitPair } from './config-init';
 
@@ -18,16 +19,43 @@ function refuseSecret(command: string, path: string, key: string): CommandResult
   return { command, exitCode: 1, data: { path, key, changed: false, refused: true }, problems: [{ key, message: secretWhere(key), fix: secretFix(key) }] };
 }
 
+/** The marks {@link maskUrlCredentials} puts where it hides part of a value. */
+const MASKS = [`${MASKED_USERINFO}@`, MASKED_QUERY, MASKED_FRAGMENT] as const;
+
+/**
+ * What to do with a value that may be a shown (masked) value sent back. `config show` and the Setup page show the
+ * value in use, which may come from the shell or the factory definition rather than the settings file, so the stored
+ * line and the value in use are both checked. The same shown value changes nothing; any other value that still holds
+ * a mark the shown value holds is refused, so the mask is never written over the hidden parts.
+ */
+function shownValueSentBack(value: string, current: readonly (string | undefined)[]): 'keep' | 'refuse' | undefined {
+  if (current.includes(value)) return undefined;
+  const masked = current.flatMap((raw) => {
+    if (raw === undefined) return [];
+    const shown = maskUrlCredentials(raw);
+    return shown === raw ? [] : [shown];
+  });
+  if (masked.includes(value)) return 'keep';
+  return masked.some((shown) => MASKS.some((mark) => shown.includes(mark) && value.includes(mark))) ? 'refuse' : undefined;
+}
+
 export function configSet(context: CliContext, pair: string): CommandResult<ConfigSetData> {
   const { key, value } = splitPair(pair);
   const isSecret = findSetting(key)?.secret === true || looksSecretByName(key);
   if (!isSecret) {
-    // The shown value of an odd stored form may not pass the checks below (stored `u:p@@host` shows as `***@host`),
-    // so an untouched save is answered before them and keeps the stored value.
+    // Answered before the checks below: the shown value of an odd stored form may not pass them (stored `u:p@@host`
+    // shows as `***@host`), and a refusal says more than a format error.
     const before = readEnvFile(context.envFile);
     const storedValue = before.error === undefined ? before.values[key] : undefined;
-    if (storedValue !== undefined && value !== storedValue && value === maskUrlCredentials(storedValue)) {
-      return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value, changed: false, refused: false }, problems: [] };
+    const sentBack = shownValueSentBack(value, [storedValue, contextEnv(context)[key]]);
+    if (sentBack === 'keep') return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value, changed: false, refused: false }, problems: [] };
+    if (sentBack === 'refuse') {
+      return {
+        command: 'config set',
+        exitCode: 1,
+        data: { path: context.envFile, key, changed: false, refused: true },
+        problems: [{ key, message: `${key} still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)`, fix: `type the whole value, including the hidden parts, or leave ${key} as it is` }],
+      };
     }
   }
   const problem = checkNonSecretPair(key, value);
@@ -35,21 +63,6 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
   const current = readEnvFile(context.envFile);
   if (current.error !== undefined) return { command: 'config set', exitCode: 1, data: { path: context.envFile, key, changed: false, refused: true }, problems: [{ message: `cannot read ${context.envFile} (${current.error})`, fix: `ls -l ${context.envFile}` }] };
   const stored = current.values[key];
-  const storedShown = stored === undefined ? undefined : maskUrlCredentials(stored);
-  // The settings page and `config show` show a user name and password as `***`. Sending that shown value back must
-  // not overwrite the stored credentials with the mask: the same shown value keeps the stored one, and any other value
-  // that still holds the mask is refused so the person types the whole address.
-  if (stored !== undefined && storedShown !== stored && value !== stored) {
-    if (value === storedShown) return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: storedShown, changed: false, refused: false }, problems: [] };
-    if (value.includes('***@')) {
-      return {
-        command: 'config set',
-        exitCode: 1,
-        data: { path: context.envFile, key, changed: false, refused: true },
-        problems: [{ key, message: `${key} still holds *** where the stored user name and password are hidden`, fix: `type the whole address, including the user name and password, or leave ${key} as it is` }],
-      };
-    }
-  }
   const text = current.exists ? fs.readFileSync(context.envFile, 'utf8') : '';
   writeFileAtomic(context.envFile, upsertLine(text, key, value));
   return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value: maskUrlCredentials(value), changed: stored !== value, refused: false }, problems: [] };

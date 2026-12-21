@@ -75,10 +75,11 @@ export function formatValue(value: string): string {
   return needsQuotes ? `'${value}'` : value;
 }
 
+/** Changes the last line for the key, the one the reader uses when a file has two (dotenv keeps the last). */
 export function upsertLine(text: string, key: string, value: string): string {
   const line = `${key}=${formatValue(value)}`;
   const lines = text.length === 0 ? [] : text.replace(/\n$/, '').split('\n');
-  const index = lines.findIndex((existing) => KEY_LINE(key).test(existing));
+  const index = lines.findLastIndex((existing) => KEY_LINE(key).test(existing));
   if (index === -1) lines.push(line);
   else lines[index] = line;
   return `${lines.join('\n')}\n`;

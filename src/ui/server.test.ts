@@ -72,6 +72,13 @@ describe('api guard', () => {
     expect(decision?.value).toBe('https://***@decide.acme-widgets.example/v1');
   });
 
+  it('should show a URL setting with its query and fragment hidden when it has them', async () => {
+    const response = await request(makeApp({ env: { DECISION_URL: 'https://decide.acme-widgets.example/v1?token=planted-marker#part' } })).get('/api/settings').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    const decision = (response.body as SettingsView).groups.flatMap((group) => group.settings).find((setting) => setting.key === 'DECISION_URL');
+    expect(decision?.value).toBe('https://decide.acme-widgets.example/v1?***#***');
+  });
+
   it('should answer 403 when a write has no Origin', async () => {
     const response = await request(makeApp()).post('/api/settings').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN).send({ key: 'LOG_LEVEL', value: 'warn' });
 

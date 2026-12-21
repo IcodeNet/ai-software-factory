@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { MOCK_SECRET_VALUE, makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
 import { configSet, configUnset } from './config-set';
+import { configShow } from './config-show';
 
 describe('configSet', () => {
   it('should refuse a secret key and say where to set it when asked to store one', () => {
@@ -69,8 +70,75 @@ describe('configSet', () => {
     const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example');
 
     expect(result.exitCode).toBe(1);
-    expect(result.problems[0]?.message).toBe('DECISION_URL still holds *** where the stored user name and password are hidden');
+    expect(result.problems[0]?.message).toBe('DECISION_URL still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)');
     expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\n');
+  });
+
+  it('should keep the stored credentials and query when the shown value is sent back unchanged', () => {
+    const context = makeMockCliContext();
+    const stored = "DECISION_URL='https://acme-user:SECRET@decisions.acme-widgets.example/v1?token=SECRET2#part'\n";
+    fs.writeFileSync(context.envFile, stored);
+    const shown = configShow(context).data.settings.find((setting) => setting.name === 'DECISION_URL')?.value ?? '';
+
+    const result = configSet(context, `DECISION_URL=${shown}`);
+
+    expect(shown).toBe('https://***@decisions.acme-widgets.example/v1?***#***');
+    expect(result.exitCode).toBe(0);
+    expect(result.data.changed).toBe(false);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe(stored);
+  });
+
+  it('should refuse a new value that still holds ?*** or #*** over a stored query or fragment', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, "DECISION_URL='https://decisions.acme-widgets.example/v1?token=SECRET#part'\n");
+
+    const results = [configSet(context, 'DECISION_URL=https://decisions.acme-widgets.example/v2?***'), configSet(context, 'DECISION_URL=https://other.acme-widgets.example/v1#***')];
+
+    expect(results.map((result) => [result.exitCode, result.data.refused, result.problems[0]?.key])).toEqual([
+      [1, true, 'DECISION_URL'],
+      [1, true, 'DECISION_URL'],
+    ]);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe("DECISION_URL='https://decisions.acme-widgets.example/v1?token=SECRET#part'\n");
+  });
+
+  it('should save a value that holds ?*** when the stored value has no hidden query', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://decisions.acme-widgets.example/v1\n');
+
+    const result = configSet(context, 'DECISION_URL=https://decisions.acme-widgets.example/v1?***');
+
+    expect(result.data.changed).toBe(true);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://decisions.acme-widgets.example/v1?***\n');
+  });
+
+  it('should refuse a value that holds the mask when the credentials come only from the shell', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://acme-user:SECRET@decisions.acme-widgets.example/v1' } });
+
+    const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example/v1');
+
+    expect(result.exitCode).toBe(1);
+    expect(result.data.refused).toBe(true);
+    expect(fs.existsSync(context.envFile)).toBe(false);
+  });
+
+  it('should write nothing when the shown shell value is sent back unchanged', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://acme-user:SECRET@decisions.acme-widgets.example/v1?token=SECRET2' } });
+
+    const result = configSet(context, 'DECISION_URL=https://***@decisions.acme-widgets.example/v1?***');
+
+    expect(result.exitCode).toBe(0);
+    expect(result.data.changed).toBe(false);
+    expect(fs.existsSync(context.envFile)).toBe(false);
+  });
+
+  it('should leave a first line that holds credentials alone when the file has two lines for the key', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\nDECISION_URL=https://decisions.acme-widgets.example\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example');
+
+    expect(result.exitCode).toBe(0);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\nDECISION_URL=https://***@other.acme-widgets.example\n');
   });
 
   it('should suggest close names when the key is unknown', () => {
