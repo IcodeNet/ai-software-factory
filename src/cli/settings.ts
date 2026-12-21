@@ -312,8 +312,10 @@ function addressStart(piece: string): number {
   if (looksLikePath(piece) && !PROTOCOL_RELATIVE.test(piece)) return -1;
   // After a drive letter, `//` and backslashes are the path's (`--dir=C:\\work\\a`), as with nothing in front; a scheme still counts.
   let afterDrive = false;
+  // Only the drive path's own slashes are skipped: an address inside its query or fragment (`--dir=C:/a?next=//h/?t=…`) still counts.
+  const queryAt = piece.search(/[?#]/);
   for (const match of piece.matchAll(ADDRESS_START)) {
-    if (afterDrive && /^[/\\]/.test(match[0])) continue;
+    if (afterDrive && /^[/\\]/.test(match[0]) && (queryAt === -1 || match.index < queryAt)) continue;
     // A drive letter only when a single `/` or a `\\` follows it: `C://name` has a host for `new URL()`, so it stays an address.
     const isDrive = /^[A-Za-z]:$/.test(match[0]) && /^(?:\\|\/(?!\/[^/\\]))/.test(piece.slice(match.index + 2, match.index + 5));
     if (!isDrive) return match.index;
