@@ -51,6 +51,17 @@ describe('configSet', () => {
     expect(before).toContain('SE CRET');
   });
 
+  it('should keep a stored odd form when its shown value is saved back, even if that shown value is not an address', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'DECISION_URL=u:SECRET@@decisions.acme-widgets.example\n');
+
+    const result = configSet(context, 'DECISION_URL=***@decisions.acme-widgets.example');
+
+    expect(result.exitCode).toBe(0);
+    expect(result.data.changed).toBe(false);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=u:SECRET@@decisions.acme-widgets.example\n');
+  });
+
   it('should refuse a new value that still holds the mask over stored credentials', () => {
     const context = makeMockCliContext();
     fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\n');

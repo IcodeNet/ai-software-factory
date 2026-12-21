@@ -114,6 +114,32 @@ describe('maskUrlCredentials', () => {
     }
   });
 
+  it('should hide the user part of a whole value that new URL() reads as one address', () => {
+    const cases = [
+      'https://u:SE@,CRET@host.example',
+      'http:a@b:SE CRET@host.example',
+      'http:/\t/u:SECRET@host.example',
+      'ht\ttp:u:SE CRET@host.example',
+      'http://a@ok.example/x/foo://u:SE\\CR,ET@h.example',
+    ];
+    for (const value of cases) expect(maskUrlCredentials(value)).not.toMatch(/SE|CRET/);
+  });
+
+  it('should never show the user name or password that new URL() reads in a value', () => {
+    const values = [
+      'https://u:SE@,CRET@host.example', 'http:a@b:SE CRET@host.example', 'http:/\t/u:SECRET@host.example', 'ht\ttp:u:SE CRET@host.example',
+      'http:\\\\\\u:SE CRET@host.example', 'http://u:SE CRET@host.example', 'https://user:p@ss@factory.example', 'http:u:p@host.example',
+      'HTTPS:U:SECRET@HOST.EXAMPLE', 'ws://u:SECRET@h.example/x', 'ftp:\\\\u:SECRET@h.example', 'ssh://git:SECRET@h.example',
+    ];
+    for (const value of values) {
+      const url = new URL(value.trim());
+      const shown = maskUrlCredentials(value);
+      for (const part of [url.username, url.password].map((text) => decodeURIComponent(text)).filter((text) => text.length > 1 && text !== 'git')) {
+        expect(shown).not.toContain(part);
+      }
+    }
+  });
+
   it('should mask a long value quickly', () => {
     const started = Date.now();
     maskUrlCredentials(`${'http:'.repeat(200_000)} http://h.example/@`);

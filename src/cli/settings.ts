@@ -183,7 +183,9 @@ export function maskUrlCredentials(value: string): string {
   if (!value.includes('@')) return value;
   // A value can hold several addresses (a list split by commas, semicolons, spaces, tabs or line breaks).
   // `new URL()` reads the later ones as part of the first one's host or path, so each piece is masked on its own.
-  const pieces = value
+  // First the user part of the whole value, as `new URL()` reads it (it ends at the last `@` and skips tabs and line
+  // breaks), so a password that holds `@`, a comma or blank space is not cut apart by the split below.
+  const pieces = maskLeftovers(maskLeadingUserPart(value))
     .split(/([\s,;]+)/)
     .map((piece, index) => (index % 2 === 1 ? piece : maskOneUrl(piece)))
     .join('');
@@ -192,7 +194,22 @@ export function maskUrlCredentials(value: string): string {
   // written with any other run of slashes or backslashes (`http:u:p@host`, `http:/u:p@host`, `http:\\\u:p@host`).
   // `***@` stays as it is.
   // This can hide more than the user part, which is safe.
-  return maskAfterSchemes(pieces.replace(/\/\/[^/]*@/g, `//${MASKED_USERINFO}@`));
+  return maskLeftovers(pieces);
+}
+
+function maskLeftovers(text: string): string {
+  return maskAfterSchemes(text.replace(/\/\/[^/]*@/g, `//${MASKED_USERINFO}@`));
+}
+
+/** The schemes after which `new URL()` skips any run of slashes or backslashes, and ends the user part at a `\` too. */
+const SPECIAL_SCHEMES = new Set(['http:', 'https:', 'ws:', 'wss:', 'ftp:']);
+
+/** The user part of the whole value masked where it is written, when `new URL()` reads the value as one address with one. */
+function maskLeadingUserPart(value: string): string {
+  const url = parsedUrl(value.trim());
+  if (url === undefined || (url.username === '' && url.password === '')) return value;
+  const userPart = SPECIAL_SCHEMES.has(url.protocol) ? /^([^:]*:[/\\\t\n\r]*)[^/\\?#]*@/ : /^([^:]*:[/\t\n\r]*)[^/?#]*@/;
+  return value.replace(userPart, `$1${MASKED_USERINFO}@`);
 }
 
 /** A scheme that a setting address can use, with the run of slashes or backslashes after it, of any length. */

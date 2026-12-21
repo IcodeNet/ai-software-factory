@@ -20,6 +20,16 @@ function refuseSecret(command: string, path: string, key: string): CommandResult
 
 export function configSet(context: CliContext, pair: string): CommandResult<ConfigSetData> {
   const { key, value } = splitPair(pair);
+  const isSecret = findSetting(key)?.secret === true || looksSecretByName(key);
+  if (!isSecret) {
+    // The shown value of an odd stored form may not pass the checks below (stored `u:p@@host` shows as `***@host`),
+    // so an untouched save is answered before them and keeps the stored value.
+    const before = readEnvFile(context.envFile);
+    const storedValue = before.error === undefined ? before.values[key] : undefined;
+    if (storedValue !== undefined && value !== storedValue && value === maskUrlCredentials(storedValue)) {
+      return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value, changed: false, refused: false }, problems: [] };
+    }
+  }
   const problem = checkNonSecretPair(key, value);
   if (problem !== undefined) return { command: 'config set', exitCode: 1, data: { path: context.envFile, key, changed: false, refused: true }, problems: [problem] };
   const current = readEnvFile(context.envFile);
