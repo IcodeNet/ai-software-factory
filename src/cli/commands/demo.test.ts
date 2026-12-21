@@ -28,9 +28,21 @@ describe('demoCommand', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.data.whereToLook).toEqual([
-      'git -C /tmp/factory-sample-abc/origin.git log --oneline ai-factory/sample-1',
-      'git -C /tmp/factory-sample-abc/origin.git show --stat ai-factory/sample-1',
-      'ls /tmp/factory-sample-abc',
+      "git -C '/tmp/factory-sample-abc/origin.git' log --oneline ai-factory/sample-1",
+      "git -C '/tmp/factory-sample-abc/origin.git' show --stat ai-factory/sample-1",
+      "ls '/tmp/factory-sample-abc'",
+    ]);
+  });
+
+  it('should quote the temp folder in each where-to-look line when its path holds a space, a quote and $', async () => {
+    const runner: CommandRunner = async () => ({ exitCode: 0, stdout: "outcome: {\"status\":\"branch_pushed\"}\ntemp folder: /tmp/acme widgets o'brien $HOME", stderr: '' });
+
+    const result = await demoCommand(makeMockCliContext(), runner, '/repo');
+
+    expect(result.data.whereToLook).toEqual([
+      "git -C '/tmp/acme widgets o'\\''brien $HOME/origin.git' log --oneline ai-factory/sample-1",
+      "git -C '/tmp/acme widgets o'\\''brien $HOME/origin.git' show --stat ai-factory/sample-1",
+      "ls '/tmp/acme widgets o'\\''brien $HOME'",
     ]);
   });
 

@@ -1,6 +1,7 @@
 import { parse } from 'dotenv';
 import fs from 'node:fs';
 import path from 'node:path';
+import { shellQuote } from './fixes';
 import { layerDefinition, type DefinitionLayer } from '../definition/apply';
 
 export const DEFAULT_ENV_FILE = '.env';
@@ -59,7 +60,8 @@ export function contextEnv(context: { envFile: string; env: NodeJS.ProcessEnv; c
 export function retiredEnvFile(envFile: string, cwd: string): { path: string; fix: string } | undefined {
   const retired = path.resolve(cwd, RETIRED_ENV_FILE);
   if (retired === path.resolve(envFile) || !fs.existsSync(retired)) return undefined;
-  return { path: retired, fix: `{ echo; cat ${retired}; } >> ${envFile} && chmod 600 ${envFile} && rm ${retired}   # moves its settings into the one settings file` };
+  const [from, to] = [shellQuote(retired), shellQuote(envFile)];
+  return { path: retired, fix: `{ echo; cat ${from}; } >> ${to} && chmod 600 ${to} && rm ${from}   # moves its settings into the one settings file` };
 }
 
 /** Group or others can read the file: a secret kept there is then visible to every account on the machine. */

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { contextEnv, readEnvFile, removeLine, settingsLayers, upsertLine, writeFileAtomic } from '../env-file';
-import { secretFix, secretWhere } from '../fixes';
+import { secretFix, secretWhere, shellQuote } from '../fixes';
 import { MASKED_USERINFO } from '../../mcp/safe-text';
 import { findSetting, looksSecretByName, maskUrlCredentials } from '../settings';
 import type { CliContext, CommandResult } from '../types';
@@ -143,7 +143,7 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
   const problem = checkNonSecretPair(key, value);
   if (problem !== undefined) return { command: 'config set', exitCode: 1, data: { path: context.envFile, key, changed: false, refused: true }, problems: [problem] };
   const current = readEnvFile(context.envFile);
-  if (current.error !== undefined) return { command: 'config set', exitCode: 1, data: { path: context.envFile, key, changed: false, refused: true }, problems: [{ message: `cannot read ${context.envFile} (${current.error})`, fix: `ls -l ${context.envFile}` }] };
+  if (current.error !== undefined) return { command: 'config set', exitCode: 1, data: { path: context.envFile, key, changed: false, refused: true }, problems: [{ message: `cannot read ${context.envFile} (${current.error})`, fix: `ls -l ${shellQuote(context.envFile)}` }] };
   const stored = current.values[key];
   const text = current.exists ? fs.readFileSync(context.envFile, 'utf8') : '';
   writeFileAtomic(context.envFile, upsertLine(text, key, value));
