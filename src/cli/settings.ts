@@ -179,15 +179,15 @@ export function validateValue(name: string, value: string): string | undefined {
  * in any order; when a rule is unsure where an address part ends, it marks more. The rules:
  *
  * - The user part after `//`, up to the last `@` before the next `/`, as git and database clients read it, so a `#`
- *   or `?` in a password cannot end it; and the same after any named scheme with any run of slashes or backslashes
- *   (`http:u:p@host`).
+ *   or `?` in a password cannot end it; after a leading `/\`, `\/` or `\\`, up to the last `@` before either slash;
+ *   and the same after any named scheme with any run of slashes or backslashes (`http:u:p@host`).
  * - The user part that `new URL()` reads, for the whole value and for each address in it.
  * - A piece with an `@` that `new URL()` cannot read as an address with a host, other than a file path or an email
  *   address: everything before its last `@`, when that text holds a `:` or `/`.
  * - A setting of type `url` is read whole by `new URL()`, as `fetch` reads it, and everything after its first `?` or
  *   `#` is hidden. Any other value can hold several addresses (a command, a list): an address starts at a scheme or
- *   `//` anywhere in a piece (`--url=https://…`, `"https://…"`), and its query and fragment are hidden up to the next
- *   address that has a host and stands at the start of a piece or behind a flag or a quote; that next address has its
+ *   `//` anywhere in a piece (`--url=https://…`, `"https://…"`), or at `/\`, `\/` or `\\`, which a browser reads as
+ *   `//`, and its query and fragment are hidden up to the next address that has a host and stands at the start of a piece or behind a flag or a quote; that next address has its
  *   path hidden too when the query or fragment before it holds text, and so does every address after it. When
  *   `new URL()` cannot read it, everything after its first `?` or `#` is hidden. After a `jdbc:sqlserver:`, `jdbc:jtds:sqlserver:` or
  *   `mssql:` scheme, everything after the first `;` is hidden too (`;password=…`).
@@ -233,7 +233,11 @@ const WHOLE: Kind = 2;
 const KEEP_SEPARATORS: Kind = 1;
 type Mark = (start: number, end: number, kind: Kind) => void;
 
-const SLASHES_TO_LAST_AT = /\/\/[^/]*@/g;
+/**
+ * `//` up to the last `@` before the next `/`, as git reads it; or a start with a backslash (`/\`, `\\`) up to the last
+ * `@` before either slash, as a browser reads it.
+ */
+const SLASHES_TO_LAST_AT = /\/\/[^/]*@|(?<![/\\])(?:\/\\|\\[/\\])[^/\\]*@/g;
 const SEMICOLON_SCHEME = /(?:jdbc:(?:jtds:)?sqlserver|mssql):/i;
 const SEMICOLON_SCHEME_AT_START = /^(?:jdbc:(?:jtds:)?sqlserver|mssql):/i;
 const SEPARATOR = /[\s,;]/;
@@ -291,21 +295,22 @@ function markUrlUserPart(text: string, offset: number, mark: Mark): void {
 
 /**
  * A scheme, or `//` (`new URL()` drops a line break inside `http\n://`), which may start an address anywhere in a
- * piece. A scheme starts only where a run of scheme characters starts, so a long run with no `:` is read once, not
- * once for each of its letters.
+ * piece; so may `/\`, `\/` or `\\`, which a browser reads as `//`. A scheme starts only where a run of scheme
+ * characters starts, so a long run with no `:` is read once, not once for each of its letters.
  */
-const ADDRESS_START = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:|\/\//g;
+const ADDRESS_START = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:|\/\/|(?<![/\\])(?:\/\\|\\[/\\])/g;
 const SCHEME_AT_START = /^[A-Za-z][A-Za-z0-9+.-]*:/;
-const PROTOCOL_RELATIVE = /^\/\/[^/\\]/;
+const PROTOCOL_RELATIVE = /^[/\\]{2}[^/\\]/;
 
 /**
  * Where an address starts in the piece, or -1. A drive letter (`C:/work`) and a file path are not addresses, but `//`
- * and a host at the start of a piece is (`//h.example/?token=…`), as a browser or `curl` may read it.
+ * and a host at the start of a piece is (`//h.example/?token=…`, `/\h.example/?token=…`, `\\server\share?x=…`), as a
+ * browser or `curl` may read it.
  */
 function addressStart(piece: string): number {
   if (looksLikePath(piece) && !PROTOCOL_RELATIVE.test(piece)) return -1;
   for (const match of piece.matchAll(ADDRESS_START)) {
-    const isDrive = match[0].length === 2 && match[0] !== '//' && /[/\\]/.test(piece[match.index + 2] ?? '');
+    const isDrive = /^[A-Za-z]:$/.test(match[0]) && /[/\\]/.test(piece[match.index + 2] ?? '');
     if (!isDrive) return match.index;
   }
   return -1;
@@ -455,8 +460,8 @@ function looksLikePath(value: string): boolean {
 /**
  * Marks the user part of one piece: as `new URL()` reads it when the piece is an address with a host; otherwise
  * everything before its last `@` when that text holds a `:` or `/` (`u:p@host`, `x:u:p#w@host`, `localhost:3000/a@b`),
- * keeping a scheme written with `//` before it (`jdbc:mysql://`), so a value shown once reads the same when masked
- * again. The last `@` counts even after a `?` or `#`, since a password can hold either. An email address
+ * keeping a scheme written with `//` before it (`jdbc:mysql://`) or a leading `\/` or `\\`, so a value shown once reads
+ * the same when masked again. The last `@` counts even after a `?` or `#`, since a password can hold either. An email address
  * (`bot@acme-widgets.example`) has neither a `:` nor a `/` before its `@` and is kept.
  */
 function markPiece(piece: string, offset: number, mark: Mark): void {
@@ -473,6 +478,6 @@ function markPiece(piece: string, offset: number, mark: Mark): void {
   const lastAt = address.lastIndexOf('@');
   const before = address.slice(0, lastAt);
   if (lastAt === -1 || !/[:/]/.test(before)) return;
-  const scheme = /^(?:[A-Za-z][A-Za-z0-9+.-]*:)+[/\\]{2,}/.exec(before)?.[0] ?? '';
+  const scheme = /^(?:(?:[A-Za-z][A-Za-z0-9+.-]*:)+[/\\]{2,}|[/\\]{2})/.exec(before)?.[0] ?? '';
   mark(offset + start + scheme.length, offset + start + lastAt, WHOLE);
 }

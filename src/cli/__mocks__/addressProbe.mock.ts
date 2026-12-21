@@ -18,7 +18,7 @@ export interface AddressProbe {
   hiddenWhole: string[];
 }
 
-const SCHEMES = ['http://', 'https://', 'HTTPS://', 'http:', 'https:/', 'ws://', 'ftp://', 'redis://', 'postgres://', 'jdbc:mysql://', 'git+ssh://', 'x:', 'http\n://', '//'];
+const SCHEMES = ['http://', 'https://', 'HTTPS://', 'http:', 'https:/', 'ws://', 'ftp://', 'redis://', 'postgres://', 'jdbc:mysql://', 'git+ssh://', 'x:', 'http\n://', '//', '/\\', '\\/', '\\\\'];
 const HOSTS = ['h.example', 'a-b.example', '127.0.0.1', '[::1]', 'H.EXAMPLE'];
 const PORTS = ['', '', ':8080', ':6379'];
 const PATHS = ['', '/', '/a', '/a;b', '/a,b', '/a b', '/a\tb', '/a@b', '/v1;', '/db', '/x/y z', '/p;x=1,y'];
@@ -95,15 +95,17 @@ function urlMarkers(text: string): string[] {
 /**
  * The markers that some reader of the address alone puts in a user part, query or fragment: `new URL()`; git and
  * database clients, which end the user part at the last `@` before the first `/` after `://` (or after a leading
- * `//`), so a `#` or `?` in a password does not end it; and, for an address `new URL()` cannot read, everything after
+ * `//`), so a `#` or `?` in a password does not end it; a browser, which reads a leading `/\`, `\/` or `\\` as `//`
+ * and ends the user part at either kind of slash; and, for an address `new URL()` cannot read, everything after
  * its first `?` or `#`, since its parts cannot be told apart.
  */
 function hiddenMarkers(address: string): string[] {
   const found = urlMarkers(address);
   const schemeSlashes = address.indexOf('://');
-  const authorityAt = address.startsWith('//') ? 2 : schemeSlashes === -1 ? -1 : schemeSlashes + 3;
+  const mixedStart = /^[/\\]{2}/.test(address) && !address.startsWith('//');
+  const authorityAt = /^[/\\]{2}/.test(address) ? 2 : schemeSlashes === -1 ? -1 : schemeSlashes + 3;
   if (authorityAt !== -1) {
-    const authority = address.slice(authorityAt).split('/', 1)[0] ?? '';
+    const authority = address.slice(authorityAt).split(mixedStart ? /[/\\]/ : '/', 1)[0] ?? '';
     const userPart = authority.slice(0, Math.max(0, authority.lastIndexOf('@')));
     found.push(...[...userPart.matchAll(MARKER)].map((match) => match[0]));
   }
