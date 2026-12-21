@@ -206,8 +206,49 @@ describe('maskUrlCredentials', () => {
     expect([maskUrlCredentials('http://a.example/?t=SE CRET'), maskUrlCredentials('http://a.example/?a=1,b=SECRET;c=SECRET2 http://b.example/')]).toEqual(['http://a.example/?*** ***', 'http://a.example/?***,***;*** http://b.example/']);
   });
 
+  it('should hide a query or fragment whose first character is a list separator, with the rest of it', () => {
+    const cases: Array<[string, string]> = [
+      ['https://h.example/?;token=SECRET', 'https://h.example/?***;***'],
+      ['https://h.example/? token=SECRET', 'https://h.example/?*** ***'],
+      ['https://h.example/#,x=SECRET', 'https://h.example/#***,***'],
+      ['https://h.example/?#,x=SECRET', 'https://h.example/?#***,***'],
+      ['https://u:SECRET@h.example/?\ttoken=SECRET2', 'https://***@h.example/?***\t***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should keep a bare ? or # and the next address as written when nothing follows the mark but a separator', () => {
+    expect([maskUrlCredentials('https://h.example/?'), maskUrlCredentials('https://h.example/#'), maskUrlCredentials('https://u:SECRET@h.example?'), maskUrlCredentials('https://h.example/?,https://b.example/x?t=SECRET'), maskUrlCredentials('https://h.example/? ')]).toEqual([
+      'https://h.example/?',
+      'https://h.example/#',
+      'https://***@h.example?',
+      'https://h.example/?,https://b.example/x?***',
+      'https://h.example/? ',
+    ]);
+  });
+
+  it('should hide the query of an address with a scheme but no host when it has one', () => {
+    expect([maskUrlCredentials('jdbc:mysql://h.example/db?password=SECRET'), maskUrlCredentials('localhost:3000/?token=SECRET'), maskUrlCredentials('a:b?c')]).toEqual(['jdbc:mysql://h.example/db?***', 'localhost:3000/?***', 'a:b?***']);
+  });
+
+  it('should give the same text when a shown value is masked again', () => {
+    const shapes = [
+      'https://acme-user:SECRET@h.example/v1?token=SECRET2#part',
+      'https://h.example/?;token=SECRET',
+      'https://u:SECRET@h.example/?\ttoken=SECRET2',
+      'http://a.example/?a=1,b=SECRET;c=SECRET2 http://b.example/',
+      'jdbc:mysql://h.example/db?a=1,b=SECRET',
+      'localhost:3000/?token=SECRET',
+      'https://u:SECRET@h.example?#',
+      'http:acme-user:SE CRET@h.example',
+      'https://h.example/#a?SECRET',
+    ];
+    const shown = shapes.map((value) => maskUrlCredentials(value));
+    expect(shown.map((value) => maskUrlCredentials(value))).toEqual(shown);
+  });
+
   it('should leave a path or text with ? or # that is not an address as written', () => {
-    for (const value of ['/work/acme?draft', 'issue #42', 'why?']) expect(maskUrlCredentials(value)).toBe(value);
+    for (const value of ['/work/acme?draft', 'issue #42', 'why?', 'abc#1', './a?b', 'C:\\work\\a?b', 'C:/work/a?b#c', '#ff0000', 'en-GB,fr#x', '0 0 12 ? * MON', 'bot@acme.example', 'http://h.example/path/@me']) expect(maskUrlCredentials(value)).toBe(value);
   });
 
   it('should mask a long value full of queries and fragments quickly', () => {
@@ -216,6 +257,10 @@ describe('maskUrlCredentials', () => {
     maskUrlCredentials(`http://h.example/? ${'a:b '.repeat(300_000)}`);
     maskUrlCredentials(`${'http:'.repeat(200_000)}?#`);
     maskUrlCredentials('?#'.repeat(500_000));
+    maskUrlCredentials(`${'?#'.repeat(500_000)}x`);
+    maskUrlCredentials('http://h.example/?;'.repeat(50_000));
+    maskUrlCredentials(`https://u:p@h.example${'?'.repeat(1_000_000)}`);
+    maskUrlCredentials('a:b?, '.repeat(200_000));
     expect(Date.now() - started).toBeLessThan(3000);
   });
 

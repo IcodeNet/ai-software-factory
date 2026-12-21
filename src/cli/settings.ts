@@ -175,8 +175,8 @@ export function validateValue(name: string, value: string): string | undefined {
  * and `http:user:pass@host` without `//` counts. A value with an `@` that is not such a URL keeps only what follows its
  * last `@` when the text before it holds a `:` or `/`, since that text may be a user name and password; an email
  * address such as `bot@acme-widgets.example` has neither and is shown as written. The query (`?…`) and fragment (`#…`)
- * of an address are shown as `?***` and `#***` when they are not empty, since a token is often written there; the
- * path is kept. A value that holds several addresses has each one masked.
+ * of an address with a scheme, other than a file path, are shown as `?***` and `#***` when they are not empty, since a
+ * token is often written there; the path is kept. A value that holds several addresses has each one masked.
  */
 export function maskUrlCredentials(value: string): string {
   if (!/[@?#]/.test(value)) return value;
@@ -185,16 +185,23 @@ export function maskUrlCredentials(value: string): string {
   // First the user part of the whole value, as `new URL()` reads it (it ends at the last `@` and skips tabs and line
   // breaks), so a password that holds `@`, a comma or blank space is not cut apart by the split below.
   const parts = maskLeftovers(maskLeadingUserPart(value)).split(/([\s,;]+)/);
+  // Remembered for one piece, since a piece is checked both as what follows a bare `?` and as itself.
+  let checked = { index: -1, address: false };
+  const isAddressAt = (index: number): boolean => {
+    if (checked.index !== index) checked = { index, address: isAddressWithHost(parts[index] ?? '') };
+    return checked.address;
+  };
   let inHiddenTail = false;
   for (let index = 0; index < parts.length; index += 2) {
     const piece = parts[index] ?? '';
     // A query or fragment that held a comma or blank space was cut by the split: the pieces after it, up to the next
     // address, are the rest of it.
-    if (inHiddenTail && !isAddressWithHost(piece)) {
+    if (inHiddenTail && !isAddressAt(index)) {
       if (piece !== '') parts[index] = MASKED_USERINFO;
       continue;
     }
-    const masked = maskQueryAndFragment(maskOneUrl(piece));
+    const shown = maskOneUrl(piece);
+    const masked = maskQueryAndFragment(shown, continuationOf(shown, parts, index, isAddressAt));
     parts[index] = masked.shown;
     inHiddenTail = masked.hidden;
   }
@@ -205,18 +212,32 @@ export function maskUrlCredentials(value: string): string {
 const isAddressWithHost = (piece: string): boolean => piece.includes(':') && (parsedUrl(piece)?.host ?? '') !== '';
 
 /** What a query and a fragment are shown as. */
-export const MASKED_QUERY = `?${MASKED_USERINFO}`;
-export const MASKED_FRAGMENT = `#${MASKED_USERINFO}`;
+const MASKED_QUERY = `?${MASKED_USERINFO}`;
+const MASKED_FRAGMENT = `#${MASKED_USERINFO}`;
+
+/**
+ * The separator and piece after a piece that ends in a bare `?` or `#`, unless that piece is empty or another address. The split
+ * cuts `https://h.example/?;token=…` after the `?`, yet `new URL()` reads `;token=…` as the query, so the piece is read
+ * together with what follows it. Only one piece is needed: any text after the `?` or `#` makes them not empty.
+ */
+function continuationOf(piece: string, parts: readonly string[], index: number, isAddressAt: (index: number) => boolean): string {
+  if (!piece.endsWith('?') && !piece.endsWith('#')) return '';
+  const next = parts[index + 2] ?? '';
+  return next === '' || isAddressAt(index + 2) ? '' : `${parts[index + 1] ?? ''}${next}`;
+}
 
 /**
  * The query and fragment of one address shown as {@link MASKED_QUERY} and {@link MASKED_FRAGMENT} where they are
- * written, when `new URL()` reads them as not empty. The first `?` or `#` in the text is where `new URL()` starts
- * them, since either one ends the host. `hidden` says whether anything was masked.
+ * written, when `new URL()` reads them as not empty in the piece followed by `after` (see {@link continuationOf}).
+ * Any address with a scheme counts, with or without a host (`jdbc:mysql://h/db?…`, `localhost:3000/?…`), but not a
+ * file path; this can hide the query of text such as `a:b?c`, which is safe. The first `?` or `#` in the text is where
+ * `new URL()` starts them, since either one ends the host or, without a host, the path. `hidden` says whether
+ * anything was masked.
  */
-function maskQueryAndFragment(piece: string): { shown: string; hidden: boolean } {
-  if (!/[?#]/.test(piece)) return { shown: piece, hidden: false };
-  const url = parsedUrl(piece);
-  if (url === undefined || url.host === '' || (url.search === '' && url.hash === '')) return { shown: piece, hidden: false };
+function maskQueryAndFragment(piece: string, after: string): { shown: string; hidden: boolean } {
+  if (!/[?#]/.test(piece) || looksLikePath(piece)) return { shown: piece, hidden: false };
+  const url = parsedUrl(`${piece}${after}`);
+  if (url === undefined || (url.search === '' && url.hash === '')) return { shown: piece, hidden: false };
   const queryAt = piece.indexOf('?');
   const hashAt = piece.indexOf('#');
   const queryFirst = queryAt !== -1 && (hashAt === -1 || queryAt < hashAt);
@@ -249,12 +270,21 @@ function maskOneUrl(value: string): string {
   const url = parsedUrl(written);
   if (url !== undefined && url.host !== '') {
     if (url.username === '' && url.password === '') return value;
-    const bare = bareHost(url, written);
+    // `href` keeps an empty `?` or `#`, so only the text before them says whether the host was written bare.
+    const emptyTail = written.slice(trailingMarksStart(written));
+    const bare = bareHost(url, written.slice(0, written.length - emptyTail.length));
     url.username = MASKED_USERINFO;
     url.password = '';
-    return hrefAsWritten(url, bare);
+    return bare && emptyTail !== '' ? `${url.href.slice(0, -emptyTail.length - 1)}${emptyTail}` : hrefAsWritten(url, bare);
   }
   if (looksLikePath(written)) return value;
   const lastAt = written.lastIndexOf('@');
   return /[:/]/.test(written.slice(0, lastAt)) ? `${MASKED_USERINFO}${written.slice(lastAt)}` : value;
+}
+
+/** Where the run of `?` and `#` at the end of the text starts; a loop, since a regex anchored at the end is slow on long runs. */
+function trailingMarksStart(text: string): number {
+  let start = text.length;
+  while (start > 0 && (text[start - 1] === '?' || text[start - 1] === '#')) start -= 1;
+  return start;
 }

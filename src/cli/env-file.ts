@@ -67,7 +67,34 @@ export function readableByOthers(file: string): boolean {
   return fs.existsSync(file) && (fs.statSync(file).mode & 0o077) !== 0;
 }
 
-const KEY_LINE = (key: string) => new RegExp(`^\\s*(export\\s+)?${key}\\s*=`);
+/**
+ * One assignment as dotenv 17 reads it (its own `LINE` pattern, copied since it is not exported): `KEY=value` or
+ * `KEY: value`, with an optional `export `, and a value in single, double or back quotes that may run over several
+ * lines. Reading the file with the same pattern means a line inside another key's quoted value is never taken for an
+ * assignment, and the whole of a value that spans several lines is replaced.
+ */
+const DOTENV_LINE = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/gm;
+
+/** Where one assignment sits in the text: from the start of its key's line to the end of the line its value ends on. */
+interface Span {
+  start: number;
+  end: number;
+}
+
+/** Every assignment of the key, in file order. dotenv reads `\r\n` and a lone `\r` as `\n`; the same-length stand-in keeps the offsets. */
+function assignmentSpans(text: string, key: string): Span[] {
+  const scanned = text.replace(/\r\n/g, ' \n').replace(/\r/g, '\n');
+  const spans: Span[] = [];
+  for (const match of scanned.matchAll(DOTENV_LINE)) {
+    if (match[1] !== key) continue;
+    const keyAt = match.index + match[0].indexOf(key);
+    const lastAt = match.index + match[0].trimEnd().length;
+    const lineEnd = scanned.indexOf('\n', lastAt);
+    const end = lineEnd === -1 ? text.length : text[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
+    spans.push({ start: scanned.lastIndexOf('\n', keyAt - 1) + 1, end });
+  }
+  return spans;
+}
 
 /** Single quotes keep `#` and spaces literal in dotenv; a value needing them that holds a single quote is refused earlier. */
 export function formatValue(value: string): string {
@@ -75,20 +102,30 @@ export function formatValue(value: string): string {
   return needsQuotes ? `'${value}'` : value;
 }
 
-/** Changes the last line for the key, the one the reader uses when a file has two (dotenv keeps the last). */
+/** Changes the last assignment for the key, the one dotenv keeps when a file has two, all of its lines included. */
 export function upsertLine(text: string, key: string, value: string): string {
   const line = `${key}=${formatValue(value)}`;
-  const lines = text.length === 0 ? [] : text.replace(/\n$/, '').split('\n');
-  const index = lines.findLastIndex((existing) => KEY_LINE(key).test(existing));
-  if (index === -1) lines.push(line);
-  else lines[index] = line;
-  return `${lines.join('\n')}\n`;
+  const last = assignmentSpans(text, key).at(-1);
+  if (last !== undefined) {
+    const changed = `${text.slice(0, last.start)}${line}${text.slice(last.end)}`;
+    return changed.endsWith('\n') ? changed : `${changed}\n`;
+  }
+  const body = text.replace(/\n$/, '');
+  return body.length === 0 ? `${line}\n` : `${body}\n${line}\n`;
 }
 
 export function removeLine(text: string, key: string): { text: string; removed: boolean } {
-  const lines = text.replace(/\n$/, '').split('\n');
-  const kept = lines.filter((existing) => !KEY_LINE(key).test(existing));
-  return { text: kept.length === 0 ? '' : `${kept.join('\n')}\n`, removed: kept.length !== lines.length };
+  const spans = assignmentSpans(text, key);
+  if (spans.length === 0) return { text, removed: false };
+  let kept = '';
+  let from = 0;
+  for (const span of spans) {
+    kept += text.slice(from, span.start);
+    // The line break after the assignment goes with it.
+    from = text.startsWith('\r\n', span.end) ? span.end + 2 : text[span.end] === '\n' || text[span.end] === '\r' ? span.end + 1 : span.end;
+  }
+  kept += text.slice(from);
+  return { text: kept.trim() === '' ? '' : kept.endsWith('\n') ? kept : `${kept}\n`, removed: true };
 }
 
 /** Temp file in the same folder, then rename, so a reader never meets a half-written file. */

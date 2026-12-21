@@ -92,11 +92,42 @@ describe('upsertLine', () => {
   it('should change the last line for the key when the file has two, the one the reader uses', () => {
     expect(upsertLine('B=1\nC=3\nB=4\n', 'B', '2')).toBe('B=1\nC=3\nB=2\n');
   });
+
+  it('should leave a line inside another key\'s quoted value alone when that line looks like the key', () => {
+    expect(upsertLine("PORT=3000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n", 'PORT', '4000')).toBe("PORT=4000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n");
+  });
+
+  it('should replace every line of the last assignment when its quoted value spans several lines', () => {
+    expect(upsertLine("VERIFY_COMMANDS=old\nVERIFY_COMMANDS='echo ready\nPORT=4999\n'\n", 'VERIFY_COMMANDS', 'echo-new')).toBe('VERIFY_COMMANDS=old\nVERIFY_COMMANDS=echo-new\n');
+  });
+
+  it('should skip lines inside double- and back-quoted values when they look like the key', () => {
+    expect(upsertLine('PORT=1\nA="x\nPORT=2\n"\nB=`y\nPORT=3`\n', 'PORT', '9')).toBe('PORT=9\nA="x\nPORT=2\n"\nB=`y\nPORT=3`\n');
+  });
+
+  it('should change a KEY: value line when it is the last one for the key, as dotenv reads it', () => {
+    expect(upsertLine('DECISION_URL=https://b.example\nDECISION_URL: https://a.example\n', 'DECISION_URL', 'https://n.example')).toBe('DECISION_URL=https://b.example\nDECISION_URL=https://n.example\n');
+  });
+
+  it('should keep the other line endings when the file uses CRLF', () => {
+    expect(upsertLine('PORT=1\r\nLOG_LEVEL=info\r\n', 'PORT', '9')).toBe('PORT=9\r\nLOG_LEVEL=info\r\n');
+  });
 });
 
 describe('removeLine', () => {
   it('should not touch a key that only shares a prefix when removing one', () => {
     expect(removeLine('PORT=1\nPORTAL=2\n', 'PORT')).toEqual({ text: 'PORTAL=2\n', removed: true });
+  });
+
+  it('should keep another key\'s quoted value whole when one of its lines looks like the key', () => {
+    expect(removeLine("PORT=3000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n", 'PORT')).toEqual({ text: "VERIFY_COMMANDS='echo ready\nPORT=7777\n'\n", removed: true });
+  });
+
+  it('should remove every line of a value that spans several lines, and KEY: value lines too', () => {
+    expect([removeLine("PORT=3000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n", 'VERIFY_COMMANDS'), removeLine('A=1\nPORT: 2\nexport PORT=3', 'PORT')]).toEqual([
+      { text: 'PORT=3000\n', removed: true },
+      { text: 'A=1\n', removed: true },
+    ]);
   });
 });
 
