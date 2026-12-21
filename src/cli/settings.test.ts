@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { findSetting, listSettings, looksSecretByName, maskUrlCredentials, schemaKeys, suggestNames, validateValue } from './settings';
 import { SETTING_META } from './settings-meta';
+import { makeAddressProbes } from './__mocks__/addressProbe.mock';
 
 describe('listSettings', () => {
   it('should describe every key loadConfig reads when the metadata table is complete', () => {
@@ -163,8 +164,8 @@ describe('maskUrlCredentials', () => {
     expect([maskUrlCredentials('https://acme-user:p@ss@factory.acme-widgets.example'), maskUrlCredentials('http://a@b@c@factory.acme-widgets.example/v1')]).toEqual(['https://***@factory.acme-widgets.example', 'http://***@factory.acme-widgets.example/v1']);
   });
 
-  it('should hide the user and password when the address has no // or a single /', () => {
-    expect([maskUrlCredentials('http:acme-user:planted-marker@factory.acme-widgets.example'), maskUrlCredentials('http:/acme-user:planted-marker@factory.acme-widgets.example')]).toEqual(['http://***@factory.acme-widgets.example', 'http://***@factory.acme-widgets.example']);
+  it('should hide the user and password and keep the slashes as written when the address has no // or a single /', () => {
+    expect([maskUrlCredentials('http:acme-user:planted-marker@factory.acme-widgets.example'), maskUrlCredentials('http:/acme-user:planted-marker@factory.acme-widgets.example')]).toEqual(['http:***@factory.acme-widgets.example', 'http:/***@factory.acme-widgets.example']);
   });
 
   it('should hide the user name when only a user name or only a password is written', () => {
@@ -179,8 +180,8 @@ describe('maskUrlCredentials', () => {
     expect(maskUrlCredentials('https://acme-user:planted-marker@[::1]:3000')).toBe('https://***@[::1]:3000');
   });
 
-  it('should keep only what follows the last @ when the value does not parse as a URL', () => {
-    expect([maskUrlCredentials('acme-user:planted-marker@127.0.0.1:3000'), maskUrlCredentials('http://acme-user:planted-marker@'), maskUrlCredentials('acme:acme-user:planted-marker@127.0.0.1')]).toEqual(['***@127.0.0.1:3000', '***@', '***@127.0.0.1']);
+  it('should keep only what follows the last @, and a scheme up to its //, when the value does not parse as a URL', () => {
+    expect([maskUrlCredentials('acme-user:planted-marker@127.0.0.1:3000'), maskUrlCredentials('http://acme-user:planted-marker@'), maskUrlCredentials('acme:acme-user:planted-marker@127.0.0.1')]).toEqual(['***@127.0.0.1:3000', 'http://***@', '***@127.0.0.1']);
   });
 
   it('should show a non-empty query and fragment as ?*** and #*** and keep the path when an address has them', () => {
@@ -274,6 +275,53 @@ describe('maskUrlCredentials', () => {
 
   it('should hide the query of an address with a scheme but no host when it has one', () => {
     expect([maskUrlCredentials('jdbc:mysql://h.example/db?password=SECRET'), maskUrlCredentials('localhost:3000/?token=SECRET'), maskUrlCredentials('a:b?c')]).toEqual(['jdbc:mysql://h.example/db?***', 'localhost:3000/?***', 'a:b?***']);
+  });
+
+  it('should hide from the first ? or # with text after it when new URL() cannot read the joined address', () => {
+    const cases: Array<[string, string]> = [
+      ['curl -sf http://127.0.0.1:8080 localhost:3000/?token=SECRET', 'curl -sf http://127.0.0.1:8080 localhost:3000/?***'],
+      ['https://a.example localhost:3000/?t=SECRET', 'https://a.example localhost:3000/?***'],
+      ['redis://:SECRET@h:6379, localhost:3000/?t=SECRET2', 'redis://***@h:6379, localhost:3000/?***'],
+      ['https://a.example:443,jdbc:mysql://h/db?password=SECRET', 'https://a.example:443,jdbc:mysql://h/db?***'],
+      ['https://a.example:80, x:y?SECRET', 'https://a.example:80, x:y?***'],
+      ['http://[::1] localhost:3000/?t=SECRET', 'http://[::1] localhost:3000/?***'],
+      ['https://a.example:8080 ;?t=SECRET', 'https://a.example:8080 ;?***'],
+      ['http://[::1]:8080;?t=SECRET', 'http://[::1]:8080;?***'],
+      ['http://[fe80::1%25eth0]/?t=SECRET', 'http://[fe80::1%25eth0]/?***'],
+      ['https://a.example:8080 #;SECRET', 'https://a.example:8080 #***;***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should keep a bare ? or # as written when new URL() cannot read the address and no text follows the mark', () => {
+    expect([maskUrlCredentials('https://a.example:8080 ;?'), maskUrlCredentials('https://a.example:8080 ?#;')]).toEqual(['https://a.example:8080 ;?', 'https://a.example:8080 ?#;']);
+  });
+
+  it('should keep the scheme and hide the query when an address with no host has an @ before or inside its query', () => {
+    const cases: Array<[string, string]> = [
+      ['jdbc:mysql://h.example/db?user=u@x&password=SECRET', 'jdbc:mysql://h.example/db?***'],
+      ['jdbc:mysql://u:SECRET@h.example/db?password=SECRET2', 'jdbc:mysql://***@h.example/db?***'],
+      ['mailto:a@b.example?subject=SECRET', '***@b.example?***'],
+      ['localhost:3000/a@b?t=SECRET', '***@b?***'],
+      ['u:p@localhost:3000/?t=SECRET', '***@localhost:3000/?***'],
+      ['x:y@h?t=SECRET', '***@h?***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should hide the query when an @ in the query of an address with a host follows the //', () => {
+    expect([maskUrlCredentials('http://h.example?u=a@b&p=SECRET'), maskUrlCredentials('https://h.example/x?u=a@b.example#SECRET2')]).toEqual(['http://h.example?***', 'https://h.example/x?***#***']);
+  });
+
+  it('should never show a marker that new URL() reads in a user part, query or fragment of an address when values are built from many pieces', () => {
+    const probes = makeAddressProbes(20261221, 6000);
+    const started = Date.now();
+    const shown = probes.map((probe) => maskUrlCredentials(probe.value));
+    const elapsed = Date.now() - started;
+    expect(probes.filter((probe, index) => probe.hidden.some((marker) => shown[index]?.includes(marker)))).toEqual([]);
+    expect(shown.filter((value) => maskUrlCredentials(value) !== value)).toEqual([]);
+    expect(probes.reduce((total, probe) => total + probe.hidden.length, 0)).toBeGreaterThan(15_000);
+    expect(elapsed).toBeLessThan(1500);
   });
 
   it('should give the same text when a shown value is masked again', () => {
