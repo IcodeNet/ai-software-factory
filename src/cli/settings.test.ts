@@ -165,6 +165,11 @@ describe('maskUrlCredentials', () => {
     ['text, marks and ;', 'x?;'.repeat(333_334)],
     ['both marks and ;', '?#;'.repeat(333_334)],
     ['schemes, marks and ;', 'http:?;'.repeat(142_858)],
+    ['many addresses with // and a query', '//h.example/?t=1 '.repeat(58_824)],
+    ['a query then many addresses', `https://h.example/?t=1 ${'https://y.example/p '.repeat(50_000)}`],
+    ['a query then many addresses with // and no space', `https://h.example/?t=1,${'//y.example/p,'.repeat(66_667)}`],
+    ['a long run of slashes before a ?', `${'/'.repeat(1_000_000)}?x`],
+    ['a long run of slashes after a letter', `a${'/'.repeat(1_000_000)}?x`],
   ])('should mask a long value quickly when it is %s', (_shape, value) => {
     const started = Date.now();
     maskUrlCredentials(value);
@@ -221,7 +226,7 @@ describe('maskUrlCredentials', () => {
   });
 
   it('should hide the query of every address when a value holds more than one', () => {
-    expect(maskUrlCredentials('http://a.example/?t=SECRET,http://b.example/x?t=SECRET2 http://c.example/')).toBe('http://a.example/?***,http://b.example/x?*** http://c.example/');
+    expect(maskUrlCredentials('http://a.example/?t=SECRET,http://b.example/x?t=SECRET2 http://c.example/')).toBe('http://a.example/?***,http://b.example/***?*** http://c.example/');
   });
 
   it('should hide the rest of a query that holds a comma, semicolon or blank space up to the next address', () => {
@@ -456,6 +461,35 @@ describe('maskUrlCredentials', () => {
     for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
   });
 
+  it('should hide the path of an address that follows a query or fragment with text in it, since a reader of the whole value reads it as part of that query', () => {
+    const cases: Array<[string, string]> = [
+      ['https://h.example/?a=1, https://y.example/cb;sig=SECRET', 'https://h.example/?***, https://y.example/***;***'],
+      ['https://h.example/?a=1 https://y.example/hooks/SECRET/send?q=SECRET2', 'https://h.example/?*** https://y.example/***?***'],
+      ['curl "https://h.example/#a" "https://y.example/hooks/SECRET/send"', 'curl "https://h.example/#*** "https://y.example/***'],
+      ['https://a.example/?x=1, https://b.example/p, https://c.example/q;sig=SECRET', 'https://a.example/?***, https://b.example/***, https://c.example/***;***'],
+      ['https://a.example/?x=1, https://b.example/p, sig=SECRET', 'https://a.example/?***, https://b.example/***, ***'],
+      ['https://a.example/?, https://b.example/cb;sig=SECRET', 'https://a.example/?, ***;***'],
+      ['https://a.example/?x=1 https://u:SECRET@b.example:8080/p', 'https://a.example/?*** https://***@b.example:8080/***'],
+    ];
+    for (const [value, shown] of cases) expect([maskUrlCredentials(value), maskUrlCredentials(value, 'VERIFY_COMMANDS')]).toEqual([shown, shown]);
+  });
+
+  it('should show the path of an address in a list when the address before it has no query or fragment', () => {
+    expect([maskUrlCredentials('https://a.example/x, https://b.example/cb;v=1'), maskUrlCredentials('https://a.example/?x=1, https://b.example')]).toEqual(['https://a.example/x, https://b.example/cb;v=1', 'https://a.example/?***, https://b.example']);
+  });
+
+  it('should hide the query and fragment of an address written with // and no scheme', () => {
+    const cases: Array<[string, string]> = [
+      ['//h.example/?token=SECRET', '//h.example/?***'],
+      ['//h.example/x#SECRET', '//h.example/x#***'],
+      ['curl -sf //h.example/?token=SECRET', 'curl -sf //h.example/?***'],
+      ['npm test;smoke //h.example/health?token=SECRET', 'npm test;smoke //h.example/health?***'],
+      ['//u:SECRET@h.example/?t=SECRET2', '//***@h.example/?***'],
+      ['https://a.example/?x=1, //h.example/cb;sig=SECRET', 'https://a.example/?***, ***;***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
   it('should give the same text when a shown value is masked again', () => {
     const shapes = [
       'https://acme-user:SECRET@h.example/v1?token=SECRET2#part',
@@ -479,7 +513,7 @@ describe('maskUrlCredentials', () => {
   });
 
   it('should leave a path or text with ? or # that is not an address as written', () => {
-    for (const value of ['/work/acme?draft', 'issue #42', 'why?', 'abc#1', './a?b', 'C:\\work\\a?b', 'C:/work/a?b#c', '#ff0000', 'en-GB,fr#x', '0 0 12 ? * MON', 'bot@acme.example', 'http://h.example/path/@me', 'git@h.example:org/repo.git', 'a%3Fb%23c', 'a\uff1fb\uff20c', 'note: ask bot@acme.example']) expect(maskUrlCredentials(value)).toBe(value);
+    for (const value of ['/work/acme?draft', 'issue #42', 'why?', 'abc#1', './a?b', 'C:\\work\\a?b', 'C:/work/a?b#c', '#ff0000', 'en-GB,fr#x', '0 0 12 ? * MON', 'bot@acme.example', 'http://h.example/path/@me', 'git@h.example:org/repo.git', 'a%3Fb%23c', 'a\uff1fb\uff20c', 'note: ask bot@acme.example', '// why?', '///work/a?b']) expect(maskUrlCredentials(value)).toBe(value);
   });
 
   it('should show the value as written when it has no user part', () => {

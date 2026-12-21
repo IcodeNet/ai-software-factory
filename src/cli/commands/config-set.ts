@@ -136,7 +136,7 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
         command: 'config set',
         exitCode: 1,
         data: { path: context.envFile, key, changed: false, refused: true },
-        problems: [{ key, message: `${key} still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)`, fix: hiddenFix(key, sentBack.source, shellOutranks(context, key)) }],
+        problems: [{ key, message: `${key} still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #, or the path of an address that follows a query)`, fix: hiddenFix(key, sentBack.source, shellOutranks(context, key)) }],
       };
     }
   }

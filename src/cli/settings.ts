@@ -187,8 +187,9 @@ export function validateValue(name: string, value: string): string | undefined {
  * - A setting of type `url` is read whole by `new URL()`, as `fetch` reads it, and everything after its first `?` or
  *   `#` is hidden. Any other value can hold several addresses (a command, a list): an address starts at a scheme or
  *   `//` anywhere in a piece (`--url=https://…`, `"https://…"`), and its query and fragment are hidden up to the next
- *   address that has a host and stands at the start of a piece or behind a flag or a quote. When `new URL()` cannot
- *   read it, everything after its first `?` or `#` is hidden. After a `jdbc:sqlserver:`, `jdbc:jtds:sqlserver:` or
+ *   address that has a host and stands at the start of a piece or behind a flag or a quote; that next address has its
+ *   path hidden too when the query or fragment before it holds text, and so does every address after it. When
+ *   `new URL()` cannot read it, everything after its first `?` or `#` is hidden. After a `jdbc:sqlserver:`, `jdbc:jtds:sqlserver:` or
  *   `mssql:` scheme, everything after the first `;` is hidden too (`;password=…`).
  */
 export function maskUrlCredentials(value: string, name?: string): string {
@@ -295,10 +296,14 @@ function markUrlUserPart(text: string, offset: number, mark: Mark): void {
  */
 const ADDRESS_START = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:|\/\//g;
 const SCHEME_AT_START = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const PROTOCOL_RELATIVE = /^\/\/[^/\\]/;
 
-/** Where an address starts in the piece, or -1. A drive letter (`C:/work`) and a file path are not addresses. */
+/**
+ * Where an address starts in the piece, or -1. A drive letter (`C:/work`) and a file path are not addresses, but `//`
+ * and a host at the start of a piece is (`//h.example/?token=…`), as a browser or `curl` may read it.
+ */
 function addressStart(piece: string): number {
-  if (looksLikePath(piece)) return -1;
+  if (looksLikePath(piece) && !PROTOCOL_RELATIVE.test(piece)) return -1;
   for (const match of piece.matchAll(ADDRESS_START)) {
     const isDrive = match[0].length === 2 && match[0] !== '//' && /[/\\]/.test(piece[match.index + 2] ?? '');
     if (!isDrive) return match.index;
@@ -349,7 +354,9 @@ function readTail(state: TailState, text: string): TailState {
  * part of the first one's host or path. An address runs from its start over the pieces after it, since the cut can
  * fall inside it (`https://d.example/api;jsessionid=abc?token=…`, `https://h.example/?;token=…`), up to the next
  * address with a host that {@link startsNewAddress} accepts; the text in front of that address in its piece stays part
- * of this one.
+ * of this one. An address that follows a query or fragment with text in it is still in that query for a reader of the
+ * whole value (`https://h/?a=1, https://y/cb;sig=…`), so its path is hidden too, and so is the path of every address
+ * after it.
  */
 function markPieces(value: string, mark: Mark): void {
   const parts = value.split(/([\s,;]+)/);
@@ -360,13 +367,14 @@ function markPieces(value: string, mark: Mark): void {
     offset += part.length;
   }
   for (let index = 0; index < parts.length; index += 2) markPiece(parts[index] ?? '', offsets[index] ?? 0, mark);
+  let inQuery = false;
   for (let index = 0; index < parts.length; ) {
     const start = addressStart(parts[index] ?? '');
     if (start === -1) {
       index += 2;
       continue;
     }
-    let tail = readTail('none', (parts[index] ?? '').slice(start));
+    let tail = readTail(inQuery ? 'filled' : 'none', (parts[index] ?? '').slice(start));
     let end = index + 2;
     let next = -1;
     for (; end < parts.length; end += 2) {
@@ -381,6 +389,8 @@ function markPieces(value: string, mark: Mark): void {
     const leadIsQuery = next > 0 && !FLAG_OR_QUOTE.test((parts[end] ?? '').slice(0, next));
     const to = end >= parts.length ? value.length : leadIsQuery ? (offsets[end] ?? value.length) + next : (offsets[end - 1] ?? value.length);
     markAddress(value.slice(from, to), from, mark);
+    if (inQuery) markPath(value.slice(from, to), from, mark);
+    inQuery = end < parts.length && readTail(tail, (parts[end] ?? '').slice(0, next)) === 'filled';
     index = end;
   }
 }
@@ -412,6 +422,16 @@ function markAddress(text: string, offset: number, mark: Mark): void {
   // An unreadable address has no parsed query to ask, so only one with text other than separators and marks is hidden.
   if (url === undefined && /[^\s,;?#]/.test(text.slice(at + 1))) mark(offset + at + 1, offset + text.length, KEEP_SEPARATORS);
   else if (url !== undefined) markTail(text, offset, url, KEEP_SEPARATORS, mark);
+}
+
+/** The scheme, slashes and host of an address that {@link startsNewAddress} accepted, up to where its path starts. */
+const UP_TO_PATH = /^[A-Za-z][A-Za-z0-9+.-]*:[/\\]*[^/\\?#]*\/?/;
+
+/** Marks the path of one address, `text`, up to its first `?` or `#`: everything but its scheme, host and first `/`. */
+function markPath(text: string, offset: number, mark: Mark): void {
+  const kept = UP_TO_PATH.exec(text)?.[0].length ?? 0;
+  const at = text.slice(kept).search(/[?#]/);
+  mark(offset + kept, offset + (at === -1 ? text.length : kept + at), KEEP_SEPARATORS);
 }
 
 /**
