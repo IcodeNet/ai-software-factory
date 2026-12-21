@@ -684,6 +684,15 @@ describe('service routes', () => {
     expect(response.body).toEqual({ services: [{ id: 'gateway', state: 'external' }] });
   });
 
+  it('should list the services and not answer 500 when GATEWAY_URL is not a valid address', async () => {
+    const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'factory-ui-svc-'));
+    const app = createUiApp({ port: PORT, token: TOKEN, context: { ...makeMockCliContext({ env: {} }), envFile: path.join(dir, '.env') }, gatewayUrl: 'not an address', distDir: path.join(dir, 'dist', 'ui'), services: fakeManager() as never });
+
+    const response = await request(app).get('/api/services').set('Host', HOST).set('x-factory-ui-token', TOKEN);
+
+    expect([response.status, response.body]).toEqual([200, { services: [{ id: 'gateway', state: 'stopped' }] }]);
+  });
+
   it('should keep running when this page started the gateway and it answers', async () => {
     const manager = { ...fakeManager(), list: () => [{ id: 'gateway', state: 'running', pid: 7 }] };
     const answering = async () => new Response('{"status":"ok"}', { status: 200 });
