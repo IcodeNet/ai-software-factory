@@ -1,6 +1,6 @@
 import { AGENT_RUNNERS, ConfigError, DECISION_PROVIDERS, MODEL_PROVIDERS, loadConfig } from '../config/env';
 import { SETTING_META, type SettingType } from './settings-meta';
-import { bareHost, hrefAsWritten, MASKED_USERINFO, maskLeftovers, parsedUrl } from '../mcp/safe-text';
+import { hrefAsWritten, MASKED_USERINFO, maskLeftovers, parsedUrl } from '../mcp/safe-text';
 
 export interface Setting {
   name: string;
@@ -181,70 +181,120 @@ export function validateValue(name: string, value: string): string | undefined {
 export function maskUrlCredentials(value: string): string {
   if (!/[@?#]/.test(value)) return value;
   // A value can hold several addresses (a list split by commas, semicolons, spaces, tabs or line breaks).
-  // `new URL()` reads the later ones as part of the first one's host or path, so each piece is masked on its own.
+  // `new URL()` reads the later ones as part of the first one's host or path, so the value is cut into addresses first.
   // First the user part of the whole value, as `new URL()` reads it (it ends at the last `@` and skips tabs and line
   // breaks), so a password that holds `@`, a comma or blank space is not cut apart by the split below.
   const parts = maskLeftovers(maskLeadingUserPart(value)).split(/([\s,;]+)/);
-  // Remembered for one piece, since a piece is checked both as what follows a bare `?` and as itself.
-  let checked = { index: -1, address: false };
-  const isAddressAt = (index: number): boolean => {
-    if (checked.index !== index) checked = { index, address: isAddressWithHost(parts[index] ?? '') };
-    return checked.address;
-  };
-  let inHiddenTail = false;
-  for (let index = 0; index < parts.length; index += 2) {
-    const piece = parts[index] ?? '';
-    // A query or fragment that held a comma or blank space was cut by the split: the pieces after it, up to the next
-    // address, are the rest of it.
-    if (inHiddenTail && !isAddressAt(index)) {
-      if (piece !== '') parts[index] = MASKED_USERINFO;
-      continue;
-    }
-    const shown = maskOneUrl(piece);
-    const masked = maskQueryAndFragment(shown, continuationOf(shown, parts, index, isAddressAt));
-    parts[index] = masked.shown;
-    inHiddenTail = masked.hidden;
+  for (let start = 0; start < parts.length; ) {
+    const end = addressEnd(parts, start);
+    maskAddress(parts, start, end);
+    start = end;
   }
   // Whatever is left: an address packed into another's path, or a password cut in two by the split.
   return maskLeftovers(parts.join(''));
 }
 
-const isAddressWithHost = (piece: string): boolean => piece.includes(':') && (parsedUrl(piece)?.host ?? '') !== '';
-
 /** What a query and a fragment are shown as. */
 const MASKED_QUERY = `?${MASKED_USERINFO}`;
 const MASKED_FRAGMENT = `#${MASKED_USERINFO}`;
 
+const SCHEME_AT_START = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+/** Whether `new URL()` can read the piece as an address at all: without a scheme at the start it throws. */
+const startsWithScheme = (piece: string): boolean => SCHEME_AT_START.test(piece) && !looksLikePath(piece);
+
 /**
- * The separator and piece after a piece that ends in a bare `?` or `#`, unless that piece is empty or another address. The split
- * cuts `https://h.example/?;token=…` after the `?`, yet `new URL()` reads `;token=…` as the query, so the piece is read
- * together with what follows it. Only one piece is needed: any text after the `?` or `#` makes them not empty.
+ * Whether the piece is an address with a host. Text that cannot have a host (`http:?`, `x:/`, no scheme) is turned
+ * away before `new URL()`, which throws on much of it and is slow when it does.
  */
-function continuationOf(piece: string, parts: readonly string[], index: number, isAddressAt: (index: number) => boolean): string {
-  if (!piece.endsWith('?') && !piece.endsWith('#')) return '';
-  const next = parts[index + 2] ?? '';
-  return next === '' || isAddressAt(index + 2) ? '' : `${parts[index + 1] ?? ''}${next}`;
+function isAddressWithHost(piece: string): boolean {
+  const scheme = SCHEME_AT_START.exec(piece)?.[0];
+  if (scheme === undefined) return false;
+  const rest = piece.slice(scheme.length);
+  const afterSlashes = SPECIAL_SCHEMES.has(scheme.toLowerCase()) ? rest.replace(/^[/\\]*/, '') : rest.startsWith('//') ? rest.slice(2) : '';
+  if (afterSlashes === '' || /^[/\\?#]/.test(afterSlashes)) return false;
+  return (parsedUrl(piece)?.host ?? '') !== '';
 }
 
 /**
- * The query and fragment of one address shown as {@link MASKED_QUERY} and {@link MASKED_FRAGMENT} where they are
- * written, when `new URL()` reads them as not empty in the piece followed by `after` (see {@link continuationOf}).
- * Any address with a scheme counts, with or without a host (`jdbc:mysql://h/db?…`, `localhost:3000/?…`), but not a
- * file path; this can hide the query of text such as `a:b?c`, which is safe. The first `?` or `#` in the text is where
- * `new URL()` starts them, since either one ends the host or, without a host, the path. `hidden` says whether
- * anything was masked.
+ * Where a query or fragment stands in the text read so far: none yet, only a bare `?`, `?#` or `#` (`new URL()` reads
+ * these as empty), or one with text in it. `new URL()` drops tabs and line breaks, so they do not count as text.
  */
-function maskQueryAndFragment(piece: string, after: string): { shown: string; hidden: boolean } {
-  if (!/[?#]/.test(piece) || looksLikePath(piece)) return { shown: piece, hidden: false };
-  const url = parsedUrl(`${piece}${after}`);
-  if (url === undefined || (url.search === '' && url.hash === '')) return { shown: piece, hidden: false };
+type TailState = 'none' | 'bare-query' | 'bare-both' | 'bare-fragment' | 'filled';
+
+function readTail(state: TailState, text: string): TailState {
+  if (state === 'filled') return state;
+  let next = state;
+  let at = 0;
+  if (next === 'none') {
+    at = text.search(/[?#]/);
+    if (at === -1) return 'none';
+    next = text[at] === '?' ? 'bare-query' : 'bare-fragment';
+    at += 1;
+  }
+  for (; at < text.length; at += 1) {
+    const char = text[at];
+    if (char === '\t' || char === '\n' || char === '\r') continue;
+    if (next !== 'bare-query' || char !== '#') return 'filled';
+    next = 'bare-both';
+  }
+  return next;
+}
+
+/**
+ * The index of the piece where the next address starts, or the end. The split cuts an address wherever a separator or
+ * blank space stands in it (`https://d.example/api;jsessionid=abc?token=…`, `https://h.example/?;token=…`), so the
+ * pieces after it belong to it up to the next piece that is an address with a host. That piece is still read as part
+ * of the query when the query so far is only a bare `?` or `#`, as `new URL()` reads it. When the first piece cannot
+ * be an address at all, any piece that starts with a scheme starts the next one (`foo localhost:3000/?…`).
+ */
+function addressEnd(parts: readonly string[], start: number): number {
+  const isUrl = startsWithScheme(parts[start] ?? '');
+  let tail = readTail('none', parts[start] ?? '');
+  for (let index = start + 2; index < parts.length; index += 2) {
+    const piece = parts[index] ?? '';
+    const startsNext = isUrl ? !tail.startsWith('bare') && isAddressWithHost(piece) : startsWithScheme(piece);
+    if (startsNext) return index;
+    tail = readTail(readTail(tail, parts[index - 1] ?? ''), piece);
+  }
+  return parts.length;
+}
+
+/**
+ * The pieces from `start` to `end` (one address, see {@link addressEnd}) with their user parts masked, and with the
+ * query and fragment shown as {@link MASKED_QUERY} and {@link MASKED_FRAGMENT} when `new URL()` reads the joined text as
+ * having one that is not empty: from the first `?` or `#`, since either one ends the host or, without a host, the
+ * path; the pieces after it are shown as `***`. Any address with a scheme counts, with or without a host
+ * (`jdbc:mysql://h/db?…`, `localhost:3000/?…`), but not a file path; this can hide the query of text such as `a:b?c`,
+ * which is safe. A separator at the very end of the value is left out, so `https://h.example/?;` stays as written.
+ */
+function maskAddress(parts: string[], start: number, end: number): void {
+  let markPiece = -1;
+  for (let index = start; index < end && markPiece === -1; index += 2) {
+    parts[index] = maskOneUrl(parts[index] ?? '');
+    if (/[?#]/.test(parts[index] ?? '')) markPiece = index;
+  }
+  if (markPiece === -1) return;
+  const textEnd = end === parts.length && end - 2 > start && parts[end - 1] === '' ? end - 2 : end;
+  const url = startsWithScheme(parts[start] ?? '') ? parsedUrl(parts.slice(start, textEnd).join('')) : undefined;
+  if (url === undefined || (url.search === '' && url.hash === '')) {
+    for (let index = markPiece + 2; index < end; index += 2) parts[index] = maskOneUrl(parts[index] ?? '');
+    return;
+  }
+  parts[markPiece] = maskedMarks(parts[markPiece] ?? '', url);
+  for (let index = markPiece + 2; index < end; index += 2) if (parts[index] !== '') parts[index] = MASKED_USERINFO;
+}
+
+/** The piece cut at its first `?` or `#`, with the marks `url` (read from the whole address) says are not empty. */
+function maskedMarks(piece: string, url: URL): string {
   const queryAt = piece.indexOf('?');
   const hashAt = piece.indexOf('#');
   const queryFirst = queryAt !== -1 && (hashAt === -1 || queryAt < hashAt);
-  const head = piece.slice(0, queryFirst ? queryAt : hashAt);
-  const query = url.search !== '' ? MASKED_QUERY : queryFirst ? '?' : '';
+  if (!queryFirst) return `${piece.slice(0, hashAt)}${MASKED_FRAGMENT}`;
+  // A fragment that starts in a later piece is hidden with the rest, so this `?` stands for it too.
+  const query = url.search !== '' || hashAt === -1 ? MASKED_QUERY : '?';
   const fragment = hashAt === -1 ? '' : url.hash !== '' ? MASKED_FRAGMENT : '#';
-  return { shown: `${head}${query}${fragment}`, hidden: true };
+  return `${piece.slice(0, queryAt)}${query}${fragment}`;
 }
 
 /** The schemes after which `new URL()` skips any run of slashes or backslashes, and ends the user part at a `\` too. */
@@ -270,21 +320,18 @@ function maskOneUrl(value: string): string {
   const url = parsedUrl(written);
   if (url !== undefined && url.host !== '') {
     if (url.username === '' && url.password === '') return value;
-    // `href` keeps an empty `?` or `#`, so only the text before them says whether the host was written bare.
-    const emptyTail = written.slice(trailingMarksStart(written));
-    const bare = bareHost(url, written.slice(0, written.length - emptyTail.length));
+    // The query and fragment are kept as written and masked by the caller, so a value shown once reads the same when
+    // masked again; only the text before them says whether the host was written bare.
+    const markAt = written.search(/[?#]/);
+    const tail = markAt === -1 ? '' : written.slice(markAt);
+    const bare = url.pathname === '/' && !written.slice(0, written.length - tail.length).endsWith('/');
     url.username = MASKED_USERINFO;
     url.password = '';
-    return bare && emptyTail !== '' ? `${url.href.slice(0, -emptyTail.length - 1)}${emptyTail}` : hrefAsWritten(url, bare);
+    url.search = '';
+    url.hash = '';
+    return `${hrefAsWritten(url, bare)}${tail}`;
   }
   if (looksLikePath(written)) return value;
   const lastAt = written.lastIndexOf('@');
   return /[:/]/.test(written.slice(0, lastAt)) ? `${MASKED_USERINFO}${written.slice(lastAt)}` : value;
-}
-
-/** Where the run of `?` and `#` at the end of the text starts; a loop, since a regex anchored at the end is slow on long runs. */
-function trailingMarksStart(text: string): number {
-  let start = text.length;
-  while (start > 0 && (text[start - 1] === '?' || text[start - 1] === '#')) start -= 1;
-  return start;
 }

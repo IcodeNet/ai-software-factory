@@ -217,14 +217,59 @@ describe('maskUrlCredentials', () => {
     for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
   });
 
-  it('should keep a bare ? or # and the next address as written when nothing follows the mark but a separator', () => {
-    expect([maskUrlCredentials('https://h.example/?'), maskUrlCredentials('https://h.example/#'), maskUrlCredentials('https://u:SECRET@h.example?'), maskUrlCredentials('https://h.example/?,https://b.example/x?t=SECRET'), maskUrlCredentials('https://h.example/? ')]).toEqual([
+  it('should keep a bare ? or # as written when nothing follows the mark but a separator at the end', () => {
+    expect([maskUrlCredentials('https://h.example/?'), maskUrlCredentials('https://h.example/#'), maskUrlCredentials('https://u:SECRET@h.example?'), maskUrlCredentials('https://h.example/? '), maskUrlCredentials('https://h.example/?;'), maskUrlCredentials('https://h.example/#;')]).toEqual([
       'https://h.example/?',
       'https://h.example/#',
       'https://***@h.example?',
-      'https://h.example/?,https://b.example/x?***',
       'https://h.example/? ',
+      'https://h.example/?;',
+      'https://h.example/#;',
     ]);
+  });
+
+  it('should hide a query or fragment when a separator or blank space stands in the address before the ? or #', () => {
+    const cases: Array<[string, string]> = [
+      ['https://d.example/api;jsessionid=abc?token=SECRET', 'https://d.example/api;jsessionid=abc?***'],
+      ['https://h.example/a,b?token=SECRET', 'https://h.example/a,b?***'],
+      ['https://h.example/v1;?token=SECRET', 'https://h.example/v1;?***'],
+      ['https://h.example/;#x=SECRET', 'https://h.example/;#***'],
+      ['https://h.example/ ?token=SECRET', 'https://h.example/ ?***'],
+      ['https://h.example;?token=SECRET', 'https://h.example;?***'],
+      ['https://h.example/\t?token=SECRET', 'https://h.example/\t?***'],
+      ['https://h.ex\tample/?token=SECRET', 'https://h.ex\tample/?***'],
+      ['https://h.example/pa\nth?;SECRET', 'https://h.example/pa\nth?***;***'],
+      ['https://h.example/?\t#x=SECRET', 'https://h.example/?***\t***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should hide the user part and the query when a separator stands in the address before the ?', () => {
+    const cases: Array<[string, string]> = [
+      ['https://u:SECRET@h.example/;?t=SECRET2', 'https://***@h.example/;?***'],
+      ['https://u:SECRET@h.example/a;b?t=SECRET2', 'https://***@h.example/a;b?***'],
+      ['http://x.example/ https://u:SECRET@h.example/a;b?t=SECRET2', 'http://x.example/ https://***@h.example/a;b?***'],
+      ['https://u:SECRET@h.example/a b?t=SECRET2,https://b.example/', 'https://***@h.example/a b?***,https://b.example/'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should read an address after a bare ? or # as part of the query when new URL() reads it so', () => {
+    const cases: Array<[string, string]> = [
+      ['https://h.example/?;http:SECRET', 'https://h.example/?***;***'],
+      ['https://h.example/?;http://SECRET', 'https://h.example/?***;***'],
+      ['https://h.example/?;https://b.example/x;SECRET', 'https://h.example/?***;***;***'],
+      ['https://h.example/?,https://b.example/x?t=SECRET', 'https://h.example/?***,***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should hide the query of an address with no host when it follows text that is not an address', () => {
+    expect(maskUrlCredentials('foo jdbc:mysql://h.example/db?password=SECRET')).toBe('foo jdbc:mysql://h.example/db?***');
+  });
+
+  it('should hide the rest of a list that follows text ending in ? when the text sits inside an address', () => {
+    expect([maskUrlCredentials('https://a.example/x, why?'), maskUrlCredentials('https://a.example/x, why? really')]).toEqual(['https://a.example/x, why?', 'https://a.example/x, why?*** ***']);
   });
 
   it('should hide the query of an address with a scheme but no host when it has one', () => {
@@ -242,6 +287,12 @@ describe('maskUrlCredentials', () => {
       'https://u:SECRET@h.example?#',
       'http:acme-user:SE CRET@h.example',
       'https://h.example/#a?SECRET',
+      'https://u:SECRET@h.example?;token=SECRET2',
+      'https://u:SECRET@h.example#;token=SECRET2',
+      'https://d.example/api;jsessionid=abc?token=SECRET',
+      'https://u:SECRET@h.example/;?t=SECRET2',
+      'https://h.example/?;https://b.example/x;SECRET',
+      'https://h.example/?\t#x=SECRET',
     ];
     const shown = shapes.map((value) => maskUrlCredentials(value));
     expect(shown.map((value) => maskUrlCredentials(value))).toEqual(shown);
@@ -262,6 +313,16 @@ describe('maskUrlCredentials', () => {
     maskUrlCredentials(`https://u:p@h.example${'?'.repeat(1_000_000)}`);
     maskUrlCredentials('a:b?, '.repeat(200_000));
     expect(Date.now() - started).toBeLessThan(3000);
+  });
+
+  it('should mask a long run of marks and separators quickly when no piece can be an address', () => {
+    const started = Date.now();
+    maskUrlCredentials('?;'.repeat(500_000));
+    maskUrlCredentials('#,'.repeat(500_000));
+    maskUrlCredentials('x?;'.repeat(333_334));
+    maskUrlCredentials('?#;'.repeat(333_334));
+    maskUrlCredentials('http:?;'.repeat(142_858));
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 
   it('should show the value as written when it has no user part', () => {

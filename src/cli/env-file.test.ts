@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { makeMockCliContext } from './__mocks__/makeMockCliContext.mock';
-import { effectiveEnv, formatValue, readableByOthers, readEnvFile, retiredEnvFile, removeLine, resolveEnvFilePath, upsertLine, writeFileAtomic } from './env-file';
+import { createRequire } from 'node:module';
+import { DOTENV_LINE, effectiveEnv, formatValue, readableByOthers, readEnvFile, retiredEnvFile, removeLine, resolveEnvFilePath, upsertLine, writeFileAtomic } from './env-file';
 
 describe('resolveEnvFilePath', () => {
   it('should use ./.env against cwd when no flag or variable is given', () => {
@@ -112,6 +113,35 @@ describe('upsertLine', () => {
   it('should keep the other line endings when the file uses CRLF', () => {
     expect(upsertLine('PORT=1\r\nLOG_LEVEL=info\r\n', 'PORT', '9')).toBe('PORT=9\r\nLOG_LEVEL=info\r\n');
   });
+
+  it('should keep the comment and blank lines after the setting when it changes it', () => {
+    expect([
+      upsertLine('PORT=1\n# keep this comment\nLOG_LEVEL=info\n', 'PORT', '9'),
+      upsertLine('PORT=1\n\n# c', 'PORT', '9'),
+      upsertLine("PORT='1'\n# c", 'PORT', '9'),
+      upsertLine('PORT=\n# c', 'PORT', '9'),
+      upsertLine('PORT=1\r\n# c\r\n\r\nA=2\r\n', 'PORT', '9'),
+      upsertLine('PORT: 1\n# c\n', 'PORT', '9'),
+      upsertLine('PORT=1 # same line\n\n# c\n', 'PORT', '9'),
+    ]).toEqual(['PORT=9\n# keep this comment\nLOG_LEVEL=info\n', 'PORT=9\n\n# c\n', 'PORT=9\n# c\n', 'PORT=9\n# c\n', 'PORT=9\r\n# c\r\n\r\nA=2\r\n', 'PORT=9\n# c\n', 'PORT=9\n\n# c\n']);
+  });
+
+  it('should change only the lines of the settings it changes when the file is a copy of .env.example', () => {
+    const example = fs.readFileSync(path.join(__dirname, '../../.env.example'), 'utf8');
+
+    const changed = removeLine(upsertLine(example, 'SHUTDOWN_TIMEOUT_MS', '30000'), 'FACTORY_DEFINITION').text;
+
+    expect(changed).toBe(example.replace('\nSHUTDOWN_TIMEOUT_MS=25000\n', '\nSHUTDOWN_TIMEOUT_MS=30000\n').replace('\nFACTORY_DEFINITION=\n', '\n'));
+    expect(changed.split('\n').length).toBe(example.split('\n').length - 1);
+  });
+});
+
+describe('DOTENV_LINE', () => {
+  it('should be the same pattern as the installed dotenv when dotenv is updated', () => {
+    const main = fs.readFileSync(createRequire(__filename).resolve('dotenv'), 'utf8');
+
+    expect(main).toContain(`const LINE = /${DOTENV_LINE.source}/mg`);
+  });
 });
 
 describe('removeLine', () => {
@@ -127,6 +157,16 @@ describe('removeLine', () => {
     expect([removeLine("PORT=3000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n", 'VERIFY_COMMANDS'), removeLine('A=1\nPORT: 2\nexport PORT=3', 'PORT')]).toEqual([
       { text: 'PORT=3000\n', removed: true },
       { text: 'A=1\n', removed: true },
+    ]);
+  });
+
+  it('should keep the comment and blank lines after the setting when it removes it', () => {
+    expect([removeLine('PORT=1\n# keep this comment\nLOG_LEVEL=info\n', 'PORT'), removeLine('PORT=1\n\n# c', 'PORT'), removeLine("PORT='1'\n# c", 'PORT'), removeLine('PORT=\n# c', 'PORT'), removeLine('PORT=1\r\n# c\r\nA=2\r\n', 'PORT')]).toEqual([
+      { text: '# keep this comment\nLOG_LEVEL=info\n', removed: true },
+      { text: '\n# c\n', removed: true },
+      { text: '# c\n', removed: true },
+      { text: '# c\n', removed: true },
+      { text: '# c\r\nA=2\r\n', removed: true },
     ]);
   });
 });

@@ -71,9 +71,10 @@ export function readableByOthers(file: string): boolean {
  * One assignment as dotenv 17 reads it (its own `LINE` pattern, copied since it is not exported): `KEY=value` or
  * `KEY: value`, with an optional `export `, and a value in single, double or back quotes that may run over several
  * lines. Reading the file with the same pattern means a line inside another key's quoted value is never taken for an
- * assignment, and the whole of a value that spans several lines is replaced.
+ * assignment, and the whole of a value that spans several lines is replaced. The `d` flag only adds the offsets of
+ * the groups; the pattern itself is dotenv's, and a test compares it with the installed copy.
  */
-const DOTENV_LINE = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/gm;
+export const DOTENV_LINE = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/dgm;
 
 /** Where one assignment sits in the text: from the start of its key's line to the end of the line its value ends on. */
 interface Span {
@@ -88,12 +89,21 @@ function assignmentSpans(text: string, key: string): Span[] {
   for (const match of scanned.matchAll(DOTENV_LINE)) {
     if (match[1] !== key) continue;
     const keyAt = match.index + match[0].indexOf(key);
-    const lastAt = match.index + match[0].trimEnd().length;
+    // The pattern's tail (`\s*(?:#.*)?`) runs on over blank lines and the comment line after the setting, so the span
+    // ends with the value, or with the `=` or `:` when there is none, and those lines stay as they are.
+    const lastAt = match.indices?.[2]?.[1] ?? separatorEnd(scanned, match.indices?.[1]?.[1] ?? keyAt + key.length);
     const lineEnd = scanned.indexOf('\n', lastAt);
     const end = lineEnd === -1 ? text.length : text[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
     spans.push({ start: scanned.lastIndexOf('\n', keyAt - 1) + 1, end });
   }
   return spans;
+}
+
+/** Just after the `=` or `:` that follows the key, past any blank space dotenv allows before it. */
+function separatorEnd(text: string, keyEnd: number): number {
+  let at = keyEnd;
+  while (at < text.length && text[at] !== '=' && text[at] !== ':') at += 1;
+  return at + 1;
 }
 
 /** Single quotes keep `#` and spaces literal in dotenv; a value needing them that holds a single quote is refused earlier. */
