@@ -189,16 +189,22 @@ export function maskUrlCredentials(value: string): string {
     .join('');
   // Whatever is left: an address packed into another's path, or a password cut in two by the split. Everything from a
   // `//` to the last `@` before the next `/` is masked, across blank space, and so is the user part of an address
-  // written with fewer than two slashes (`http:u:p@host`, `http:/u:p@host`, `http:\\u:p@host`). `***@` stays as it is.
+  // written with any other run of slashes or backslashes (`http:u:p@host`, `http:/u:p@host`, `http:\\\u:p@host`).
+  // `***@` stays as it is.
   // This can hide more than the user part, which is safe.
   return pieces
     .replace(/\/\/[^/]*@/g, `//${MASKED_USERINFO}@`)
-    .replace(URL_SCHEME_WITHOUT_TWO_SLASHES, `$1:$2${MASKED_USERINFO}@`);
+    .replace(URL_SCHEME_USER_PART, `$1:$2${MASKED_USERINFO}@`);
 }
 
-/** The schemes a setting address can use, followed by none, one or two slashes or backslashes and a user part. */
-const URL_SCHEME_WITHOUT_TWO_SLASHES =
-  /\b(https?|wss?|ftps?|ssh|git|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqps?):(?![/\\]{2}\*\*\*@)([/\\]{0,2})[^/\\]*@/gi;
+/**
+ * The user part after a scheme that a setting address can use, followed by any short run of slashes or backslashes
+ * other than the `//***@` already masked (`http:u:p@host`, `http:/u:p@host`, `http:\\\u:p@host`). Both runs are capped
+ * so a long value with many scheme names stays fast; no real address comes near the caps. The scheme may sit inside a
+ * longer word (`xhttp:`), which can hide more than needed and is safe.
+ */
+const URL_SCHEME_USER_PART =
+  /((?:jdbc:)?(?:https?|wss?|s?ftps?|ssh|git|postgres(?:ql)?|mysql|mssql|sqlserver|mongodb(?:\+srv)?|rediss?|amqps?|smtps?|imaps?|ldaps?|nats|kafka)):(?![/\\]{0,8}\*\*\*@)([/\\]{0,8})[^/\\]{0,2048}@/gi;
 
 function maskOneUrl(value: string): string {
   // A piece with no `:` or `/` can neither parse as an address nor hold a user name and password before its `@`.

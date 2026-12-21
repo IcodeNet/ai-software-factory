@@ -92,8 +92,17 @@ describe('maskUrlCredentials', () => {
     }
   });
 
+  it('should hide a password with blank space after three or more mixed slashes or backslashes', () => {
+    for (const value of ['http:\\\\\\u:SE CRET@host.example', 'https:\\\\\\u:SE CRET@host.example', 'http:\\/\\u:SE CRET@host.example', 'http:/\\/u:SE CRET@host.example', 'smtp:u:SE CRET@host.example', 'jdbc:mysql:u:SE CRET@host.example']) {
+      const shown = maskUrlCredentials(value);
+      expect(shown).not.toMatch(/SE|CRET/);
+      expect(shown).toContain('***@host.example');
+    }
+  });
+
   it('should mask a long value quickly', () => {
     const started = Date.now();
+    maskUrlCredentials(`${'http:'.repeat(200_000)} http://h.example/@`);
     maskUrlCredentials(',@'.repeat(500_000));
     maskUrlCredentials(' @'.repeat(500_000));
     expect(Date.now() - started).toBeLessThan(3000);
