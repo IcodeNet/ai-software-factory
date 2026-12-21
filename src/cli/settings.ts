@@ -391,9 +391,11 @@ function markPieces(value: string, mark: Mark): void {
  * piece or behind a flag or a quote (`--url=`, `"`), so a `redirect_uri=https://…` inside the query stays part of it.
  */
 function startsNewAddress(tail: TailState, piece: string, next: number, before: string): boolean {
-  if (tail.startsWith('bare') || !isAddressWithHost(piece.slice(next))) return false;
-  if (tail !== 'filled' || next === 0) return true;
   const lead = piece.slice(0, next);
+  // The query may open in this piece, in front of the inner address (`a;b?redirect_uri=https://…`).
+  const upToNext = readTail(tail, lead);
+  if (upToNext.startsWith('bare') || !isAddressWithHost(piece.slice(next))) return false;
+  if (upToNext !== 'filled' || next === 0) return true;
   return FLAG_OR_QUOTE.test(lead) || (lead === '=' && before.startsWith('--'));
 }
 
@@ -405,10 +407,11 @@ function markAddress(text: string, offset: number, mark: Mark): void {
   const semicolon = SEMICOLON_SCHEME_AT_START.test(text) ? text.indexOf(';') : -1;
   if (semicolon !== -1) mark(offset + semicolon + 1, offset + text.length, KEEP_SEPARATORS);
   const at = text.search(/[?#]/);
-  if (at === -1 || !/[^\s,;?#]/.test(text.slice(at + 1))) return;
+  if (at === -1) return;
   const url = readUrl(text);
-  if (url === undefined) mark(offset + at + 1, offset + text.length, KEEP_SEPARATORS);
-  else markTail(text, offset, url, KEEP_SEPARATORS, mark);
+  // An unreadable address has no parsed query to ask, so only one with text other than separators and marks is hidden.
+  if (url === undefined && /[^\s,;?#]/.test(text.slice(at + 1))) mark(offset + at + 1, offset + text.length, KEEP_SEPARATORS);
+  else if (url !== undefined) markTail(text, offset, url, KEEP_SEPARATORS, mark);
 }
 
 /**

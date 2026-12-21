@@ -132,6 +132,24 @@ describe('configSet', () => {
     expect([result.exitCode, result.data.changed, fs.readFileSync(context.envFile, 'utf8')]).toEqual([0, false, 'DECISION_URL=https://u:FILESECRET@h.example\n']);
   });
 
+  it('should write nothing when the shell holds a shown value for another host than the file and that shown value is sent back', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://***@shell.example' } });
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://u:FILESECRET@file.example\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@shell.example');
+
+    expect([result.exitCode, result.data.changed, result.data.refused, fs.readFileSync(context.envFile, 'utf8')]).toEqual([0, false, false, 'DECISION_URL=https://u:FILESECRET@file.example\n']);
+  });
+
+  it('should refuse a changed value that holds the mask when the shell holds a shown value for another host than the file', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://***@shell.example' } });
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://u:FILESECRET@file.example\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@other.example');
+
+    expect([result.exitCode, result.data.refused, fs.readFileSync(context.envFile, 'utf8')]).toEqual([1, true, 'DECISION_URL=https://u:FILESECRET@file.example\n']);
+  });
+
   it('should write nothing when the shown shell value is sent back unchanged', () => {
     const context = makeMockCliContext({ env: { DECISION_URL: 'https://acme-user:SECRET@decisions.acme-widgets.example/v1?token=SECRET2' } });
 

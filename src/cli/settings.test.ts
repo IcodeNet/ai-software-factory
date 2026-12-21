@@ -412,12 +412,33 @@ describe('maskUrlCredentials', () => {
       ['curl -sf https://h.example/a?scope=a,b&state=SECRET&redirect_uri=https://app.example/cb', 'curl -sf https://h.example/a?***,***'],
       ['curl -sf "https://h.example/a?scope=a,b&state=SECRET&redirect_uri=https://app.example/cb"', 'curl -sf "https://h.example/a?***,***'],
       ['https://h.example/x?ids=1,2&token=SECRET&next=https://z.example/', 'https://h.example/x?***,***'],
-      ['curl -sf "https://h.example/a;v=1?token=SECRET&cb=https://z.example/"', 'curl -sf "https://h.example/a;v=1?***https://z.example/"'],
-      ['curl -sf https://h.example/a;v=1?token=SECRET&cb=https://z.example/', 'curl -sf https://h.example/a;v=1?***https://z.example/'],
-      ['curl -sf "https://h.example/a;b?token=SECRET&cb=https://z.example/"', 'curl -sf "https://h.example/a;b?***https://z.example/"'],
-      ['curl -sf https://h.example/a;b?token=SECRET&cb=https://z.example/', 'curl -sf https://h.example/a;b?***https://z.example/'],
+      ['curl -sf "https://h.example/a;v=1?token=SECRET&cb=https://z.example/"', 'curl -sf "https://h.example/a;v=1?***'],
+      ['curl -sf https://h.example/a;v=1?token=SECRET&cb=https://z.example/', 'curl -sf https://h.example/a;v=1?***'],
+      ['curl -sf "https://h.example/a;b?token=SECRET&cb=https://z.example/"', 'curl -sf "https://h.example/a;b?***'],
+      ['curl -sf https://h.example/a;b?token=SECRET&cb=https://z.example/', 'curl -sf https://h.example/a;b?***'],
     ];
     for (const [value, shown] of cases) expect([maskUrlCredentials(value), maskUrlCredentials(value, 'SCAN_COMMAND'), maskUrlCredentials(value, 'VERIFY_COMMANDS')]).toEqual([shown, shown, shown]);
+  });
+
+  it('should hide a secret after an address inside a query when a ; , or space in the path stands before the ?', () => {
+    const cases: Array<[string, string]> = [
+      ['curl -sf "https://h.example/a;jsessionid=1?redirect_uri=https://app.example/cb&client_secret=SECRET"', 'curl -sf "https://h.example/a;jsessionid=1?***'],
+      ['https://h.example/a;b?redirect_uri=https://app.example/cb&client_secret=SECRET', 'https://h.example/a;b?***'],
+      ['https://h.example/a,b?redirect_uri=https://app.example/cb&client_secret=SECRET', 'https://h.example/a,b?***'],
+      ['https://h.example/a b?redirect_uri=https://app.example/cb&client_secret=SECRET', 'https://h.example/a b?***'],
+      ['https://h.example/a;b?x=https://app.example/cb&client_secret=SECRET', 'https://h.example/a;b?***'],
+      ['curl https://h.example/a;b?token=ONE&cb=https://z.example/SECRET', 'curl https://h.example/a;b?***'],
+      ['https://u,:p?w@h.example/auth?redirect_uri=https://app.example/cb&client_secret=SECRET', 'https://***'],
+    ];
+    for (const [value, shown] of cases) expect([maskUrlCredentials(value), maskUrlCredentials(value, 'SCAN_COMMAND'), maskUrlCredentials(value, 'VERIFY_COMMANDS')]).toEqual([shown, shown, shown]);
+  });
+
+  it('should still hide each address of a list when the first one has a ; in its path before its ?', () => {
+    expect(maskUrlCredentials('https://h.example/a;b?x=1 https://b.example/?t=SECRET2')).toBe('https://h.example/a;b?*** https://b.example/?***');
+  });
+
+  it('should hide a query or fragment that holds only ? or # marks', () => {
+    expect([maskUrlCredentials('curl https://h.example/??', 'SCAN_COMMAND'), maskUrlCredentials('https://h.example/#?'), maskUrlCredentials('https://h.example/?#'), maskUrlCredentials('https://h.example/?')]).toEqual(['curl https://h.example/?***', 'https://h.example/#***', 'https://h.example/?#', 'https://h.example/?']);
   });
 
   it('should hide a secret after an address inside a query when that address follows a key', () => {

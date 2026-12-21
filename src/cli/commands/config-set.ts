@@ -41,7 +41,8 @@ function shownValueSentBack(key: string, value: string, candidates: readonly Can
     return shown === candidate.raw ? [] : [{ shown, source: candidate.source }];
   });
   // Checked before an exact match: a shell value that is itself a shown value (`https://***@h`) must not let the mask be written over the file's hidden parts.
-  if (masked.some((candidate) => candidate.shown === value)) return { action: 'keep' };
+  // Each candidate's shown form counts, a stable one too, so the shell's own `https://***@shell.example` sent back changes nothing.
+  if (value.includes(MASKED_USERINFO) && candidates.some((candidate) => candidate.raw !== undefined && maskUrlCredentials(candidate.raw, key) === value)) return { action: 'keep' };
   if (!value.includes(MASKED_USERINFO) && candidates.some((candidate) => candidate.raw === value)) return undefined;
   const holder = masked.find((candidate) => candidate.shown.includes(MASKED_USERINFO));
   return holder !== undefined && value.includes(MASKED_USERINFO) ? { action: 'refuse', source: holder.source } : undefined;
