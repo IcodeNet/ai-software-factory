@@ -73,6 +73,32 @@ describe('maskUrlCredentials', () => {
     }
   });
 
+  it('should hide a password with blank space in an address written with fewer than two slashes', () => {
+    for (const value of ['http:u:SE CRET@host.example', 'http:/u:SE CRET@host.example', 'http:\\\\u:SE CRET@host.example', 'http:u:SE\tCRET@host.example', 'http:u:SE\nCRET@host.example']) {
+      const shown = maskUrlCredentials(value);
+      expect(shown).not.toMatch(/SE|CRET/);
+      expect(shown).toContain('***@host.example');
+    }
+  });
+
+  it('should hide a slash-less address that follows another in a list', () => {
+    const shown = maskUrlCredentials('http://ok.example/x http:u:SE CRET@c.example');
+    expect(shown).not.toMatch(/SE|CRET/);
+  });
+
+  it('should leave an email, a git address and plain text with a colon as written', () => {
+    for (const value of ['bot@acme-widgets.example', 'git@github.com:acme/repo.git', 'note: ask bot@acme-widgets.example']) {
+      expect(maskUrlCredentials(value)).toBe(value);
+    }
+  });
+
+  it('should mask a long value quickly', () => {
+    const started = Date.now();
+    maskUrlCredentials(',@'.repeat(500_000));
+    maskUrlCredentials(' @'.repeat(500_000));
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
   it('should hide the user part of an address packed into the path of another', () => {
     const shown = maskUrlCredentials('http://ok.example/x/http://u:SECRET@c.example');
     expect(shown).not.toMatch(/SECRET/);
