@@ -170,6 +170,14 @@ describe('maskUrlCredentials', () => {
     ['a query then many addresses with // and no space', `https://h.example/?t=1,${'//y.example/p,'.repeat(66_667)}`],
     ['a long run of slashes before a ?', `${'/'.repeat(1_000_000)}?x`],
     ['a long run of slashes after a letter', `a${'/'.repeat(1_000_000)}?x`],
+    ['many addresses with /\\ and no space', '/\\a'.repeat(333_334)],
+    ['many server paths with a ?', '\\\\a\\b?'.repeat(166_667)],
+    ['a long run of mixed slashes and backslashes before a ?', `${'/\\'.repeat(500_000)}?x`],
+    ['backslash pairs with an @', '\\\\a@'.repeat(250_000)],
+    ['a long run of slashes with no backslash before a letter', `${'/'.repeat(1_000_000)}x`],
+    ['a long run of slashes with no backslash before an @', `${'/'.repeat(1_000_000)}u:p@h`],
+    ['a long run of mixed slashes and backslashes before an @', `${'/\\'.repeat(500_000)}u:p@h`],
+    ['many slash runs with a backslash and an @', '/\\/u:p@h '.repeat(100_000)],
   ])('should mask a long value quickly when it is %s', (_shape, value) => {
     const started = Date.now();
     maskUrlCredentials(value);
@@ -488,6 +496,43 @@ describe('maskUrlCredentials', () => {
       ['https://a.example/?x=1, //h.example/cb;sig=SECRET', 'https://a.example/?***, ***;***'],
     ];
     for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should hide the query, fragment and user part of an address that starts with a mix of two slashes and backslashes', () => {
+    const cases: Array<[string, string]> = [
+      ['/\\h.example/?t=SECRET', '/\\h.example/?***'],
+      ['\\/h.example/x#SECRET', '\\/h.example/x#***'],
+      ['\\\\server\\share?x=SECRET', '\\\\server\\share?***'],
+      ['curl -sf /\\h.example/?token=SECRET', 'curl -sf /\\h.example/?***'],
+      ['--url=\\\\h.example/?token=SECRET', '--url=\\\\h.example/?***'],
+      ['a, /\\h.example/?t=SECRET', 'a, /\\h.example/?***'],
+      ['/\\u:SECRET@h.example/', '/\\***@h.example/'],
+      ['\\/u:SECRET@h.example/?t=SECRET2', '\\/***@h.example/?***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should hide the query and password of an address that starts with a run of three or more slashes that holds a backslash', () => {
+    const cases: Array<[string, string]> = [
+      ['/\\\\h.example/?t=SECRET', '/\\\\h.example/?***'],
+      ['/\\/h.example/?t=SECRET', '/\\/h.example/?***'],
+      ['//\\h.example/?t=SECRET', '//\\h.example/?***'],
+      ['/\\/\\h/?t=SECRET', '/\\/\\h/?***'],
+      ['///\\h/?t=SECRET', '///\\h/?***'],
+      ['/\\/u:SECRET@h/?t=SECRET2', '/\\/***@h/?***'],
+      ['/\\\\u:SECRET@h/', '/\\\\***@h/'],
+      ['/\\/\\u:SECRET@h/', '/\\/\\***@h/'],
+      ['curl -sf ///\\h/?t=SECRET', 'curl -sf ///\\h/?***'],
+    ];
+    for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should leave a path that starts with three or more forward slashes as written', () => {
+    for (const value of ['///work/a?b', '////work/a?b#c', '///work/@acme/widget']) expect(maskUrlCredentials(value)).toBe(value);
+  });
+
+  it('should leave a lone backslash, a pair of backslashes and a Windows or relative path as written', () => {
+    for (const value of ['\\', '\\\\', 'C:\\work\\a', 'C:\\work\\a?b', '\\\\server\\share', '.\\a?b', '\\\\ why?', 'a\\b']) expect(maskUrlCredentials(value)).toBe(value);
   });
 
   it('should give the same text when a shown value is masked again', () => {
