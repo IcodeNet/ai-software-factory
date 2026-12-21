@@ -5,6 +5,7 @@ import { MOCK_SECRET_VALUE, makeMockCliContext } from '../__mocks__/makeMockCliC
 import { makeMockDefinitionFile } from '../__mocks__/makeMockDefinitionFile.mock';
 import { configSet, configUnset } from './config-set';
 import { configShow } from './config-show';
+import { formatText } from '../format';
 
 describe('configSet', () => {
   it('should refuse a secret key and say where to set it when asked to store one', () => {
@@ -158,6 +159,25 @@ describe('configSet', () => {
     expect(result.exitCode).toBe(0);
     expect(result.data.changed).toBe(false);
     expect(fs.existsSync(context.envFile)).toBe(false);
+  });
+
+  it('should say the file is left as it is and the shell value is in use when the file line\'s shown value is sent back while the shell sets another', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://shell.acme-widgets.example/v1' } });
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@file.acme-widgets.example/v1');
+
+    expect([result.exitCode, result.data.changed, result.data.shellInUse]).toEqual([0, false, true]);
+    expect(formatText(result)).toBe(`unchanged DECISION_URL=https://***@file.acme-widgets.example/v1 in ${context.envFile}; the file is left as it is, and the value set in the shell is the one in use`);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://acme-user:SECRET@file.acme-widgets.example/v1\n');
+  });
+
+  it('should print only unchanged when the shown value sent back is the shell value in use', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://acme-user:SECRET@decisions.acme-widgets.example/v1' } });
+
+    const result = configSet(context, 'DECISION_URL=https://***@decisions.acme-widgets.example/v1');
+
+    expect(formatText(result)).toBe(`unchanged DECISION_URL=https://***@decisions.acme-widgets.example/v1 in ${context.envFile}`);
   });
 
   it('should leave a first line that holds credentials alone when the file has two lines for the key', () => {

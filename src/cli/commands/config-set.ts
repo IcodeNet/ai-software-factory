@@ -13,6 +13,8 @@ export interface ConfigSetData {
   value?: string;
   changed: boolean;
   refused: boolean;
+  /** Set when the value sent is the shown form of the settings-file line while the shell sets another value, which stays in use. */
+  shellInUse?: boolean;
 }
 
 function refuseSecret(command: string, path: string, key: string): CommandResult<ConfigSetData> {
@@ -34,7 +36,7 @@ interface Candidate {
  * `***` while a shown value holds one is refused, wherever the `***` stands: `***@`, `?***`, `#***` and the bare `***`
  * over the rest of a cut query all mark hidden text, so the mask is never written over the hidden parts.
  */
-function shownValueSentBack(key: string, value: string, candidates: readonly Candidate[]): { action: 'keep' } | { action: 'refuse'; source: HiddenSource } | undefined {
+function shownValueSentBack(key: string, value: string, candidates: readonly Candidate[]): { action: 'keep'; shellInUse: boolean } | { action: 'refuse'; source: HiddenSource } | undefined {
   const masked = candidates.flatMap((candidate) => {
     if (candidate.raw === undefined) return [];
     const shown = maskUrlCredentials(candidate.raw, key);
@@ -42,7 +44,9 @@ function shownValueSentBack(key: string, value: string, candidates: readonly Can
   });
   // Checked before an exact match: a shell value that is itself a shown value (`https://***@h`) must not let the mask be written over the file's hidden parts.
   // Each candidate's shown form counts, a stable one too, so the shell's own `https://***@shell.example` sent back changes nothing.
-  if (value.includes(MASKED_USERINFO) && candidates.some((candidate) => candidate.raw !== undefined && maskUrlCredentials(candidate.raw, key) === value)) return { action: 'keep' };
+  const shownMatch = value.includes(MASKED_USERINFO) ? candidates.find((candidate) => candidate.raw !== undefined && maskUrlCredentials(candidate.raw, key) === value) : undefined;
+  // The value in use is checked first, so a match on a later candidate means the value sent is only the file line's shown form.
+  if (shownMatch !== undefined) return { action: 'keep', shellInUse: shownMatch !== candidates[0] && candidates[0]?.source === 'shell' };
   if (!value.includes(MASKED_USERINFO) && candidates.some((candidate) => candidate.raw === value)) return undefined;
   const holder = masked.find((candidate) => candidate.shown.includes(MASKED_USERINFO));
   return holder !== undefined && value.includes(MASKED_USERINFO) ? { action: 'refuse', source: holder.source } : undefined;
@@ -74,7 +78,7 @@ export function configSet(context: CliContext, pair: string): CommandResult<Conf
     const before = readEnvFile(context.envFile);
     const storedValue = before.error === undefined ? before.values[key] : undefined;
     const sentBack = shownValueSentBack(key, value, candidatesFor(context, key, storedValue));
-    if (sentBack?.action === 'keep') return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value, changed: false, refused: false }, problems: [] };
+    if (sentBack?.action === 'keep') return { command: 'config set', exitCode: 0, data: { path: context.envFile, key, value, changed: false, refused: false, ...(sentBack.shellInUse ? { shellInUse: true } : {}) }, problems: [] };
     if (sentBack?.action === 'refuse') {
       return {
         command: 'config set',
