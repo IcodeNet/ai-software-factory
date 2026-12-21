@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'dotenv';
 import { MOCK_SECRET_VALUE, makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
+import { makeMockDefinitionFile } from '../__mocks__/makeMockDefinitionFile.mock';
 import { configSet, configUnset } from './config-set';
+import { configShow } from './config-show';
 
 describe('configSet', () => {
   it('should refuse a secret key and say where to set it when asked to store one', () => {
@@ -69,8 +72,149 @@ describe('configSet', () => {
     const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example');
 
     expect(result.exitCode).toBe(1);
-    expect(result.problems[0]?.message).toBe('DECISION_URL still holds *** where the stored user name and password are hidden');
+    expect(result.problems[0]?.message).toBe('DECISION_URL still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)');
     expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\n');
+  });
+
+  it('should keep the stored credentials and query when the shown value is sent back unchanged', () => {
+    const context = makeMockCliContext();
+    const stored = "DECISION_URL='https://acme-user:SECRET@decisions.acme-widgets.example/v1?token=SECRET2#part'\n";
+    fs.writeFileSync(context.envFile, stored);
+    const shown = configShow(context).data.settings.find((setting) => setting.name === 'DECISION_URL')?.value ?? '';
+
+    const result = configSet(context, `DECISION_URL=${shown}`);
+
+    expect(shown).toBe('https://***@decisions.acme-widgets.example/v1?***#***');
+    expect(result.exitCode).toBe(0);
+    expect(result.data.changed).toBe(false);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe(stored);
+  });
+
+  it('should refuse a new value that still holds ?*** or #*** over a stored query or fragment', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, "DECISION_URL='https://decisions.acme-widgets.example/v1?token=SECRET#part'\n");
+
+    const results = [configSet(context, 'DECISION_URL=https://decisions.acme-widgets.example/v2?***'), configSet(context, 'DECISION_URL=https://other.acme-widgets.example/v1#***')];
+
+    expect(results.map((result) => [result.exitCode, result.data.refused, result.problems[0]?.key])).toEqual([
+      [1, true, 'DECISION_URL'],
+      [1, true, 'DECISION_URL'],
+    ]);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe("DECISION_URL='https://decisions.acme-widgets.example/v1?token=SECRET#part'\n");
+  });
+
+  it('should save a value that holds ?*** when the stored value has no hidden query', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://decisions.acme-widgets.example/v1\n');
+
+    const result = configSet(context, 'DECISION_URL=https://decisions.acme-widgets.example/v1?***');
+
+    expect(result.data.changed).toBe(true);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://decisions.acme-widgets.example/v1?***\n');
+  });
+
+  it('should refuse a value that holds the mask when the credentials come only from the shell', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://acme-user:SECRET@decisions.acme-widgets.example/v1' } });
+
+    const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example/v1');
+
+    expect(result.exitCode).toBe(1);
+    expect(result.data.refused).toBe(true);
+    expect(fs.existsSync(context.envFile)).toBe(false);
+  });
+
+  it('should leave the file alone when the shell holds a shown value and that shown value is sent back', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://***@h.example' } });
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://u:FILESECRET@h.example\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@h.example');
+
+    expect([result.exitCode, result.data.changed, fs.readFileSync(context.envFile, 'utf8')]).toEqual([0, false, 'DECISION_URL=https://u:FILESECRET@h.example\n']);
+  });
+
+  it('should write nothing when the shell holds a shown value for another host than the file and that shown value is sent back', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://***@shell.example' } });
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://u:FILESECRET@file.example\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@shell.example');
+
+    expect([result.exitCode, result.data.changed, result.data.refused, fs.readFileSync(context.envFile, 'utf8')]).toEqual([0, false, false, 'DECISION_URL=https://u:FILESECRET@file.example\n']);
+  });
+
+  it('should refuse a changed value that holds the mask when the shell holds a shown value for another host than the file', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://***@shell.example' } });
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://u:FILESECRET@file.example\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@other.example');
+
+    expect([result.exitCode, result.data.refused, fs.readFileSync(context.envFile, 'utf8')]).toEqual([1, true, 'DECISION_URL=https://u:FILESECRET@file.example\n']);
+  });
+
+  it('should write nothing when the shown shell value is sent back unchanged', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://acme-user:SECRET@decisions.acme-widgets.example/v1?token=SECRET2' } });
+
+    const result = configSet(context, 'DECISION_URL=https://***@decisions.acme-widgets.example/v1?***');
+
+    expect(result.exitCode).toBe(0);
+    expect(result.data.changed).toBe(false);
+    expect(fs.existsSync(context.envFile)).toBe(false);
+  });
+
+  it('should leave a first line that holds credentials alone when the file has two lines for the key', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\nDECISION_URL=https://decisions.acme-widgets.example\n');
+
+    const result = configSet(context, 'DECISION_URL=https://***@other.acme-widgets.example');
+
+    expect(result.exitCode).toBe(0);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://acme-user:SECRET@decisions.acme-widgets.example\nDECISION_URL=https://***@other.acme-widgets.example\n');
+  });
+
+  it('should refuse a new value that keeps the bare *** over the rest of a cut query', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'DECISION_URL=https://d.example/v1?a=1,b=SECRET\n');
+
+    const result = configSet(context, 'DECISION_URL=https://d.example/v1?a=2,***');
+
+    expect([result.exitCode, result.data.refused, result.problems[0]?.message]).toEqual([1, true, 'DECISION_URL still holds ***, which marks the hidden parts of its current value (a user name and password, a query after ? or a fragment after #)']);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe('DECISION_URL=https://d.example/v1?a=1,b=SECRET\n');
+  });
+
+  it('should refuse a new value that keeps the bare *** over a query that held a space', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, "DECISION_URL='http://a.example/?t=SE CRET'\n");
+
+    const result = configSet(context, 'DECISION_URL=http://a.example/?t=x ***');
+
+    expect(result.data.refused).toBe(true);
+    expect(fs.readFileSync(context.envFile, 'utf8')).toBe("DECISION_URL='http://a.example/?t=SE CRET'\n");
+  });
+
+  it('should say to change the shell or unset the key when the hidden value is set in the shell', () => {
+    const context = makeMockCliContext({ env: { DECISION_URL: 'https://decisions.acme-widgets.example/v1?token=SECRET' } });
+
+    const result = configSet(context, 'DECISION_URL=https://decisions.acme-widgets.example/v2?***');
+
+    expect(result.problems[0]?.fix).toBe('the value in use is set in the shell; change it there, or run `unset DECISION_URL` first and then type the whole value');
+  });
+
+  it('should say to change the definition when the hidden value comes from FACTORY_DEFINITION', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json' } });
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","models":{"low":{"url":"https://models.acme-widgets.example/v1?region=eu#part"}}}');
+
+    const result = configSet(context, 'MODEL_LOW_URL=https://models.acme-widgets.example/v2?***');
+
+    expect(result.problems[0]?.fix).toBe('the value in use comes from the factory definition (the FACTORY_DEFINITION file); change it there, or type the whole value, including the hidden parts');
+    expect(fs.existsSync(context.envFile)).toBe(false);
+  });
+
+  it('should change the real setting and leave another key\'s quoted lines alone when one of them looks like it', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, "PORT=3000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n");
+
+    configSet(context, 'PORT=4000');
+
+    expect(parse(fs.readFileSync(context.envFile, 'utf8'))).toEqual({ PORT: '4000', VERIFY_COMMANDS: 'echo ready\nPORT=7777\n' });
   });
 
   it('should suggest close names when the key is unknown', () => {

@@ -149,7 +149,7 @@ export function settingsView(context: CliContext): SettingsView {
       key: setting.name,
       description: setting.description,
       secret: setting.secret,
-      value: setting.secret || !hasValue ? null : maskUrlCredentials(raw),
+      value: setting.secret || !hasValue ? null : maskUrlCredentials(raw, setting.name),
       isSet: setting.secret ? isSecretSet(raw) : hasValue,
       default: setting.secret ? null : (setting.default ?? null),
       type: setting.type,
