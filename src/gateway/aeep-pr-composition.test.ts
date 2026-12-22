@@ -1,10 +1,28 @@
+import express from 'express';
+import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { BOT_ID, HEAD_SHA, REPO, makeDispatch, makeFakeHost } from './__mocks__/makeMockAeepWiring.mock';
 import { SqliteJobLedger } from '../ledger/job-ledger';
 import { CHECK_EVERY_MS } from '../scan/wire';
-import { AEEP_STARTUP_CHECK_ATTEMPTS, AEEP_STARTUP_CHECK_BACKOFF_MS, composeAeepPrGateway, createLedgerPendingSource, type AeepCompositionOptions, type AeepGatewayHost, type AeepOrderSource } from './aeep-pr-composition';
+import { AEEP_INBOUND_BASE_PATH } from './aeep-inbound-http';
+import { AEEP_STARTUP_CHECK_ATTEMPTS, AEEP_STARTUP_CHECK_BACKOFF_MS, aeepInboundRouters, composeAeepPrGateway, createLedgerPendingSource, type AeepCompositionOptions, type AeepGatewayHost, type AeepOrderSource } from './aeep-pr-composition';
 
 const logger = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
+
+/** The inbound sender check and message checks, faked: one invented bearer credential and one invented signature. */
+const fakeInbound = (): NonNullable<AeepGatewayHost['inbound']> => ({
+  sender: { verify: vi.fn(async (credential: string) => credential === 'fixture-sender' ? { subject: 'aeep-controller', workerId: 'aeep', expiresAt: Number.MAX_SAFE_INTEGER } : undefined) },
+  senderSubject: 'aeep-controller',
+  grants: { verify: async (m) => m.signature === 'fixture-signature' },
+  revocations: { verify: async (m) => m.signature === 'fixture-signature' },
+});
+
+/** An app with whatever inbound routes the composition hands out, mounted as the gateway mounts them. */
+function appWith(result: ReturnType<typeof composeAeepPrGateway>) {
+  const app = express();
+  for (const router of aeepInboundRouters(result)) app.use(router);
+  return app;
+}
 
 function rig(opts: { enabled?: boolean; authorId?: number | undefined; host?: Partial<AeepGatewayHost> | 'none'; accountId?: number | undefined; noLedger?: boolean; startupRetry?: AeepCompositionOptions['startupRetry']; accountIds?: Array<number | undefined | 'throw'>; nowMs?: () => number } = {}) {
   const dispatch = makeDispatch();
@@ -23,7 +41,7 @@ function rig(opts: { enabled?: boolean; authorId?: number | undefined; host?: Pa
     runner: fake.runner,
     provider: { repository: REPO, repositoryId: 123, baseBranch: 'main', trustedDirectory: '/trusted', timeoutMs: 1000, flagGuideUrl: 'https://docs.example.test/aeep-pr-repair-job' },
     credentials: { effect: 'fixture-effect', observer: 'fixture-observer', repair: 'fixture-repair' },
-    creationAuthority, observationAuthority, orders, repairAccountId, ...opts.host };
+    creationAuthority, observationAuthority, orders, repairAccountId, inbound: fakeInbound(), ...opts.host };
   const log = logger();
   const result = composeAeepPrGateway({ enabled: 'enabled' in opts ? opts.enabled as boolean : true, gatewayAuthorId: 'authorId' in opts ? opts.authorId : BOT_ID,
     ledger: opts.noLedger ? undefined : ledger, host, tickEveryMs: CHECK_EVERY_MS, logger: log, nowMs: opts.nowMs,
@@ -41,6 +59,14 @@ describe('AEEP composition with the switch off', () => {
     expect(r.orders.find).not.toHaveBeenCalled();
     expect(r.log.error).not.toHaveBeenCalled();
     expect(r.log.info).not.toHaveBeenCalled();
+  });
+
+  it('should mount no inbound route when off', async () => {
+    const r = rig({ enabled: false });
+    expect(aeepInboundRouters(r.result)).toEqual([]);
+    await request(appWith(r.result)).post(`${AEEP_INBOUND_BASE_PATH}/revocations`).set('Authorization', 'Bearer fixture-sender')
+      .send({ taskId: 'wire-task', fence: 1, nonce: 'n-1', issuedAtMs: 1, signature: 'fixture-signature' }).expect(404);
+    expect(r.ledger.readAeepFence('wire-task', 1)).toBe('ok');
   });
 
   it('should not even read a missing author id or host when off', () => {
@@ -62,6 +88,8 @@ describe('AEEP composition fails closed when the switch is on', () => {
     ['no creation authority', { host: { creationAuthority: undefined } }, 'creation authority check'],
     ['no observation authority', { host: { observationAuthority: undefined } }, 'observation authority check'],
     ['no order source', { host: { orders: undefined } }, 'order source'],
+    ['no inbound sender check', { host: { inbound: undefined } }, 'inbound sender check (revocation and grant routes)'],
+    ['a blank sender subject', { host: { inbound: { ...fakeInbound(), senderSubject: ' ' } } }, 'inbound sender check (revocation and grant routes)'],
   ])('should log and register nothing with %s', async (_name, opts, missing) => {
     const r = rig(opts);
     expect(r.result).toMatchObject({ status: 'failed-closed' });
@@ -71,6 +99,10 @@ describe('AEEP composition fails closed when the switch is on', () => {
     expect(r.fake.runner).not.toHaveBeenCalled();
     expect(r.repairAccountId).not.toHaveBeenCalled();
     expect(r.ledger.listAeepRepairJobs()).toEqual([]);
+  });
+
+  it('should mount no inbound route when a piece is missing', () => {
+    expect(aeepInboundRouters(rig({ host: 'none' }).result)).toEqual([]);
   });
 
   it('should fail closed, not throw, when a provider setting is invalid', () => {
@@ -102,6 +134,30 @@ describe('AEEP composition with the switch on and a fake host', () => {
     expect(r.fake.state.pull).toMatchObject({ draft: true });
     expect(r.repairAccountId).toHaveBeenCalledTimes(1);
     r.result.stop();
+  });
+
+  it('should acknowledge a revocation on the mounted route, and then no new effect starts for that generation', async () => {
+    const r = rig({ nowMs: () => 1_700_000_000_000 });
+    if (r.result.status !== 'on') throw new Error('expected on');
+    await request(appWith(r.result)).post(`${AEEP_INBOUND_BASE_PATH}/revocations`).set('Authorization', 'Bearer fixture-sender')
+      .send({ taskId: 'wire-task', fence: 1, nonce: 'n-1', issuedAtMs: 1_700_000_000_000, signature: 'fixture-signature' })
+      .expect(200, { status: 'acknowledged', effect: 'no-effect-started', replayed: false });
+    expect(await r.result.entry.attempt(r.dispatch, 'job-1', HEAD_SHA)).toBe('denied');
+    expect(r.fake.state.pull).toBeUndefined();
+    expect(r.fake.state.refs.size).toBe(0);
+    expect(r.ledger.readAeepEffect(r.dispatch.key)).toBeUndefined();
+    r.result.stop();
+  });
+
+  it('should record a grant on the mounted route, and refuse a caller without the sender credential', async () => {
+    const r = rig({ nowMs: () => 1_700_000_000_000 });
+    const grant = { taskId: 'wire-task', fence: 2, issuedAtMs: 1_700_000_000_000, signature: 'fixture-signature' };
+    await request(appWith(r.result)).post(`${AEEP_INBOUND_BASE_PATH}/grants`).set('Authorization', 'Bearer someone-else').send(grant)
+      .expect(401, { status: 'rejected', reason: 'unauthenticated' });
+    await request(appWith(r.result)).post(`${AEEP_INBOUND_BASE_PATH}/grants`).set('Authorization', 'Bearer fixture-sender').send(grant)
+      .expect(200, { status: 'recorded' });
+    expect(r.ledger.readAeepFence('wire-task', 1)).toBe('stale');
+    if (r.result.status === 'on') r.result.stop();
   });
 
   it('should stamp the gateway effect with the one clock the repair job reads', async () => {

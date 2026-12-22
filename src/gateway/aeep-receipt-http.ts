@@ -14,7 +14,8 @@ const status: Record<Reply['kind'], number> = {
   reserved: 201, existing: 200, observed: 200, conflict: 409, denied: 403,
   invalid: 400, unavailable: 503, 'not-found': 404, unauthenticated: 401,
 };
-function credential(req: Request): string | undefined {
+/** The one bearer credential on a request, or undefined when it is missing, repeated, too long or malformed. */
+export function bearerCredential(req: Request): string | undefined {
   const values = req.rawHeaders.filter((_, i) => i % 2 === 0 && req.rawHeaders[i]?.toLowerCase() === 'authorization');
   if (values.length !== 1) return undefined;
   const raw = req.get('authorization');
@@ -34,7 +35,7 @@ export function createAeepReceiptRouter<Proof>(deps: AeepReceiptRouterDeps<Proof
 
   function attempt(operation: (proof: Proof, req: Request, signal: AbortSignal) => Promise<Reply>) {
     return async (req: Request, res: Response): Promise<void> => {
-      const token = credential(req);
+      const token = bearerCredential(req);
       if (token === undefined) { res.status(401).json({ kind: 'unauthenticated' }); return; }
       const controller = new AbortController();
       const close = () => controller.abort();

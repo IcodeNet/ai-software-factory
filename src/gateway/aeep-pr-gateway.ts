@@ -247,7 +247,9 @@ export class AeepRevocationCore {
     let authentic = false;
     try { authentic = await this.authenticator.verify(message) === true; } catch { authentic = false; }
     if (!authentic) return { status: 'rejected', reason: 'unauthenticated' };
-    const now = this.clock.nowMs();
+    // A clock that throws is an outage: `unavailable`, which is not an acknowledgement.
+    let now: number;
+    try { now = this.clock.nowMs(); } catch { return { status: 'unavailable' }; }
     // Written as "not within" so a clock reading that is not a number (NaN) fails closed, never open.
     if (!(Math.abs(now - message.issuedAtMs) <= AEEP_REVOCATION_MAX_SKEW_MS)) return { status: 'rejected', reason: 'stale-message' };
     try {

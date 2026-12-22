@@ -6,7 +6,7 @@ import { AEEP_MAX_FENCE, type SqliteJobLedger } from '../ledger/job-ledger';
  * given generation N of a task to a worker. Recording it raises the highest generation the ledger has seen, so the fence
  * check in `startAeepPrEffect`, and the fence read before every later call, refuse any older generation from then on,
  * instead of only once the newer generation's own dispatch starts. It makes no code-host call and holds no credential.
- * No route mounts it yet: the inbound transport is owed together with the revocation route (issue #105).
+ * The inbound route (`src/gateway/aeep-inbound-http.ts`) carries grants to it, mounted only behind the switch.
  */
 
 /** How far a grant's timestamp may differ from the gateway clock, in either direction (5 minutes). The same design
@@ -63,8 +63,11 @@ export class AeepGrantIntakeCore {
     let authentic = false;
     try { authentic = await this.authenticator.verify(message) === true; } catch { authentic = false; }
     if (!authentic) return { status: 'rejected', reason: 'unauthenticated' };
+    // A clock that throws is an outage, not a record, so AEEP sends the grant again.
+    let now: number;
+    try { now = this.clock.nowMs(); } catch { return { status: 'unavailable' }; }
     // Written as "not within" so a clock reading that is not a number (NaN) fails closed, never open.
-    const skewMs = Math.abs(this.clock.nowMs() - message.issuedAtMs);
+    const skewMs = Math.abs(now - message.issuedAtMs);
     if (!(skewMs <= AEEP_GRANT_MAX_SKEW_MS)) return { status: 'rejected', reason: 'stale-message' };
     let status: ReturnType<SqliteJobLedger['observeAeepGrant']>;
     try { status = this.ledger.observeAeepGrant(message.taskId, message.fence); } catch { return { status: 'unavailable' }; }

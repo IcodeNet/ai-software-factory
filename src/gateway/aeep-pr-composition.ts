@@ -1,14 +1,18 @@
+import type express from 'express';
 import { createGitHubAeepPrEffect } from '../adapters/vcs/github-aeep-pr-effect';
 import { readGitHubCredentialAccountId } from '../adapters/vcs/github-aeep-credential';
 import { createGitHubAeepRepair } from '../adapters/vcs/github-aeep-pr-repair';
 import type { SqliteJobLedger } from '../ledger/job-ledger';
 import type { CommandRunner } from '../lib/run-command';
+import { AeepGrantIntakeCore, type AeepGrantAuthenticator } from './aeep-grant-intake';
+import { createAeepInboundRouter, machineSenderCheck } from './aeep-inbound-http';
 import type { AeepPrObservationAuthority } from './aeep-pr-binding';
 import type { AeepPrEffectAuthority } from './aeep-pr-creation';
 import { selectAeepPrEntry, type AeepPrAttemptEntry } from './aeep-pr-entry';
-import { systemGatewayClock } from './aeep-pr-gateway';
+import { AeepRevocationCore, systemGatewayClock, type AeepRevocationAuthenticator } from './aeep-pr-gateway';
 import { createAeepPrReconciliationHost } from './aeep-pr-reconciliation-host';
 import { wireAeepRepair, type AeepReconcileSource, type AeepReconcileTarget } from './aeep-pr-repair-wiring';
+import type { ControllerIdentityVerifier } from './aeep-trusted-authority';
 
 /** One order the host still holds: the full dispatch, its job and the head commit the order approved. The ledger keeps
  * only hashes of these, so the host that holds the orders supplies them. A key with no order is simply not looked at. */
@@ -57,6 +61,9 @@ export interface AeepGatewayHost {
   orders?: AeepOrderSource;
   /** The account the repair credential acts as. Defaults to a read of the code host. */
   repairAccountId?: () => Promise<number | undefined>;
+  /** The checks for the inbound revocation and grant route: the machine identity verifier for AEEP's transport
+   * credential, the one sender identity it must name, and the signature check for each message kind. The real ones are owed. */
+  inbound?: { sender: ControllerIdentityVerifier; senderSubject: string; grants: AeepGrantAuthenticator; revocations: AeepRevocationAuthenticator; timeoutMs?: number };
 }
 
 export interface AeepCompositionOptions {
@@ -77,7 +84,12 @@ export interface AeepCompositionOptions {
 export type AeepComposition =
   | { status: 'off' }
   | { status: 'failed-closed'; missing: string[] }
-  | { status: 'on'; entry: AeepPrAttemptEntry; tick: () => Promise<void>; stop(): void; ready(): Promise<boolean> };
+  | { status: 'on'; entry: AeepPrAttemptEntry; inbound: express.Router; tick: () => Promise<void>; stop(): void; ready(): Promise<boolean> };
+
+/** The routes the gateway mounts: the inbound revocation and grant route when the composition is on, and none otherwise. */
+export function aeepInboundRouters(composition: AeepComposition): express.Router[] {
+  return composition.status === 'on' ? [composition.inbound] : [];
+}
 
 function missingPieces(options: AeepCompositionOptions): string[] {
   const { gatewayAuthorId, ledger, host } = options;
@@ -91,12 +103,13 @@ function missingPieces(options: AeepCompositionOptions): string[] {
   if (host.creationAuthority === undefined) missing.push('creation authority check');
   if (host.observationAuthority === undefined) missing.push('observation authority check');
   if (host.orders === undefined) missing.push('order source');
+  if (host.inbound === undefined || !host.inbound.senderSubject?.trim()) missing.push('inbound sender check (revocation and grant routes)');
   return missing;
 }
 
 /**
- * Composes the AEEP gateway entry and the repair job. Off (the default) returns at once: nothing is built, read or
- * registered. On, a missing piece is logged and nothing is registered. When complete, the start-up check runs first (on
+ * Composes the AEEP gateway entry, the inbound revocation and grant route, and the repair job. Off (the default) returns
+ * at once: nothing is built, read, registered or mounted. On, a missing piece is logged and nothing is registered. When complete, the start-up check runs first (on
  * the first tick): the repair credential must act as the account `AEEP_GATEWAY_AUTHOR_ID` names, and if not, the repair
  * task is never registered and the entry stays blocked, because a gateway that cannot repair must not create.
  */
@@ -120,7 +133,14 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
   const nowMs = options.nowMs ?? ((): number => Date.now());
   let repair: ReturnType<typeof createGitHubAeepRepair>;
   let rawEntry: AeepPrAttemptEntry;
+  let inbound: express.Router;
   try {
+    // Revocations and grants only ever make the gateway refuse more, so the route answers before the start-up check passes.
+    const checks = host.inbound as NonNullable<AeepGatewayHost['inbound']>;
+    const clock = { nowMs, after: systemGatewayClock.after };
+    inbound = createAeepInboundRouter({ revocations: new AeepRevocationCore(ledger, checks.revocations, clock),
+      grants: new AeepGrantIntakeCore(ledger, checks.grants, clock), authenticate: machineSenderCheck(checks.sender, checks.senderSubject, nowMs),
+      ...(checks.timeoutMs === undefined ? {} : { timeoutMs: checks.timeoutMs }) });
     rawEntry = selectAeepPrEntry({ enabled: true, ledger, clock: { nowMs, after: systemGatewayClock.after }, authority: host.creationAuthority as AeepPrEffectAuthority,
       buildEffect: () => createGitHubAeepPrEffect({ ...common, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, token: host.credentials.effect as string }, runner) });
     repair = createGitHubAeepRepair({ ...common, repositoryId: provider.repositoryId, gatewayAuthorId: authorId, flagGuideUrl: provider.flagGuideUrl, token: host.credentials.repair as string }, runner);
@@ -197,7 +217,7 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
     // Blocked, with no ledger write and no provider call, until the start-up check has passed.
     return (await ensure()) === undefined ? 'blocked' : rawEntry.attempt(input, jobId, headSha, signal);
   } };
-  return { status: 'on', entry, ready: async () => { await ensure(); await finished; return job !== undefined; },
+  return { status: 'on', entry, inbound, ready: async () => { await ensure(); await finished; return job !== undefined; },
     tick: async () => { await (await ensure())?.tick(); },
     stop: () => { stopped = true; job?.stop(); } };
 }
