@@ -223,8 +223,10 @@ const aeepSchema = {
   AEEP_PR_GATEWAY_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
   /** The numeric id of the gateway bot account, passed once to the observer, the repair policy and the repair adapter. Needed only when the switch is on; empty means not set, and the composition then registers nothing. */
   AEEP_GATEWAY_AUTHOR_ID: optionalText.pipe(z.string().regex(/^[1-9][0-9]{0,14}$/, 'must be a whole number, the numeric id of the bot account').transform(Number).optional()),
-  /** The shared token an operator presents to clear an AEEP reassignment hold (issue #105). Unset means the recovery route answers nothing, so no hold can be cleared by a person. */
-  AEEP_OPERATOR_TOKEN: optionalSecret.pipe(z.string().min(16, 'must be at least 16 characters long').optional()),
+  /** The shared token an operator presents to clear an AEEP reassignment hold (issue #105). Unset means the recovery route answers nothing, so no hold can be cleared by a person.
+   * It travels as `Authorization: Bearer <token>`, which the route reads only up to 1024 characters and as one run of non-space characters, so it may hold no whitespace and at most 1017 characters. */
+  AEEP_OPERATOR_TOKEN: optionalSecret.pipe(z.string().min(16, 'must be at least 16 characters long').max(1017, 'must be at most 1017 characters long, so the bearer header fits in 1024')
+    .regex(/^\S+$/, 'must not contain spaces or other whitespace, which a bearer header cannot carry').optional()),
 };
 
 /**

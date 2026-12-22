@@ -711,6 +711,18 @@ describe('AEEP operator token', () => {
     expect(() => loadConfig({ ...BASE, GATE_APPROVE_TOKEN: 'test-operator-00001', AEEP_OPERATOR_TOKEN: 'test-operator-00001' })).toThrow('AEEP_OPERATOR_TOKEN must differ');
     expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'test-operator-00002' }).AEEP_OPERATOR_TOKEN).toBe('test-operator-00002');
   });
+
+  it('should reject a token with whitespace inside it, which the bearer header cannot carry', () => {
+    expect(() => loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'operator passphrase 123' })).toThrow('AEEP_OPERATOR_TOKEN');
+    expect(() => loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'operator-token\t00003' })).toThrow('AEEP_OPERATOR_TOKEN');
+    expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: '   ' }).AEEP_OPERATOR_TOKEN).toBeUndefined();
+    expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: '  test-operator-00004  ' }).AEEP_OPERATOR_TOKEN).toBe('test-operator-00004');
+  });
+
+  it('should accept 1017 characters and reject 1018, so "Bearer " and the token fit the 1024-character header limit', () => {
+    expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'a'.repeat(1017) }).AEEP_OPERATOR_TOKEN).toBe('a'.repeat(1017));
+    expect(() => loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'a'.repeat(1018) })).toThrow('AEEP_OPERATOR_TOKEN');
+  });
 });
 
 describe('AEEP gateway author id', () => {
