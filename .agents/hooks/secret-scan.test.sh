@@ -67,6 +67,16 @@ check 1 "secret: alpha_Beta.gamma_Delta.epsilon_Zeta" 'an unquoted dotted value 
 check 1 "DB_PASSWORD=correcthorsebatterystaple" 'an unquoted passphrase in a properties file is blocked' 'db.properties'
 check 0 '  const db = { password: process.env.DATABASE_PASSWORD };' 'the same code path passes in a .js file' 'sample.js'
 
+# npm's .npmrc lines: a letter comes before `token` in `_authToken`, so the key names list it on its own.
+npm_value="npm_$(printf 'Zx81Qw40Rt%.0s' 1 2 3)"
+check 1 "//registry.npmjs.org/:_authToken=$npm_value" 'an npm _authToken line is blocked' '.npmrc'
+check 1 "//registry.npmjs.org/:_auth=$random_value" 'an npm _auth line is blocked' '.npmrc'
+check 0 'registry=https://registry.npmjs.org/' 'an ordinary registry line with no token passes' '.npmrc'
+check 0 '//registry.npmjs.org/:_authToken=${NPM_TOKEN}' 'an _authToken line that reads an environment variable passes' '.npmrc'
+# Held in a variable so this shell file does not hold the assignment itself.
+npm_path='settings.registry.authToken'
+check 0 "  const npm = { authToken: $npm_path };" 'an authToken code path passes in a .ts file'
+
 if [ "$failures" -ne 0 ]; then
   echo "secret-scan.test: $failures failed."
   exit 1
