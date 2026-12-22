@@ -793,6 +793,17 @@ describe('revocation core and acknowledgement', () => {
     } finally { ledger.close(); }
   });
 
+  it('should reject, not acknowledge, a revocation when the clock reading is not a number', async () => {
+    const { ledger } = setup();
+    try {
+      const brokenClock = new FakeClock();
+      brokenClock.nowMs = () => Number.NaN;
+      const core = new AeepRevocationCore(ledger, authenticator, brokenClock);
+      expect(await core.revoke(message({ issuedAtMs: 0 }))).toEqual({ status: 'rejected', reason: 'stale-message' });
+      expect(ledger.readAeepFence('gw-task', 1)).toBe('ok');
+    } finally { ledger.close(); }
+  });
+
   it('should treat a replayed message as a replay that changes nothing', async () => {
     const { ledger, clock } = setup();
     try {

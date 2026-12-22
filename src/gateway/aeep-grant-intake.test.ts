@@ -181,6 +181,35 @@ describe('grant intake authentication and failing closed', () => {
     } finally { ledger.close(); }
   });
 
+  it('should record a grant exactly at the age limit and reject one a millisecond past it', async () => {
+    const { ledger, intake, grant, clock } = setup();
+    try {
+      expect(await intake.observe(grant({ fence: 2, issuedAtMs: clock.nowMs() - 300_001 }))).toEqual({ status: 'rejected', reason: 'stale-message' });
+      expect(await intake.observe(grant({ fence: 2, issuedAtMs: clock.nowMs() - 300_000 }))).toEqual({ status: 'recorded' });
+    } finally { ledger.close(); }
+  });
+
+  it('should reject, not record, a grant when the clock reading is not a number', async () => {
+    const { ledger, grant } = setup();
+    try {
+      const brokenClock = new FakeClock();
+      brokenClock.nowMs = () => Number.NaN;
+      const intake = new AeepGrantIntakeCore(ledger, authenticator, brokenClock);
+      expect(await intake.observe(grant({ fence: 2, issuedAtMs: 0 }))).toEqual({ status: 'rejected', reason: 'stale-message' });
+      expect(ledger.readAeepFence('gw-task', 1)).toBe('ok');
+    } finally { ledger.close(); }
+  });
+
+  it('should reject a grant when the authentication check answers something other than true', async () => {
+    const { ledger, clock, grant } = setup();
+    try {
+      const verify = async () => 'false' as unknown as boolean;
+      const intake = new AeepGrantIntakeCore(ledger, { verify }, clock);
+      expect(await intake.observe(grant())).toEqual({ status: 'rejected', reason: 'unauthenticated' });
+      expect(ledger.readAeepFence('gw-task', 1)).toBe('ok');
+    } finally { ledger.close(); }
+  });
+
   it('should reject a malformed grant before the authentication check', async () => {
     const { ledger, clock, grant } = setup();
     try {

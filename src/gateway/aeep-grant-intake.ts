@@ -31,7 +31,8 @@ export function canonicalGrantBytes(message: Omit<AeepGrantMessage, 'signature'>
   return JSON.stringify(['aeep-grant-v1', message.taskId, message.fence, message.issuedAtMs]);
 }
 
-/** The authentication check, behind an interface. The real one (owed) uses the receipt host's machine identity. */
+/** The authentication check, behind an interface. The real one (owed) uses the receipt host's machine identity, and
+ * must compare any secret in constant time (`secretsMatch` in `src/lib/secret-compare.ts`) or use a signature scheme. */
 export interface AeepGrantAuthenticator {
   verify(message: AeepGrantMessage): Promise<boolean>;
 }
@@ -62,7 +63,9 @@ export class AeepGrantIntakeCore {
     let authentic = false;
     try { authentic = await this.authenticator.verify(message) === true; } catch { authentic = false; }
     if (!authentic) return { status: 'rejected', reason: 'unauthenticated' };
-    if (Math.abs(this.clock.nowMs() - message.issuedAtMs) > AEEP_GRANT_MAX_SKEW_MS) return { status: 'rejected', reason: 'stale-message' };
+    // Written as "not within" so a clock reading that is not a number (NaN) fails closed, never open.
+    const skewMs = Math.abs(this.clock.nowMs() - message.issuedAtMs);
+    if (!(skewMs <= AEEP_GRANT_MAX_SKEW_MS)) return { status: 'rejected', reason: 'stale-message' };
     let status: ReturnType<SqliteJobLedger['observeAeepGrant']>;
     try { status = this.ledger.observeAeepGrant(message.taskId, message.fence); } catch { return { status: 'unavailable' }; }
     if (status === 'ok') return { status: 'recorded' };
