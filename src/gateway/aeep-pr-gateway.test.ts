@@ -804,6 +804,17 @@ describe('revocation core and acknowledgement', () => {
     } finally { ledger.close(); }
   });
 
+  it('should answer unavailable, not throw or acknowledge, when the clock throws', async () => {
+    const { ledger } = setup();
+    try {
+      const brokenClock = new FakeClock();
+      brokenClock.nowMs = () => { throw new Error('clock broke'); };
+      const core = new AeepRevocationCore(ledger, authenticator, brokenClock);
+      expect(await core.revoke(message())).toEqual({ status: 'unavailable' });
+      expect(ledger.readAeepFence('gw-task', 1)).toBe('ok');
+    } finally { ledger.close(); }
+  });
+
   it('should treat a replayed message as a replay that changes nothing', async () => {
     const { ledger, clock } = setup();
     try {

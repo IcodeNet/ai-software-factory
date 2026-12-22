@@ -200,6 +200,17 @@ describe('grant intake authentication and failing closed', () => {
     } finally { ledger.close(); }
   });
 
+  it('should answer unavailable, not throw or record, when the clock throws', async () => {
+    const { ledger, grant } = setup();
+    try {
+      const brokenClock = new FakeClock();
+      brokenClock.nowMs = () => { throw new Error('clock broke'); };
+      const intake = new AeepGrantIntakeCore(ledger, authenticator, brokenClock);
+      expect(await intake.observe(grant({ fence: 2, issuedAtMs: 0 }))).toEqual({ status: 'unavailable' });
+      expect(ledger.readAeepFence('gw-task', 1)).toBe('ok');
+    } finally { ledger.close(); }
+  });
+
   it('should reject a grant when the authentication check answers something other than true', async () => {
     const { ledger, clock, grant } = setup();
     try {
