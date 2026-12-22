@@ -293,6 +293,16 @@ const SCHEMA = `
     closed_at_ms INTEGER NOT NULL,
     PRIMARY KEY (dispatch_key, pull_request_number)
   );
+  -- Each later close of a pull request the repair job had already closed on the key, append-only. The first record above
+  -- stands; these keep the later close times, so a listing is dated against the latest close (see settleAeepEffect).
+  CREATE TABLE IF NOT EXISTS aeep_repair_reclose (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dispatch_key TEXT NOT NULL,
+    pull_request_number INTEGER NOT NULL,
+    listed_at_ms INTEGER NOT NULL,
+    closed_at_ms INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS aeep_repair_reclose_key ON aeep_repair_reclose (dispatch_key);
   -- One settled reassignment hold per key. Written once and never overwritten; operator and reason are set only for an operator clearance.
   CREATE TABLE IF NOT EXISTS aeep_settlement (
     dispatch_key TEXT PRIMARY KEY,
@@ -330,6 +340,8 @@ const SCHEMA = `
   CREATE TRIGGER IF NOT EXISTS aeep_settlement_contradiction_no_delete BEFORE DELETE ON aeep_settlement_contradiction BEGIN SELECT RAISE(ABORT, 'aeep_settlement_contradiction is append-only'); END;
   CREATE TRIGGER IF NOT EXISTS aeep_hold_clearance_no_update BEFORE UPDATE ON aeep_hold_clearance BEGIN SELECT RAISE(ABORT, 'aeep_hold_clearance is append-only'); END;
   CREATE TRIGGER IF NOT EXISTS aeep_hold_clearance_no_delete BEFORE DELETE ON aeep_hold_clearance BEGIN SELECT RAISE(ABORT, 'aeep_hold_clearance is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS aeep_repair_reclose_no_update BEFORE UPDATE ON aeep_repair_reclose BEGIN SELECT RAISE(ABORT, 'aeep_repair_reclose is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS aeep_repair_reclose_no_delete BEFORE DELETE ON aeep_repair_reclose BEGIN SELECT RAISE(ABORT, 'aeep_repair_reclose is append-only'); END;
 `;
 
 /** Held rows with no newer row for the same key; the inner lookup uses `job_ledger_key`. Exported so a test can read its query plan. */
@@ -694,14 +706,19 @@ export class SqliteJobLedger implements JobLedgerPort {
       ...(revokedEffect === undefined ? {} : { revokedEffect }) };
   }
 
-  /** The repair job's closing record for a revoked key (issue #105). The first record for a pull request stands. It
-   * settles nothing alone: a listing of the whole head must show the pull request still closed (`settleAeepEffect`). */
+  /** The repair job's closing record for a revoked key (issue #105). The first record for a pull request stands; a later
+   * close of the same pull request (after a reopen) goes to `aeep_repair_reclose`, so its time is kept too. It settles
+   * nothing alone: a listing of the whole head, taken after the latest close, must show the pull request still closed (`settleAeepEffect`). */
   recordAeepRepairClose(key: string, pullRequestNumber: number, listedAtMs: number, closedAtMs: number): AeepRepairCloseResult {
     if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1 ||
         !Number.isSafeInteger(listedAtMs) || !Number.isSafeInteger(closedAtMs) || closedAtMs < listedAtMs) throw new Error('Invalid repair close record');
     return this.db.transaction((): AeepRepairCloseResult => {
-      this.db.prepare('INSERT OR IGNORE INTO aeep_repair_close (dispatch_key, pull_request_number, listed_at_ms, closed_at_ms) VALUES (?, ?, ?, ?)')
+      const first = this.db.prepare('INSERT OR IGNORE INTO aeep_repair_close (dispatch_key, pull_request_number, listed_at_ms, closed_at_ms) VALUES (?, ?, ?, ?)')
         .run(key, pullRequestNumber, listedAtMs, closedAtMs);
+      if (first.changes === 0) {
+        this.db.prepare('INSERT INTO aeep_repair_reclose (dispatch_key, pull_request_number, listed_at_ms, closed_at_ms) VALUES (?, ?, ?, ?)')
+          .run(key, pullRequestNumber, listedAtMs, closedAtMs);
+      }
       // The repair job closes only the gateway's own pull request on this key, so its close proves that "did not land" was wrong.
       // After an operator clearance a close is no news: the job's own listing showed the pull request open first (`recordAeepOpenObservation`).
       const settled = this.db.prepare<[string], { outcome: AeepSettlementOutcome; settled_at_ms: number; job_id: string }>(
@@ -803,7 +820,9 @@ export class SqliteJobLedger implements JobLedgerPort {
       const listed = new Set(evidence.pullRequests.map(p => p.number));
       const recorded = this.db.prepare<[string], { pull_request_number: number }>('SELECT pull_request_number FROM aeep_repair_close WHERE dispatch_key = ?').all(key);
       if (recorded.some(r => !listed.has(r.pull_request_number))) return refuse('list-incomplete');
-      const latestClose = this.db.prepare<[string], { closed_at_ms: number | null }>('SELECT MAX(closed_at_ms) AS closed_at_ms FROM aeep_repair_close WHERE dispatch_key = ?').get(key);
+      // The latest close on the key, the first records and the later closes together: a listing taken between two closes cannot show what followed the second.
+      const latestClose = this.db.prepare<[string, string], { closed_at_ms: number | null }>(
+        'SELECT MAX(closed_at_ms) AS closed_at_ms FROM (SELECT closed_at_ms FROM aeep_repair_close WHERE dispatch_key = ? UNION ALL SELECT closed_at_ms FROM aeep_repair_reclose WHERE dispatch_key = ?)').get(key, key);
       if (latestClose?.closed_at_ms != null && evidence.observedAtMs < latestClose.closed_at_ms) return refuse('listed-before-close');
       if (evidence.pullRequests.length === 0 && row.end_reason === 'completed') return refuse('contradicts-completed-effect');
       const outcome: AeepSettlementOutcome = evidence.pullRequests.length === 0 ? 'did-not-land' : 'closed-by-repair';

@@ -340,6 +340,20 @@ describe('AEEP repair closing record: settles only from a listing of the whole h
     } finally { ledger.close(); }
   });
 
+  it('should bring the hold back on the next run when the pull request was reopened after the settlement read but before the settlement was written', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      // The code host answers "closed"; the reopen lands after that answer, so the settlement is written while the pull request is open.
+      const records = createLedgerCloseRecords(ledger, () => AFTER + 5, settleRead([{ number: 7, open: false }]));
+      expect(await records.record(dispatch.key, 7, AFTER)).toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('closed-by-repair');
+      // The next repair run lists the reopened pull request open and passes it on before it closes or flags anything.
+      const next = createLedgerCloseRecords(ledger, () => AFTER + 70, settleRead([{ number: 7, open: true }]));
+      expect(await next.observeOpen?.(dispatch.key, 7, AFTER + 60)).toEqual({ kind: 'contradicts-settlement', outcome: 'closed-by-repair', jobId: HOLD_JOB });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+    } finally { ledger.close(); }
+  });
+
   it('should refuse when the head also has a closed pull request that the repair job did not close', async () => {
     const { ledger, dispatch } = makeHeldLedger();
     try {
@@ -368,6 +382,19 @@ describe('AEEP repair closing record: settles only from a listing of the whole h
         .toEqual({ kind: 'refused', reason: 'listed-before-close' });
       expect(ledger.readAeepSettlement(dispatch.key)).toBeUndefined();
       expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 10, pullRequests: [{ number: 7, open: false }] }, AFTER + 11, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
+    } finally { ledger.close(); }
+  });
+
+  it('should date the listing check from the latest close when the repair job closed the same pull request twice', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.recordAeepRepairClose(dispatch.key, 7, AFTER, AFTER + 10);
+      ledger.recordAeepRepairClose(dispatch.key, 7, AFTER + 20, AFTER + 30);
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 15, pullRequests: [{ number: 7, open: false }] }, AFTER + 31, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'refused', reason: 'listed-before-close' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toBeUndefined();
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 30, pullRequests: [{ number: 7, open: false }] }, AFTER + 31, AEEP_SETTLEMENT_QUIET_MS))
         .toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
     } finally { ledger.close(); }
   });
@@ -608,6 +635,21 @@ describe('AEEP settlement tables are append-only in the database', () => {
         expect(() => raw.prepare(`DELETE FROM ${table}`).run()).toThrow(`${table} is append-only`);
         expect(raw.prepare<[], { n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n).toBe(1);
       }
+    } finally { raw.close(); }
+  });
+
+  it('should refuse any update or delete on the later-close table, and keep every later close', () => {
+    const file = dbFile();
+    const held = makeHeldLedger({ file });
+    for (const closedAt of [AFTER + 10, AFTER + 30, AFTER + 50]) held.ledger.recordAeepRepairClose(held.dispatch.key, 7, AFTER, closedAt);
+    held.ledger.close();
+    const raw = new Database(file);
+    try {
+      expect(() => raw.prepare("UPDATE aeep_repair_reclose SET closed_at_ms = 0").run()).toThrow('aeep_repair_reclose is append-only');
+      expect(() => raw.prepare('DELETE FROM aeep_repair_reclose').run()).toThrow('aeep_repair_reclose is append-only');
+      expect(raw.prepare<[], { closed_at_ms: number }>('SELECT closed_at_ms FROM aeep_repair_close').all()).toEqual([{ closed_at_ms: AFTER + 10 }]);
+      expect(raw.prepare<[], { closed_at_ms: number }>('SELECT closed_at_ms FROM aeep_repair_reclose ORDER BY id').all())
+        .toEqual([{ closed_at_ms: AFTER + 30 }, { closed_at_ms: AFTER + 50 }]);
     } finally { raw.close(); }
   });
 

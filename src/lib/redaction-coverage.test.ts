@@ -39,6 +39,7 @@ const TEXT_COLUMNS: Record<string, Redacted | Safe> = {
   'aeep_fence.task_hash': { safe: 'hash of task identity, never raw task ID' },
   'aeep_revocation_nonce.nonce_hash': { safe: 'sha256 of the nonce, never the nonce' },
   'aeep_repair_close.dispatch_key': { safe: 'validated hash of task identity and fence' },
+  'aeep_repair_reclose.dispatch_key': { safe: 'validated hash of task identity and fence' },
   'aeep_settlement.dispatch_key': { safe: 'validated hash of task identity and fence' },
   'aeep_settlement.evidence': { safe: 'fixed vocabulary from code' },
   'aeep_settlement.operator': { safe: 'operator handle, checked against a letters, digits and ._- pattern' },
