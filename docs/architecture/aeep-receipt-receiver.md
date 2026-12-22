@@ -38,9 +38,9 @@ The factory gateway is the receiving resource for the pull-request effect ([ADR 
 - `conflict` or `already-bound`: the key already has a different attempt or a bound pull request;
 - `unresolved`: anything else, including a clean run.
 
-**A hold the routes cannot clear.** After a "started" attempt whose fence is then revoked, the revocation's acknowledgement says that an effect may be in flight, and lookup and status show no binding. Neither can report that it definitely did not land, or that repair removed it, so AEEP must not reassign the task on their answer alone. An operator recovery step clears the hold (owed, issue #105 ("AEEP PR gateway: what must exist before the switch is turned on")).
+**A hold the routes cannot clear.** After a "started" attempt whose fence is then revoked, the revocation's acknowledgement says that an effect may be in flight, and lookup and status show no binding. Neither can report that it definitely did not land, or that repair removed it, so AEEP must not reassign the task on their answer alone. An operator recovery step clears the hold (owed, [issue #105, "AEEP PR gateway: what must exist before the switch is turned on"](https://github.com/IcodeNet/ai-software-factory/issues/105)).
 
-AEEP must not resend after any answer other than `denied` or `blocked`. It settles the outcome through the read-only lookup and status routes, where a missing binding stays unresolved. A revocation acknowledged with "no effect started" means no new effect starts for that generation or any lower one. "An effect may be in flight" means AEEP must not reassign the task until the lookup settles it.
+AEEP must not resend after any answer other than `denied` or `blocked`. It settles the outcome through the read-only lookup and status routes, where a missing binding stays unresolved. A revocation acknowledged with "no effect started" means no new effect starts for that generation or any lower one. "An effect may be in flight" means AEEP must not reassign the task until the lookup shows a binding or an operator clears the hold.
 
 ## Explicitly composed inert receipt host
 
