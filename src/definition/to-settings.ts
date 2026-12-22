@@ -10,7 +10,7 @@ function format(value: Exclude<Entry[1], undefined>, separator: ',' | ';'): stri
 
 /** Maps a checked definition onto env-style settings. Fields left out of the definition produce no key. */
 export function definitionToSettings(def: FactoryDefinition): Record<string, string> {
-  const { repository, intake, agents, review, models, automations, limits } = def;
+  const { repository, intake, agents, review, models, automations, limits, scorers } = def;
   const protectedPaths = limits?.protectedPaths;
   const entries: Entry[] = [
     ['REPO_PATH', repository?.path],
@@ -52,6 +52,9 @@ export function definitionToSettings(def: FactoryDefinition): Record<string, str
     // The paths only take effect with the hook on, so listing them turns it on.
     ['HOOKS_ENABLED', protectedPaths !== undefined && protectedPaths.length > 0 ? ['protected-paths'] : undefined],
     ['GATE_EXPIRY_HOURS', limits?.gateExpiryHours],
+    ['SCORERS_ENABLED', scorers?.enabled],
+    ['SCORERS_SAMPLE_RATE', scorers?.sampleRate],
+    ['SCORERS_THRESHOLD', scorers?.threshold],
   ];
   const settings: Record<string, string> = {};
   for (const [key, value, separator] of entries) {

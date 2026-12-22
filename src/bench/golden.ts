@@ -8,6 +8,8 @@ import { processTicket, type PipelineDeps } from '../gateway/pipeline';
 import { runCommand, runOrThrow } from '../lib/run-command';
 import { createLogger } from '../logging/logger';
 import type { EventSink, RunEventInput } from '../ports/run-event';
+import { type RunScore, runScoresSchema } from '../scorers/scorers';
+import { scoringFor } from '../scorers/sink';
 
 export const GOLDEN_DIR = path.join(FACTORY_CHECKOUT_PATH, 'examples', 'golden');
 
@@ -42,6 +44,8 @@ export interface ReplayResult {
   gateWaits: number;
   /** Summed over runs; null when no run reported a cost. */
   cost: { amount: number; currency: string } | null;
+  /** Run-level scorer grades (ADR 0138), every run of the ticket; empty when no scorer is enabled. */
+  scores: RunScore[];
 }
 
 /**
@@ -204,6 +208,9 @@ function observe(deps: PipelineDeps, observed: Observed): PipelineDeps {
   };
 }
 
+/** The benchmark grades every run when SCORERS_SAMPLE_RATE is above 0, so its figures stay the same from run to run. */
+const GRADE_EVERY_RUN = () => 0;
+
 const costSchema = z.object({ amount: z.number(), currency: z.string(), status: z.string() });
 
 /** Counts steps and gate waits, and adds up the cost the cost sink puts on each finished run. */
@@ -212,6 +219,8 @@ function countingSink(result: ReplayResult): EventSink {
     emit(event: RunEventInput) {
       if (event.type === 'step.started') result.steps += 1;
       if (event.type === 'gate.waiting') result.gateWaits += 1;
+      const scores = runScoresSchema.safeParse(event.payload?.scores);
+      if (event.type === 'run.finished' && scores.success) result.scores.push(...scores.data);
       const cost = costSchema.safeParse(event.payload?.cost);
       if (event.type !== 'run.finished' || !cost.success || cost.data.status === 'off') return;
       result.cost = { amount: (result.cost?.amount ?? 0) + cost.data.amount, currency: cost.data.currency };
@@ -267,9 +276,9 @@ export async function replayGolden(golden: Golden, settings: Record<string, stri
   try {
     const config = offlineConfig(settings, root, prepareScript(root, golden.agentAttempts), await prepareRepo(root, golden.repo), golden.verify);
     const { memory, pipelineDeps, cost } = wire(config, createLogger(config.LOG_LEVEL));
-    const result: ReplayResult = { observed: { triage: { needsCode: false, routing: 'skip' }, status: 'ignored', repairTiers: [], reviews: [], lessonsDistilled: 0 }, steps: 0, gateWaits: 0, cost: null };
+    const result: ReplayResult = { observed: { triage: { needsCode: false, routing: 'skip' }, status: 'ignored', repairTiers: [], reviews: [], lessonsDistilled: 0 }, steps: 0, gateWaits: 0, cost: null, scores: [] };
     try {
-      const outcome = await processTicket(golden.ticket, { ...observe(pipelineDeps, result.observed), events: cost.wrapSink(countingSink(result)) });
+      const outcome = await processTicket(golden.ticket, { ...observe(pipelineDeps, result.observed), events: cost.wrapSink(scoringFor(config, GRADE_EVERY_RUN)(countingSink(result))) });
       result.observed.status = outcome.status;
       if ('attempts' in outcome) result.observed.attempts = outcome.attempts;
     } finally {

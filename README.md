@@ -233,6 +233,9 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `DELIVERY_CHECK_TIMEOUT_MS` | no | `300000` | Time limit for each delivery check command. |
 | `REVIEW_MAX_REASKS` | no | `0` | With `persona-agent`: how many times a reviewer whose answer is malformed or rejects with no findings is asked again (0 to 2). Each ask is another agent run. |
 | `CHANGE_RISK_MODE` | no | `off` | `note` adds the measured change risk (low, medium, high) to the PR body and run event. `hold` also keeps a high-risk change on a branch for a person instead of opening the PR. Uses `HOOK_PROTECTED_PATHS` for protected paths. |
+| `SCORERS_ENABLED` | no | empty | Run-level scorers that grade each finished run ([ADR 0138](docs/decisions/0138-run-level-scorers.md)), comma-separated: `verify-first-try` (verify passed on attempt 1), `review-rejections` (review sent the change back as few times as possible), `attempts-used` (attempts left to spare), `change-size` (low change risk; needs `CHANGE_RISK_MODE`). Grades go on the run's last event and their pass rates on `GET /metrics/summary`, the Dashboard and `factory bench`. Empty is off. |
+| `SCORERS_SAMPLE_RATE` | no | `1` | Share of finished runs the scorers grade, 0 to 1. |
+| `SCORERS_THRESHOLD` | no | `0.5` | A run passes a check when it scores at or above this, 0 to 1. |
 | `REVIEW_PANEL` | no | empty | With `persona-agent`: reviewer personas, comma-separated (`reviewer`, `code-reviewer`, `verifier`). All must approve. `verifier` tries to break the change; give it a different agent runner (`AGENT_RUNNER_REVIEW`) for a second opinion from another model. Blank means `reviewer`. |
 | `DECISION_MIN_CONFIDENCE` | no | `0.5` | Below this, triage flags the ticket for a human. |
 | `MODEL_LOW_PROVIDER` / `MODEL_HIGH_PROVIDER` | no | `ollama` | Model adapter id per tier. |

@@ -150,6 +150,9 @@ export const SETTING_META: Record<string, SettingMeta> = {
   BASELINE_CHECK: { group: 'safety', type: 'boolean', description: 'Run the verify commands once on the untouched branch before the agent starts. If they fail, the ticket is held and the agent is not run. Default on; costs one extra check run per ticket.' },
   REVIEW_MAX_REASKS: { group: 'decision', type: 'integer', description: 'With persona-agent: asks again after a malformed reviewer answer (0 to 2).' },
   CHANGE_RISK_MODE: { group: 'safety', type: 'enum', description: 'off, note (PR body and event) or hold (keep high-risk changes for a person).' },
+  SCORERS_ENABLED: { group: 'review', type: 'list', description: 'Run-level scorers that grade each finished run (verify-first-try, review-rejections, attempts-used, change-size). Blank is off.' },
+  SCORERS_SAMPLE_RATE: { group: 'review', type: 'number', description: 'Share of runs the scorers grade, 0 to 1.' },
+  SCORERS_THRESHOLD: { group: 'review', type: 'number', description: 'A scorer passes a run at or above this score, 0 to 1.' },
   REVIEW_PANEL: { group: 'decision', type: 'list', description: 'With persona-agent: reviewer personas that must all approve.' },
   HEAL_STOP_ON_NO_PROGRESS: { group: 'safety', type: 'boolean', description: 'Stop healing when two failures in a row look the same.' },
 

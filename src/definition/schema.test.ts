@@ -31,6 +31,11 @@ describe('factoryDefinitionSchema', () => {
     expect(issuePaths({ schemaVersion: 1, name: `acme-${'Q7w'.repeat(11)}` })).toEqual(['name']);
   });
 
+  it('should reject the scorers when one is unknown, one is listed twice and the threshold is above 1', () => {
+    expect(issuePaths({ schemaVersion: 1, name: 'acme-widgets', scorers: { enabled: ['vibes'], threshold: 2 } })).toEqual(['scorers.enabled.0', 'scorers.threshold']);
+    expect(issuePaths({ schemaVersion: 1, name: 'acme-widgets', scorers: { enabled: ['change-size', 'change-size'] } })).toEqual(['scorers.enabled']);
+  });
+
   it('should reject a cost limit when it is below 0.01', () => {
     expect(issuePaths({ schemaVersion: 1, name: 'acme-widgets', limits: { cost: { limit: 0.0000001 } } })).toEqual(['limits.cost.limit', 'limits.cost.limit']);
   });
