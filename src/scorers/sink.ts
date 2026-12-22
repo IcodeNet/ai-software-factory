@@ -9,19 +9,29 @@ export interface ScoringOptions {
   threshold: number;
   /** 0 to below 1; injected so tests and the benchmark are repeatable. */
   random?: () => number;
+  /** Most runs kept in memory at once; the oldest is dropped ungraded when a new run starts. */
+  maxOpenRuns?: number;
 }
+
+const MAX_OPEN_RUNS = 1000;
 
 /**
  * Wraps the run-event sink like the cost sink does: it keeps the counts and labels of each sampled run's events and,
  * on `run.finished`, adds the grades as `payload.scores`. A run that pauses at a gate is dropped, because it has not
- * finished. Grading never throws into a run.
+ * finished, and at most `maxOpenRuns` runs are kept so a run that crashed cannot stay in memory. Grading never throws into a run.
  */
 export function withScoringSink(inner: EventSink, options: ScoringOptions): EventSink {
   const random = options.random ?? Math.random;
+  const maxOpenRuns = options.maxOpenRuns ?? MAX_OPEN_RUNS;
   const runs = new Map<string, ScoredEvent[]>();
   return {
     emit(event: RunEventInput) {
-      if (event.type === 'run.started' && random() < options.sampleRate) runs.set(event.runId, []);
+      if (event.type === 'run.started' && random() < options.sampleRate) {
+        // A run that crashed never sends run.finished; without a cap it would stay here until restart.
+        const oldest = runs.size >= maxOpenRuns ? runs.keys().next().value : undefined;
+        if (oldest !== undefined) runs.delete(oldest);
+        runs.set(event.runId, []);
+      }
       const kept = runs.get(event.runId);
       if (kept === undefined) return inner.emit(event);
       if (event.type === 'gate.waiting') runs.delete(event.runId);

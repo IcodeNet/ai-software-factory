@@ -1,0 +1,23 @@
+# Repository overrides of the pinned EIP default policy.
+schemaVersion: "1.0"
+gate:
+  failThreshold: Blocker
+  advisoryOnly: false
+secretScan:
+  enabled: true
+testExpectation:
+  enabled: true
+  watchPathPrefixes: [src/, ui/]
+  testPathPrefixes: [src/, ui/, tests/]
+prRisk:
+  enabled: true
+ai:
+  enabled: false
+persistence:
+  enabled: false
+
+# PR authors must not dismiss their own assurance findings.
+inlineSuppressions:
+  enabled: false
+incidentFeedback:
+  enabled: false

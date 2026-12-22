@@ -89,4 +89,4 @@ The inbox only reads. Approving or rejecting still happens on the gate routes. A
 
 ## Planned
 
-Merged without changes (the share of merged pull requests that needed no human code change, which needs merge data from the code host), and run-level scorer results. HQ reading the inbox for its approval queue is next. See [How we build it](02-how-we-build-it.md#where-it-is-going).
+Merged without changes (the share of merged pull requests that needed no human code change, which needs merge data from the code host) HQ reading the inbox for its approval queue is next. See [How we build it](02-how-we-build-it.md#where-it-is-going).

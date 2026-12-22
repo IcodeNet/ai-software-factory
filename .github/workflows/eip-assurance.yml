@@ -1,0 +1,111 @@
+name: EIP independent assurance
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+env:
+  # The one place to change the pinned EIP release. GitHub does not let `uses:` take
+  # an expression, so the SHA is repeated there and the "Check the review action pin" step fails the run on a mismatch.
+  EIP_COMMIT: 69ce92a286814c18241016e422c21b1d685e1c4a
+  EIP_VERSION: v1.10.0
+concurrency:
+  group: eip-assurance-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  eip-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine whether the trusted base policy exists
+        id: policy
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "$BASE_SHA^{commit}"
+          if git cat-file -e "$BASE_SHA:.github/eip/policy.yml" 2>/dev/null; then
+            echo "bootstrap=false" >> "$GITHUB_OUTPUT"
+          else
+            # First onboarding PR only: no base policy exists yet.
+            # Policy and caller must be independently reviewed before merge.
+            test "$HEAD_REPOSITORY" = "$REPOSITORY"
+            test "$HEAD_REF" = "integration/eip-assurance-onboarding"
+            test "$BASE_REF" = main
+            echo "bootstrap=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check the review action pin matches EIP_COMMIT
+        shell: bash
+        run: |
+          set -euo pipefail
+          pinned=$(grep -oE 'icode-engineering-intelligence-platform@[0-9a-f]{40}' .github/workflows/eip-assurance.yml | sort -u)
+          test "$pinned" = "icode-engineering-intelligence-platform@$EIP_COMMIT"
+      - name: Run existing EIP Review Host
+        id: eip
+        uses: IcodeNet/icode-engineering-intelligence-platform@69ce92a286814c18241016e422c21b1d685e1c4a
+        with:
+          eip-version: ${{ env.EIP_VERSION }}
+          policy-source: base
+          policy-path: .github/eip/policy.yml
+          advisory-only: ${{ steps.policy.outputs.bootstrap }}
+          upload-artifacts: 'true'
+          build-comment: 'false'
+      - name: Verify assurance evidence
+        shell: bash
+        env:
+          BOOTSTRAP: ${{ steps.policy.outputs.bootstrap }}
+          POLICY_SOURCE: ${{ steps.eip.outputs.policy-source-used }}
+          EIP_REPORTED_COMMIT: ${{ steps.eip.outputs.eip-commit }}
+          EIP_GATE: ${{ steps.eip.outputs.gate-passed }}
+          EIP_HEAD: ${{ steps.eip.outputs.merge-risk-sha }}
+          EIP_RISK: ${{ steps.eip.outputs.merge-risk }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SUMMARY: ${{ steps.eip.outputs.run-summary-path }}
+        run: |
+          set -euo pipefail
+          test "$EIP_REPORTED_COMMIT" = "$EIP_COMMIT"
+          test "$EIP_HEAD" = "$HEAD_SHA"
+          test "$EIP_GATE" = true
+          case "$EIP_RISK" in
+            Minimal|Low|Moderate|High) ;;
+            *) echo "Missing or critical merge risk"; exit 1 ;;
+          esac
+          if [ "$BOOTSTRAP" = true ]; then
+            test "$POLICY_SOURCE" = head-fallback
+          else
+            test "$POLICY_SOURCE" = base
+          fi
+          # A successful action cannot substitute for completed required analysis.
+          test -f "$SUMMARY"
+          jq -e --arg head "$HEAD_SHA" --arg base "$BASE_SHA" \
+            --arg repo "$REPOSITORY" --argjson pr "$PR_NUMBER" \
+            --arg build "$EIP_REPORTED_COMMIT" --arg source "$POLICY_SOURCE" --arg run "$GITHUB_RUN_ID" '
+              . as $summary |
+              .HeadSha == $head and .BaseSha == $base and
+              (.Repository | ascii_downcase) == ($repo | ascii_downcase) and
+              .PullRequestNumber == $pr and .RunId == $run and .GatePassed == true and
+              .Eip.Commit == $build and .Policy.Source == $source and
+              .Ai.Enabled == false and
+              (.Policy.Sha256 | test("^[A-Fa-f0-9]{64}$")) and
+              (.PluginOutcomes | type == "array") and
+              all(.PluginOutcomes[]; .Status == "success") and
+              (["SecretScan", "TestExpectation", "PrRisk"] |
+                all(. as $name | $summary.PluginOutcomes |
+                  map(select(.Name == $name)) | length == 1 and .[0].Status == "success"))
+            ' "$SUMMARY" > /dev/null
+          printf 'EIP head=%s gate=%s risk=%s policy=%s build=%s\n' "$EIP_HEAD" "$EIP_GATE" "$EIP_RISK" "$POLICY_SOURCE" "$EIP_REPORTED_COMMIT"

@@ -21,7 +21,7 @@ The file is JSON, not YAML, because the project already reads JSON with zod and 
 
 **Scores.** The model gets only labels from the taxonomy and the masked excerpt. The reply is checked against a strict schema. A label not on its scale, a category not in the list, a confidence below the floor, or the model saying it cannot tell, all give `unclear` with the reasons. The code never picks the nearest label. Unclear scores still go to a human as drafts labelled `risk:unclear`.
 
-**Retention.** Masked signals are stored in a new `risk_signals` table in the existing SQLite file (`src/risk/signal-store.ts`). The table is additive (`CREATE TABLE IF NOT EXISTS`), like the gate tables. `RISK_RETENTION_DAYS` (default 30, minimum 1) sets the window. `purgeExpiredSignals` deletes older rows and writes one `purge` entry to the append-only `risk_audit` table, even when it removes nothing. There is no setting that turns the purge off.
+**Retention.** Masked signals are stored in a new `risk_signals` table in the existing SQLite file (`src/risk/signal-store.ts`). The table is additive (`CREATE TABLE IF NOT EXISTS`), like the gate tables. `RISK_RETENTION_DAYS` (default 30, minimum 1) sets the window. `purgeExpiredSignals` deletes older rows and writes one `purge` entry to the append-only `risk_audit` table, even when it removes nothing. There is no setting that turns the purge off. It runs at gateway startup and then every `JOB_LEDGER_PURGE_HOURS` (ADR 0050 note).
 
 **Allow-list.** `RISK_PROJECTS` lists the projects a scan may read. Empty allows none. The scan checks the list before it calls any source.
 

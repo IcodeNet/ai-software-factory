@@ -30,6 +30,14 @@ interface Safe {
  * listed here, either with its redaction call site or with the reason it needs none.
  */
 const TEXT_COLUMNS: Record<string, Redacted | Safe> = {
+  'aeep_close_claim.dispatch_key': { safe: 'validated hash of task identity and fence' },
+  'aeep_close_claim.state': { safe: 'fixed vocabulary from code' },
+  'aeep_effect.dispatch_key': { safe: 'validated hash of task identity and fence' },
+  'aeep_effect.end_reason': { safe: 'fixed vocabulary from code' },
+  'aeep_effect.job_id': { safe: 'generated id' },
+  'aeep_effect.task_hash': { safe: 'hash of task identity, never raw task ID' },
+  'aeep_fence.task_hash': { safe: 'hash of task identity, never raw task ID' },
+  'aeep_revocation_nonce.nonce_hash': { safe: 'sha256 of the nonce, never the nonce' },
   'delivery_ids.first_seen_at': { safe: 'timestamp' },
   'delivery_ids.id_hash': { safe: 'sha256 of the delivery id, never the id' },
   'delivery_ids.body_hash': { safe: 'sha256 of the raw request body, never the body' },
@@ -76,6 +84,12 @@ const TEXT_COLUMNS: Record<string, Redacted | Safe> = {
   'gates.state': { safe: 'enum' },
   'gates.step_id': { safe: 'step id from workflow code' },
   'gates.workflow_id': { safe: 'workflow id from code' },
+  'job_ledger.dispatch_key': { safe: 'validated hash of task identity and fence' },
+  'job_ledger.dispatch_task_hash': { safe: 'hash of task identity, never raw task ID' },
+  'job_ledger.dispatch_pr_attempt_hash': { safe: 'hash of exact one-shot dispatch/job/repository/commit tuple' },
+  'job_ledger.dispatch_pr_identity_hash': { safe: 'hash of canonical repository and PR number' },
+  'job_ledger.dispatch_pr_binding_hash': { safe: 'hash of exact dispatch/job/PR/commit tuple' },
+  'job_ledger.dispatch_payload_hash': { safe: 'validated SHA-256 digest, never raw payload' },
   'job_ledger.created_at': { safe: 'timestamp' },
   'job_ledger.id': { safe: 'generated id' },
   'job_ledger.job_key': { safe: 'ticket or event id, checked against an id pattern' },
@@ -176,3 +190,4 @@ describe('redaction coverage', () => {
     expect(fs.readFileSync(path.resolve(__dirname, '..', '..', writer), 'utf8')).toContain(call);
   });
 });
+

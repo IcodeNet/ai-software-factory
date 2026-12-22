@@ -203,7 +203,7 @@ Plain definitions of the words these docs and the code use. Each entry says what
 
 **PRAGMA.** A SQLite command that reads or changes a setting of the open database, not its data. In this project: each store runs `journal_mode`, `busy_timeout` and, in some stores, `synchronous` when it opens, through `db.pragma(...)`. `PRAGMA table_info(<table>)` and its query form `pragma_table_info` list a table's columns, so a store can add the ones that are missing.
 
-**Retention.** How long stored rows are kept before they are deleted. In this project: `EVENTS_RETENTION_DAYS`, `RISK_RETENTION_DAYS` and `JOB_LEDGER_RETENTION_DAYS` (each 30 by default); old rows are purged at startup. Finished job ledger rows and run events are also purged every `JOB_LEDGER_PURGE_HOURS` (default 6) while the gateway runs, and so are delivery ids past `DELIVERY_ID_TTL_MINUTES`. Risk signals are purged at startup only.
+**Retention.** How long stored rows are kept before they are deleted. In this project: `EVENTS_RETENTION_DAYS`, `RISK_RETENTION_DAYS` and `JOB_LEDGER_RETENTION_DAYS` (each 30 by default); old rows are purged at startup. Finished job ledger rows, run events and risk signals are also purged every `JOB_LEDGER_PURGE_HOURS` (default 6) while the gateway runs, and so are delivery ids past `DELIVERY_ID_TTL_MINUTES`.
 
 **`retrieval_files`, `retrieval_chunks` tables.** The search index for docs and runbooks: one row per file, and FTS5 chunks of lines that keep their path and line span for citations. In this project: `Fts5Retriever` in `src/retrieval/fts5-retriever.ts`, filled from `RETRIEVAL_DOCS_DIR`. See [ADR 0033](decisions/0033-fts5-retriever-with-citations.md).
 
@@ -299,6 +299,8 @@ Plain definitions of the words these docs and the code use. Each entry says what
 
 **Steering note (`steering_notes` table).** A short note a person sends to a running ticket over `POST /control/runs/:id/steer`; it is added to that run's next repair prompt once. When the job ledger is on, the `steering_notes` table keeps one row per accepted note (ticket id, run id, sender's handle, time and length, never the words) for `JOB_LEDGER_RETENTION_DAYS`, so the metrics summary can count steers. See [ADR 0115](decisions/0115-steer-a-running-ticket.md) and [ADR 0134](decisions/0134-autonomy-interventions-and-step-times.md).
 
+**AEEP ledger tables (`aeep_fence`, `aeep_revocation_nonce`, `aeep_effect`, `aeep_close_claim`).** Ledger tables for the offline core of the AEEP pull-request gateway ([the gateway page](architecture/aeep-pr-gateway.md)). `aeep_fence` keeps, per task, the highest lease generation seen and the highest revoked one, so a late grant never clears a revocation. `aeep_revocation_nonce` keeps hashed nonces already used, so a replayed revocation changes nothing. `aeep_effect` keeps, per dispatch key, when "started" was recorded, the fence copied in, and how the gateway's calls ended. `aeep_close_claim` keeps, per key and pull request, the repair job's claim to close it, so two runs, or a run and a bind, cannot both win.
+
 **Escalate on repeat.** The safety net on a quiet (`log-only`) routing rule: the Nth sighting of the same alert inside the dedupe window runs a named workflow once. See [ADR 0116](decisions/0116-quiet-rules-escalate-on-repeat.md).
 
 **Retired lesson.** A lesson taken out from recall after it was given to 3 tickets that were still held, without helping more often. See [ADR 0117](decisions/0117-retire-lessons-that-keep-missing.md).
@@ -357,6 +359,10 @@ Plain definitions of the words these docs and the code use. Each entry says what
 
 **TTL (time to live).** How long a stored item stays valid before it expires. In this project: delivery ids (`DELIVERY_ID_TTL_MINUTES`), the dedupe window (`DEDUPE_WINDOW_MINUTES`) and gate expiry (`GATE_EXPIRY_HOURS`, default 72).
 
+**Run-level scorer (run check).** A rule that grades one finished run from its run events: a label (`pass` or `fail`), a score from 0 to 1 and a short reason built from counts only, for example "verify passed on attempt 2". A run passes when its score is at or above the threshold. The Dashboard calls them "Run checks". In this project: `src/scorers/scorers.ts` (`verify-first-try`, `review-rejections`, `attempts-used`, `change-size`), turned on by `SCORERS_ENABLED`, with `SCORERS_SAMPLE_RATE` and `SCORERS_THRESHOLD`; the grades are stored as `payload.scores` on the run's `run.finished` event. See [ADR 0138](decisions/0138-run-level-scorers.md).
+
+**Pass rate.** For one run-level scorer, the runs that passed divided by the runs it graded over the window, from 0 to 1 (shown as a percentage). A run the scorer had nothing to grade is not counted. In this project: `tallyScores` in `src/scorers/scorers.ts`, given as `scorers[].passRate` by `GET /metrics/summary`. See [ADR 0138](decisions/0138-run-level-scorers.md).
+
 ## Status words
 
 These are the exact words the code returns. Each entry names the file that defines them.
@@ -389,7 +395,7 @@ These are the exact words the code returns. Each entry names the file that defin
 
 **Bicep.** Azure's language for describing cloud resources as code. In this project: `infra/main.bicep` and `infra/main.bicepparam`. See [runbooks/deploy-to-azure.md](runbooks/deploy-to-azure.md).
 
-**CI (continuous integration).** Checks that run on every push. In this project: `.github/workflows/ci.yml` runs the tests and the golden replay; `.github/workflows/deploy.yml` deploys `main` to Azure.
+**CI (continuous integration).** Checks that run on every push. In this project: `.github/workflows/ci.yml` runs the tests and the golden replay; `.github/workflows/deploy.yml` deploys `main` to Azure only when deliberately dispatched.
 
 **CODEOWNERS.** A file that maps paths to the people or teams that own them. In this project: the `codeowners` owner resolver reads `.github/CODEOWNERS`, `CODEOWNERS` or `docs/CODEOWNERS` (`src/owner/codeowners.ts`).
 

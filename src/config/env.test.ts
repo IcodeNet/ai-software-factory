@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ConfigError, FACTORY_CHECKOUT_PATH, loadConfig, loadScanConfig, loadToolingConfig, parseVerifyCommands, protectedPathPrefix } from './env';
+import { DEFAULT_TOOL_CALLS_PER_MINUTE } from '../mcp/rate-limit';
 
 const BASE = { WEBHOOK_SECRET: 'test-secret-0123456789' };
 
@@ -60,6 +61,22 @@ describe('loadConfig', () => {
 
   it('should reject an unknown decision provider when DECISION_PROVIDER is misspelt', () => {
     expect(() => loadConfig({ ...BASE, DECISION_PROVIDER: 'keywords' })).toThrow(/DECISION_PROVIDER/);
+  });
+
+  it('should allow 60 factory MCP tool calls a minute by default, the same number the server falls back to', () => {
+    expect([loadConfig(BASE).MCP_TOOL_CALLS_PER_MINUTE, DEFAULT_TOOL_CALLS_PER_MINUTE]).toEqual([60, 60]);
+  });
+
+  it.each(['', ' ', '  \t '])('should treat the blank value %j of MCP_TOOL_CALLS_PER_MINUTE as unset', (value) => {
+    expect(loadConfig({ ...BASE, MCP_TOOL_CALLS_PER_MINUTE: value }).MCP_TOOL_CALLS_PER_MINUTE).toBe(60);
+  });
+
+  it('should trim a padded MCP_TOOL_CALLS_PER_MINUTE', () => {
+    expect(loadConfig({ ...BASE, MCP_TOOL_CALLS_PER_MINUTE: ' 7 ' }).MCP_TOOL_CALLS_PER_MINUTE).toBe(7);
+  });
+
+  it.each(['0', '-5', '1.5', 'many'])('should reject %s when MCP_TOOL_CALLS_PER_MINUTE is not a whole number of at least 1', (value) => {
+    expect(() => loadConfig({ ...BASE, MCP_TOOL_CALLS_PER_MINUTE: value })).toThrow(/MCP_TOOL_CALLS_PER_MINUTE/);
   });
 
   it('should leave the event stream and templates off when neither is set', () => {
@@ -622,5 +639,98 @@ describe('VERIFY_COMMANDS default', () => {
 
   it('should split the default into three commands run without a shell', () => {
     expect(parseVerifyCommands(loadConfig(BASE).VERIFY_COMMANDS)).toEqual([['npm', 'run', '--if-present', 'lint'], ['npm', 'test'], ['npm', 'run', 'build']]);
+  });
+});
+
+describe('OpenTelemetry export settings', () => {
+  it('should be off, with no endpoint and no headers, by default', () => {
+    const config = loadConfig(BASE);
+
+    expect(config.OTEL_EXPORT_ENABLED).toBe(false);
+    expect(config.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+    expect(config.OTEL_EXPORTER_OTLP_HEADERS).toBeUndefined();
+    expect(config.OTEL_EXPORTER_OTLP_TIMEOUT).toBe(10_000);
+  });
+
+  it('should turn on only for the lower-case word true, and read false, blank and unset as off', () => {
+    expect(loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: 'true' }).OTEL_EXPORT_ENABLED).toBe(true);
+    expect(loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: 'false' }).OTEL_EXPORT_ENABLED).toBe(false);
+    expect(loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: '' }).OTEL_EXPORT_ENABLED).toBe(false);
+    expect(loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: '  ' }).OTEL_EXPORT_ENABLED).toBe(false);
+  });
+
+  it.each(['TRUE', 'True', '1', 'yes', 'on', 'enabled', 'maybe', '0', 'FALSE'])('should reject %s instead of reading it as a switch', (value) => {
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORT_ENABLED: value })).toThrow(ConfigError);
+  });
+
+  it.each(['http://collector.example:4318/?key=abc', 'http://collector.example:4318/v1?x=1', 'http://collector.example:4318/#frag', 'http://collector.example:4318?'])('should reject an endpoint with a query or fragment: %s', (endpoint) => {
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_ENDPOINT: endpoint })).toThrow(ConfigError);
+  });
+
+  it('should reject a header value that fetch cannot send, without printing it', () => {
+    let message = '';
+    try {
+      loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_HEADERS: 'x-team=%C4%80' });
+    } catch (error) {
+      message = String(error);
+    }
+
+    expect(message).toContain('OTEL_EXPORTER_OTLP_HEADERS');
+    expect(message).not.toContain('%C4%80');
+    expect(message).not.toContain('Ā');
+  });
+
+  it('should read an http or https endpoint and treat blank as unset', () => {
+    expect(loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.example:4318' }).OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://collector.example:4318');
+    expect(loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_ENDPOINT: '' }).OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+  });
+
+  it.each(['not a url', 'ftp://collector.example', 'https://user:pass@collector.example'])('should reject the endpoint %s', (endpoint) => {
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_ENDPOINT: endpoint })).toThrow(ConfigError);
+  });
+
+  it('should reject malformed headers without printing the value', () => {
+    const secret = 'sk-invented-value';
+    let message = '';
+    try {
+      loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_HEADERS: `no-equals-sign-${secret}` });
+    } catch (error) {
+      message = String(error);
+    }
+
+    expect(message).toContain('OTEL_EXPORTER_OTLP_HEADERS');
+    expect(message).not.toContain(secret);
+  });
+
+  it('should accept name=value headers and reject a timeout outside 100 to 60000', () => {
+    expect(loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_HEADERS: 'x-team=a,x-other=b' }).OTEL_EXPORTER_OTLP_HEADERS).toBe('x-team=a,x-other=b');
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_TIMEOUT: '50' })).toThrow(ConfigError);
+    expect(() => loadConfig({ ...BASE, OTEL_EXPORTER_OTLP_TIMEOUT: '600000' })).toThrow(ConfigError);
+  });
+});
+
+describe('AEEP pull-request gateway switch', () => {
+  it('should default to off', () => {
+    expect(loadConfig(BASE).AEEP_PR_GATEWAY_ENABLED).toBe(false);
+  });
+
+  it('should turn on only when set to true and reject a nonsense value', () => {
+    expect(loadConfig({ ...BASE, AEEP_PR_GATEWAY_ENABLED: 'true' }).AEEP_PR_GATEWAY_ENABLED).toBe(true);
+    expect(() => loadConfig({ ...BASE, AEEP_PR_GATEWAY_ENABLED: 'maybe' })).toThrow(ConfigError);
+  });
+});
+
+describe('AEEP gateway author id', () => {
+  it('should be unset by default and when empty', () => {
+    expect(loadConfig(BASE).AEEP_GATEWAY_AUTHOR_ID).toBeUndefined();
+    expect(loadConfig({ ...BASE, AEEP_GATEWAY_AUTHOR_ID: '' }).AEEP_GATEWAY_AUTHOR_ID).toBeUndefined();
+  });
+
+  it('should read a whole number', () => {
+    expect(loadConfig({ ...BASE, AEEP_GATEWAY_AUTHOR_ID: '9001' }).AEEP_GATEWAY_AUTHOR_ID).toBe(9001);
+  });
+
+  it.each(['0', '-1', '12.5', 'bot', '1e3', '9999999999999999'])('should reject %s', (value) => {
+    expect(() => loadConfig({ ...BASE, AEEP_GATEWAY_AUTHOR_ID: value })).toThrow(ConfigError);
   });
 });

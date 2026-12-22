@@ -100,6 +100,8 @@ More detail is in [docs/architecture/overview.md](docs/architecture/overview.md)
 
 ## Quick start (local, free)
 
+Installing in your own company? Read [Install the factory in your own company](docs/install-for-another-company.md) first. It marks what is verified and what is not.
+
 You need Node 22 (see `.nvmrc`), git, and a C++ toolchain only if no prebuilt SQLite binary fits your platform.
 
 ```sh
@@ -168,6 +170,11 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `REQUEST_BODY_LIMIT` | no | `256kb` | Largest webhook body. Bigger bodies get `413`. |
 | `EVENTS_READ_TOKEN` | no | not set | Turns on the read-only `GET /events`, `/runs`, `/runs/:id`, `/jobs`, `/scans`, `/metrics/summary`, `/inbox`, `/cost/summary` and `/pr-templates` routes. At least 16 characters and different from `WEBHOOK_SECRET`. Sent as a Bearer header. The gateway, `factory ui` and `factory mcp` must hold the same value. |
 | `EVENTS_RETENTION_DAYS` | no | `30` | How long run events are kept. Older ones are purged at startup and every `JOB_LEDGER_PURGE_HOURS` (ADR 0021). |
+| `MCP_TOOL_CALLS_PER_MINUTE` | no | `60` | Tool calls the read-only `factory mcp` server answers, all its tools together: a burst of up to this many, then this many a minute on average (a token bucket held in the server process; it starts full). Blank means 60. Over the limit a tool returns an error that names the limit and says how many seconds to wait, and the gateway is not called. A whole number of at least 1. See the [factory MCP guide](docs/guide/factory-mcp.md). |
+| `OTEL_EXPORT_ENABLED` | no | `false` | Off sends nothing. Only the lower-case word `true` turns it on, and only when `OTEL_EXPORTER_OTLP_ENDPOINT` is also set; blank and `false` are off, and any other value (`TRUE`, `1`, `yes`, `on`) stops the gateway at startup. See [tracing export](docs/guide/tracing.md) (ADR 0141). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | no | not set | Base address of an OpenTelemetry collector that accepts OTLP over HTTP, for example `http://localhost:4318`; `v1/traces` is added. `http` or `https`, with no user name, password, query or fragment in it. A redirect is never followed. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | no | not set | Extra headers for the collector as `name=value` pairs separated by commas, for example an access key. A secret: never logged or printed. Plain `http://` to a host that is not local or on a private network logs one start-up warning (see the tracing guide). |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | no | `10000` | Milliseconds one export request may take (100 to 60000). A slower request is abandoned and its spans are dropped. |
 | `TICKET_TEMPLATE_DIR` | no | not set | Folder of ticket templates. When set, incoming tickets that miss required fields get a `400` and are not queued. See [ticket templates](docs/runbooks/ticket-templates.md). |
 | `SOURCE_ADAPTERS` | no | `generic-json` | Comma list of inbound sources: `generic-json`, `file`, `github-issues`, `sentry`, `incident-io`, `jira`, `azure-devops-boards`. Each one listens on `POST /sources/<id>`. |
 | `SOURCE_SECRETS` | no | not set | Per-source signing secrets, each at least 16 characters. A source without one uses `WEBHOOK_SECRET`. |
@@ -196,7 +203,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `RISK_TICKET_PROJECT` | no | `RISK` | Tracker project key for new risk tickets. |
 | `RISK_TICKET_TYPE` | no | `Risk` | Tracker work-item type for new risk tickets. |
 | `RISK_PROJECTS` | no | empty | Projects a risk scan may read. Empty allows none. |
-| `RISK_RETENTION_DAYS` | no | `30` | Stored risk signals older than this are purged at startup. |
+| `RISK_RETENTION_DAYS` | no | `30` | Stored risk signals older than this are purged at startup and every `JOB_LEDGER_PURGE_HOURS` (ADR 0040). |
 | `RISK_MIN_SCORE` | no | `1` | Scored risks below likelihood x impact are not drafted. Unclear scores always are. |
 | `PERSONAS_DIR` | no | not set (`./personas` in `.env.example`) | Persona files agent runs are held to. Unset means not enforced. In a container, mount the folder or leave blank. |
 | `PERSONAS_PROJECT_DIR` | no | not set | Project overrides that may only narrow the defaults. Needs `PERSONAS_DIR`. |
@@ -250,7 +257,7 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `HEAL_STOP_ON_NO_PROGRESS` | no | `false` | `true` stops repair when two verify failures in a row look the same. |
 | `JOB_LEDGER_ENABLED` | no | `true` | Save each job before the 202 reply and queue unfinished jobs again at startup. Set `false` to turn it off. |
 | `JOB_LEDGER_RETENTION_DAYS` | no | `30` | Delete finished ledger rows, and steering note records, older than this. A steering note is kept while its job's row is kept. |
-| `JOB_LEDGER_PURGE_HOURS` | no | `6` | Hours between those purges while the gateway runs (up to `168`, a week); `0` purges at startup only (ADR 0050). The same timer also purges run events older than `EVENTS_RETENTION_DAYS` and expired delivery ids. |
+| `JOB_LEDGER_PURGE_HOURS` | no | `6` | Hours between those purges while the gateway runs (up to `168`, a week); `0` purges at startup only (ADR 0050). The same timer also purges run events older than `EVENTS_RETENTION_DAYS`, expired delivery ids and risk signals older than `RISK_RETENTION_DAYS`. |
 | `SCAN_ENABLED` | no | `false` | Turn on scheduled gap scans (ADR 0084). |
 | `SCAN_ADAPTERS` | no | `agent` when scans are on | Scanner ids: `command` (your own tool), `stryker` (mutation tests) and `agent` (the coding agent reads a throwaway copy of the repo and suggests small fixes, held read-only by the `improver` persona; uses the shipped `personas/` when `PERSONAS_DIR` is unset). A broken scan setup turns scans off at start with a warning; it never stops the gateway (ADR 0121). |
 | `SCAN_COMMAND` | with `command` | unset | Program and arguments to run in the repository; it prints one JSON finding per line. With only `stryker` listed, it replaces `npx stryker run`. |
@@ -284,6 +291,8 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `VCS_ORG_URL` | for `azure_devops` | unset | For example `https://dev.azure.com/your-org`. |
 | `VCS_PROJECT` | for `azure_devops` | unset | Project name. |
 | `VCS_REPOSITORY` | for `azure_devops` | unset | Repository name. |
+| `AEEP_PR_GATEWAY_ENABLED` | no | `false` | Off keeps AEEP pull-request creation blocked. With it off, nothing is registered and no provider call is made. With it on, the gateway needs `AEEP_GATEWAY_AUTHOR_ID` (the bot account's numeric id), credentials and checks that production does not supply yet, so it logs what is missing and registers nothing; the repair credential must also act as that account. Keep it off until the required gateway check and the ruleset that limits `aeep/**` branches exist; they are not built yet. When fully composed, the gateway opens draft pull requests and the repair job closes strays ([gateway](docs/architecture/aeep-pr-gateway.md)). |
+| `AEEP_GATEWAY_AUTHOR_ID` | no | empty | Numeric id of the gateway bot account (not its login, App id or installation id). Read only when `AEEP_PR_GATEWAY_ENABLED` is true; with the switch on and this empty, nothing is registered. Passed once to the observer, the repair policy and the repair adapter ([repair job](docs/architecture/aeep-pr-repair-job.md)). |
 | `COMMIT_AUTHOR_NAME` | no | `AI Software Factory` | Name on every commit the factory makes. The pull request itself is opened by whichever account `VCS_TOKEN` (or the `gh`/`az` login) belongs to. |
 | `COMMIT_AUTHOR_EMAIL` | no | `factory@users.noreply.local` | Email on every commit the factory makes. Use an address your code host knows if commits should link to a real account. |
 
@@ -322,6 +331,8 @@ docker compose ps                                  # health should become "healt
 
 ## Deploy to Azure
 
+**Not verified; do not rely on it yet.** The template compiles in CI, but no deploy has been run against a real Azure subscription. See [what is verified](docs/install-for-another-company.md#8-the-azure-deploy-path-not-verified-do-not-rely-on-it-yet).
+
 `infra/main.bicep` creates:
 
 - Log Analytics
@@ -355,7 +366,7 @@ az deployment group what-if -g rg-aifactory -f infra/main.bicep -p infra/main.bi
 az deployment group create  -g rg-aifactory -f infra/main.bicep -p infra/main.bicepparam -p gatewayImageTag=gateway:v1
 ```
 
-After that, `.github/workflows/deploy.yml` builds, pushes and rolls out each commit on `main`. It logs in with GitHub OIDC (a short-lived federated token), so no Azure secret is stored in GitHub.
+After that, a separately authorised manual run of `.github/workflows/deploy.yml` on `main` builds, pushes and rolls out the selected commit. Merging or pushing to `main` does not deploy. It logs in with GitHub OIDC (a short-lived federated token), so no Azure secret is stored in GitHub.
 
 ## Project layout
 

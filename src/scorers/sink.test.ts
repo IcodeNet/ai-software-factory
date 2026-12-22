@@ -40,6 +40,15 @@ describe('withScoringSink', () => {
 
     expect(seen[3]).toEqual(FINISHED);
   });
+
+  it('should drop the oldest open run ungraded when a new run starts and the cap is reached', () => {
+    const { sink, seen } = collect();
+    const scoring = withScoringSink(sink, { enabled: ['verify-first-try'], sampleRate: 1, threshold: 0.5, random: () => 0, maxOpenRuns: 1 });
+
+    [STARTED, VERIFY_STARTED, { runId: 'ticket-to-pr:ACME-2:a1', workflow: 'ticket-to-pr', type: 'run.started' } satisfies RunEventInput, { ...RUN, type: 'step.finished', step: 'verify', payload: { attempt: 1 } } satisfies RunEventInput, FINISHED].forEach((event) => scoring.emit(event));
+
+    expect(seen[4]).toEqual(FINISHED);
+  });
 });
 
 describe('scoringFor', () => {

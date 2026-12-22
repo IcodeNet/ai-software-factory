@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { makeMockCliContext } from './__mocks__/makeMockCliContext.mock';
-import { effectiveEnv, formatValue, readableByOthers, readEnvFile, retiredEnvFile, removeLine, resolveEnvFilePath, upsertLine, writeFileAtomic } from './env-file';
+import { createRequire } from 'node:module';
+import { DOTENV_LINE, effectiveEnv, formatValue, readableByOthers, readEnvFile, retiredEnvFile, removeLine, resolveEnvFilePath, upsertLine, writeFileAtomic } from './env-file';
 
 describe('resolveEnvFilePath', () => {
   it('should use ./.env against cwd when no flag or variable is given', () => {
@@ -88,11 +89,85 @@ describe('upsertLine', () => {
   it('should replace an export-prefixed line when the key matches', () => {
     expect(upsertLine('export B=1\nC=3\n', 'B', '2')).toBe('B=2\nC=3\n');
   });
+
+  it('should change the last line for the key when the file has two, the one the reader uses', () => {
+    expect(upsertLine('B=1\nC=3\nB=4\n', 'B', '2')).toBe('B=1\nC=3\nB=2\n');
+  });
+
+  it('should leave a line inside another key\'s quoted value alone when that line looks like the key', () => {
+    expect(upsertLine("PORT=3000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n", 'PORT', '4000')).toBe("PORT=4000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n");
+  });
+
+  it('should replace every line of the last assignment when its quoted value spans several lines', () => {
+    expect(upsertLine("VERIFY_COMMANDS=old\nVERIFY_COMMANDS='echo ready\nPORT=4999\n'\n", 'VERIFY_COMMANDS', 'echo-new')).toBe('VERIFY_COMMANDS=old\nVERIFY_COMMANDS=echo-new\n');
+  });
+
+  it('should skip lines inside double- and back-quoted values when they look like the key', () => {
+    expect(upsertLine('PORT=1\nA="x\nPORT=2\n"\nB=`y\nPORT=3`\n', 'PORT', '9')).toBe('PORT=9\nA="x\nPORT=2\n"\nB=`y\nPORT=3`\n');
+  });
+
+  it('should change a KEY: value line when it is the last one for the key, as dotenv reads it', () => {
+    expect(upsertLine('DECISION_URL=https://b.example\nDECISION_URL: https://a.example\n', 'DECISION_URL', 'https://n.example')).toBe('DECISION_URL=https://b.example\nDECISION_URL=https://n.example\n');
+  });
+
+  it('should keep the other line endings when the file uses CRLF', () => {
+    expect(upsertLine('PORT=1\r\nLOG_LEVEL=info\r\n', 'PORT', '9')).toBe('PORT=9\r\nLOG_LEVEL=info\r\n');
+  });
+
+  it('should keep the comment and blank lines after the setting when it changes it', () => {
+    expect([
+      upsertLine('PORT=1\n# keep this comment\nLOG_LEVEL=info\n', 'PORT', '9'),
+      upsertLine('PORT=1\n\n# c', 'PORT', '9'),
+      upsertLine("PORT='1'\n# c", 'PORT', '9'),
+      upsertLine('PORT=\n# c', 'PORT', '9'),
+      upsertLine('PORT=1\r\n# c\r\n\r\nA=2\r\n', 'PORT', '9'),
+      upsertLine('PORT: 1\n# c\n', 'PORT', '9'),
+      upsertLine('PORT=1 # same line\n\n# c\n', 'PORT', '9'),
+    ]).toEqual(['PORT=9\n# keep this comment\nLOG_LEVEL=info\n', 'PORT=9\n\n# c\n', 'PORT=9\n# c\n', 'PORT=9\n# c\n', 'PORT=9\r\n# c\r\n\r\nA=2\r\n', 'PORT=9\n# c\n', 'PORT=9\n\n# c\n']);
+  });
+
+  it('should change only the lines of the settings it changes when the file is a copy of .env.example', () => {
+    const example = fs.readFileSync(path.join(__dirname, '../../.env.example'), 'utf8');
+
+    const changed = removeLine(upsertLine(example, 'SHUTDOWN_TIMEOUT_MS', '30000'), 'FACTORY_DEFINITION').text;
+
+    expect(changed).toBe(example.replace('\nSHUTDOWN_TIMEOUT_MS=25000\n', '\nSHUTDOWN_TIMEOUT_MS=30000\n').replace('\nFACTORY_DEFINITION=\n', '\n'));
+    expect(changed.split('\n').length).toBe(example.split('\n').length - 1);
+  });
+});
+
+describe('DOTENV_LINE', () => {
+  it('should be the same pattern as the installed dotenv when dotenv is updated', () => {
+    const main = fs.readFileSync(createRequire(__filename).resolve('dotenv'), 'utf8');
+
+    expect(main).toContain(`const LINE = /${DOTENV_LINE.source}/mg`);
+  });
 });
 
 describe('removeLine', () => {
   it('should not touch a key that only shares a prefix when removing one', () => {
     expect(removeLine('PORT=1\nPORTAL=2\n', 'PORT')).toEqual({ text: 'PORTAL=2\n', removed: true });
+  });
+
+  it('should keep another key\'s quoted value whole when one of its lines looks like the key', () => {
+    expect(removeLine("PORT=3000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n", 'PORT')).toEqual({ text: "VERIFY_COMMANDS='echo ready\nPORT=7777\n'\n", removed: true });
+  });
+
+  it('should remove every line of a value that spans several lines, and KEY: value lines too', () => {
+    expect([removeLine("PORT=3000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n", 'VERIFY_COMMANDS'), removeLine('A=1\nPORT: 2\nexport PORT=3', 'PORT')]).toEqual([
+      { text: 'PORT=3000\n', removed: true },
+      { text: 'A=1\n', removed: true },
+    ]);
+  });
+
+  it('should keep the comment and blank lines after the setting when it removes it', () => {
+    expect([removeLine('PORT=1\n# keep this comment\nLOG_LEVEL=info\n', 'PORT'), removeLine('PORT=1\n\n# c', 'PORT'), removeLine("PORT='1'\n# c", 'PORT'), removeLine('PORT=\n# c', 'PORT'), removeLine('PORT=1\r\n# c\r\nA=2\r\n', 'PORT')]).toEqual([
+      { text: '# keep this comment\nLOG_LEVEL=info\n', removed: true },
+      { text: '\n# c\n', removed: true },
+      { text: '# c\n', removed: true },
+      { text: '# c\n', removed: true },
+      { text: '# c\r\nA=2\r\n', removed: true },
+    ]);
   });
 });
 

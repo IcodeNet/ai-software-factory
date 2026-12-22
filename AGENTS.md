@@ -54,7 +54,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | The metrics summary (`GET /metrics/summary`) and the Dashboard's Last 30 days panel | ADRs 0128 and 0134; `src/metrics/summary.ts`, `src/events/http.ts`, `ui/src/metrics-panel.tsx` |
 | Run-level scorers (grades on each finished run, `SCORERS_*`) | ADR 0138; `src/scorers/`, `src/metrics/summary.ts`, `src/bench/bench.ts` |
 | The "waiting on you" inbox (`GET /inbox`) | ADR 0132; `src/inbox/`, `ui/src/waiting-panel.tsx` |
-| The read-only factory MCP server (`factory mcp`) | ADR 0133; `src/mcp/`, `src/cli/commands/mcp.ts`; `docs/guide/factory-mcp.md` |
+| The read-only factory MCP server (`factory mcp`) | ADRs 0133 and 0142 (it serves protocol revisions 2025-11-25 and 2026-07-28); `src/mcp/`, `src/cli/commands/mcp.ts`; `docs/architecture/mcp-spec-audit.md`; `docs/guide/factory-mcp.md` |
 | A check before the agent starts, or what a job produced | ADRs 0094 and 0095; `BASELINE_CHECK`, `src/gateway/job-result.ts`, `src/ledger/job-ledger.ts` |
 | Branch or folder names from a ticket id | `src/lib/ticket-slug.ts` |
 | Putting ticket, defect or signal text into a prompt | ADR 0127; `untrustedBlock` in `src/lib/untrusted-text.ts` |
@@ -65,6 +65,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | A human gate | `docs/architecture/human-gates.md`; `src/gate/` |
 | The risk-capture workflow | `docs/architecture/risk-capture.md`; `src/risk/` |
 | Stored data or lessons | `docs/architecture/data-model.md`; `src/memory/`, `src/ledger/` |
+| The AEEP pull-request gateway core (fence, in-flight window, and the inbound revocation and grant route: composed behind the switch, off by default, and mounted nowhere until a host is passed) | ADRs 0139 and 0143; `docs/architecture/aeep-pr-gateway.md`; `src/gateway/aeep-pr-gateway.ts`; grant intake `src/gateway/aeep-grant-intake.ts`; the inbound route `src/gateway/aeep-inbound-http.ts`; the GitHub effect `src/adapters/vcs/github-aeep-pr-effect.ts`; the repair job `src/gateway/aeep-pr-repair-wiring.ts`, `src/adapters/vcs/github-aeep-pr-repair.ts` and the shared tick in `src/scan/wire.ts`; stray branch removal and old-row pruning in the same job (`RemoteBranchPort` in `src/ports/vcs.ts`); the switch `AEEP_PR_GATEWAY_ENABLED`, the author id `AEEP_GATEWAY_AUTHOR_ID`, `src/gateway/aeep-pr-entry.ts` and the composition `src/gateway/aeep-pr-composition.ts` |
 | A design decision | skill `write-adr`; `docs/decisions/` (next free number) |
 | Outside articles and the ideas taken from them | `docs/references/README.md` |
 | A branch named `quarantine/<ticket>` | skill `triage-quarantined-branch` |
@@ -92,12 +93,14 @@ The docs-sync hook points here when source changes without a doc change. Update 
 - One terse `//` line, or a `/** */` block. Never stack `//` lines. Explain why, not what.
 - No `any`. Avoid `as unknown as`. Read outside data through a zod schema.
 - Tests sit next to the file: `thing.ts` and `thing.test.ts`. Names read `should <behaviour> when <condition>`. Assert against literals; no logic in a test. A fixture used twice goes in `__mocks__/makeMock<Thing>.mock.ts`.
+- Property tests are the accepted exception to "no logic in a test": their generators and oracles live under `__mocks__` (for example `src/cli/__mocks__/addressProbe.mock.ts`), and the test compares their output with literals.
 - Delete code that is no longer used. Do not leave history notes in comments.
 
 ## Git
 
 - Work on `main` with plain commits and a plain `git push`. Never `--amend` or `--force-with-lease` on `main`: it holds a merged pull request, so its history cannot be rewritten.
 - After a push, wait for the `ci` run on that commit and read its result.
+- **Development branches.** Do not start human work on an `aeep/` branch. Once the AEEP repair job runs, a draft pull request by a person from that prefix is closed as `foreign-author`. Use another prefix, such as `feature/` or `fix/`.
 - Do not commit `.env`, `factory.env`, `node_modules`, `dist`, or database files.
 - `docs/references/` holds full copies of outside articles for private reference. Delete those PDFs before the repository goes public.
 - Apply any setting for the current session only (an environment variable or an inline flag), not to a permanent config.

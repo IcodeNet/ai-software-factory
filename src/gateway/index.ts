@@ -1,5 +1,6 @@
 import { RunRegistry } from '../workflows/run-registry';
-import { wireScans } from '../scan/wire';
+import { CHECK_EVERY_MS, wireScans } from '../scan/wire';
+import { aeepInboundRouters, composeAeepPrGateway } from './aeep-pr-composition';
 import '../lib/node-guard';
 import { explainSystemError } from '../lib/explain-error';
 import { loadEnvFiles } from '../lib/load-env';
@@ -12,6 +13,9 @@ import { ConfigError, loadConfig, parseVerifyCommands, protectedPathPrefix, type
 import { runCommand } from '../lib/run-command';
 import { createLogger, type Logger } from '../logging/logger';
 import { wireCostTracking } from '../cost';
+import type { EventSink } from '../ports/run-event';
+import { fanOutSink } from '../events/sink';
+import { otelSinkFromConfig } from '../events/otel-sink';
 import { wireIntakeExtras } from '../events/wire';
 import { jobRebuilder, wireIntakeDurability, workItemRecord } from '../ledger/wire';
 import { Reflector } from '../memory/reflector';
@@ -129,18 +133,27 @@ function main(): void {
     }
     throw error;
   }
-  const { memory, workspace, pipelineDeps, decisionId, models, cost } = wired;
+  const { memory, workspace, decisionId, models, cost } = wired;
+  const pipelineDeps = definition.state === 'loaded' ? { ...wired.pipelineDeps, configVersion: definition.name } : wired.pipelineDeps;
   const durability = wireIntakeDurability(config, logger);
   const queue = new JobQueue(logger, { ledger: durability.ledger, scaleSignal: scaleSignalFor(config) });
   const intake = wireIntakeExtras(config, logger);
   const registry = new RunRegistry();
-  const eventedDeps: PipelineDeps = { ...pipelineDeps, events: cost.wrapSink(scoringFor(config)(intake.eventLog)), registry };
+  // Off by default: the exporter exists only when OTEL_EXPORT_ENABLED is true and the endpoint is set (ADR 0141). It sits beside the log, never in front of it.
+  const otel = otelSinkFromConfig(config, logger);
+  const withOtel = (sink: EventSink): EventSink => (otel === undefined ? sink : fanOutSink(sink, otel));
+  const eventedDeps: PipelineDeps = { ...pipelineDeps, events: withOtel(cost.wrapSink(scoringFor(config)(intake.eventLog))), registry };
+  // Off (the default) composes nothing, mounts no inbound route and passes no periodic task, so the tick is exactly as
+  // before. No host exists yet, so with the switch on this fails closed and logs what is missing.
+  const aeep = composeAeepPrGateway({ enabled: config.AEEP_PR_GATEWAY_ENABLED, gatewayAuthorId: config.AEEP_GATEWAY_AUTHOR_ID,
+    ledger: durability.ledger, host: undefined, tickEveryMs: CHECK_EVERY_MS, logger });
   const scans = wireScans(config, logger, {
+    ...(aeep.status === 'on' ? { everyTick: aeep.tick } : {}),
     runAgent: pipelineDeps.launchAgent,
     isBusy: () => queue.size > 0,
     submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item)),
   });
-  const edges = wireEdges({ config, logger, models, pipelineDeps: eventedDeps, registry, queue, events: intake.eventLog, steers: durability.ledger });
+  const edges = wireEdges({ config, logger, models, pipelineDeps: eventedDeps, registry, queue, events: withOtel(intake.eventLog), steers: durability.ledger });
   if (config.RETRIEVAL_DOCS_DIR !== undefined) eventedDeps.retrieveDocs = edges.retrieveDocs;
   let shuttingDown = false;
   let repoReady = false;
@@ -164,7 +177,7 @@ function main(): void {
     templates: intake.templates,
     events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress(), metrics: { jobs: durability.ledger, steers: durability.ledger, runEvents: intake.eventLog, gates: edges.gates, costs: config.COST_PRICING_PATH === undefined ? undefined : cost, retention: { jobsDays: config.JOB_LEDGER_ENABLED ? config.JOB_LEDGER_RETENTION_DAYS : undefined, eventsDays: config.EVENTS_RETENTION_DAYS } } },
     inbound: { sources: edges.sources, submit: edges.submitEvent },
-    extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), ...inboxRouters({ gates: edges.gates, jobs: durability.ledger }, intake.events?.readToken), ...prTemplatesRouters(config.PR_TEMPLATES_DIR, intake.events?.readToken)],
+    extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), ...inboxRouters({ gates: edges.gates, jobs: durability.ledger }, intake.events?.readToken), ...prTemplatesRouters(config.PR_TEMPLATES_DIR, intake.events?.readToken), ...aeepInboundRouters(aeep)],
     intake: durability.intake,
     submit: (item) => queue.enqueue(item.id, () => runWorkItem(item), workItemRecord(item)),
   });
@@ -194,8 +207,10 @@ function main(): void {
     server.closeAllConnections();
     await serverClosed;
     scans.close();
+    if (aeep.status === 'on') aeep.stop();
     edges.close();
     durability.close();
+    await otel?.close();
     cost.close();
     intake.close();
     memory.close();

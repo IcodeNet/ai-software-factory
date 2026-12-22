@@ -29,6 +29,12 @@ describe('uiCommand', () => {
     await expect(uiCommand(makeMockCliContext(), { port: 'abc' }, listener())).rejects.toThrow('--port must be a whole number');
   });
 
+  it('should leave the user and password out of the refusal when GATEWAY_URL holds them', async () => {
+    const context = makeMockCliContext({ env: { GATEWAY_URL: 'https://acme-user:p@ss@factory.acme-widgets.example' } });
+
+    await expect(uiCommand(context, {}, listener())).rejects.toThrow('GATEWAY_URL must point at this machine (127.0.0.1 or localhost), so the read token never leaves it; got "https://factory.acme-widgets.example"');
+  });
+
   it('should refuse a gateway address that is not on this machine when GATEWAY_URL points elsewhere', async () => {
     const context = makeMockCliContext({ env: { GATEWAY_URL: 'http://example.com:3000' } });
 
@@ -39,6 +45,14 @@ describe('uiCommand', () => {
     const result = await uiCommand(makeMockCliContext(), { port: '4791', distDir: builtPages() }, listener());
 
     expect(formatText(result)).toContain('Press Ctrl+C to stop.');
+  });
+
+  it('should print the gateway line without the user name and password when GATEWAY_URL holds them', async () => {
+    const context = makeMockCliContext({ env: { GATEWAY_URL: 'http://acme-user:planted-marker@127.0.0.1:3000' } });
+
+    const result = await uiCommand(context, { port: '4791', distDir: builtPages() }, listener());
+
+    expect([result.data.gatewayUrl, formatText(result).includes('planted-marker'), formatText(result).includes('acme-user')]).toEqual(['http://127.0.0.1:3000', false, false]);
   });
 });
 

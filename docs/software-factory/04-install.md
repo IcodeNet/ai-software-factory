@@ -1,6 +1,6 @@
 # 4. Install it
 
-Four paths, from a five-minute look to a deployed service. Each one links to the full steps.
+Four paths, from a five-minute look to a deployed service. Each one links to the full steps. For one page that covers install, GitHub setup and what is verified, read [Install the factory in your own company](../install-for-another-company.md).
 
 ## A. See it work, offline (about 5 minutes)
 

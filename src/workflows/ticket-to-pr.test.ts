@@ -20,6 +20,8 @@ import { makeMockWorkEvent } from './__mocks__/makeMockWorkEvent.mock';
 import { limitAgent } from '../cost/limit';
 import { runWorkflow } from './engine';
 import type { WorkflowRuntime } from './types';
+import { loadPrTemplate } from '../pr-templates/loader';
+import { parseProvenanceBlock } from '../pr-templates/provenance';
 import { createTicketToPrRuntime, evidenceSection, lessonsFromPrevious, pullRequestBody, runTicketToPr, stepIdleTimeouts, ticketToPrWorkflow, tierFromPrevious, workEventFromItem, workItemFromEvent, workItemFromStored } from './ticket-to-pr';
 
 const INFRA_DIFF = 'diff --git a/infra/main.bicep b/infra/main.bicep\n@@ -0,0 +1 @@\n+x';
@@ -1011,5 +1013,87 @@ describe('runTicketToPr baseline check on a resume', () => {
     await runTicketToPr(makeMockWorkItem(), deps, { resumeFromBranch: 'quarantine/proj-1' });
 
     expect(deps.baselineCheck).not.toHaveBeenCalled();
+  });
+});
+
+describe('pullRequestBody with provenance', () => {
+  const OUTCOME = { success: true as const, attempts: 1, healed: false, reviewFeedback: 'ok', reviewProvider: 'x' };
+
+  it('should leave the built-in body unchanged when no provenance is given', () => {
+    const body = pullRequestBody(makeMockWorkItem(), OUTCOME);
+
+    expect(body).toBe('Automated change for PROJ-1.\n\n- Verification attempts: 1\n- Self-healed: no\n- Review gate (x): ok');
+  });
+
+  it('should add the section after the built-in body and leave the body itself unchanged', () => {
+    const plain = pullRequestBody(makeMockWorkItem(), OUTCOME, [], undefined, undefined, undefined, '\n\nEVIDENCE');
+    const body = pullRequestBody(makeMockWorkItem(), OUTCOME, [], undefined, undefined, undefined, '\n\nEVIDENCE', { ticket: 'PROJ-1' });
+
+    expect(body.startsWith(plain)).toBe(true);
+    expect(body.slice(plain.length)).toContain('## Provenance');
+  });
+
+  it('should add the section after a company template and leave the template text unchanged', () => {
+    const template = { name: 'compliance', body: '{{ticketId}}: {{title}}' };
+    const plain = pullRequestBody(makeMockWorkItem({ id: 'PROJ-1', title: 'Add a thing' }), OUTCOME, [], undefined, undefined, template);
+    const body = pullRequestBody(makeMockWorkItem({ id: 'PROJ-1', title: 'Add a thing' }), OUTCOME, [], undefined, undefined, template, '', { ticket: 'PROJ-1' });
+
+    expect(plain).toBe('PROJ-1: Add a thing');
+    expect(body.startsWith(plain)).toBe(true);
+    expect(body).toContain('## Provenance');
+  });
+});
+
+describe('pullRequestBody with the shipped standard template', () => {
+  it('should add the section after the shipped template text and keep that text unchanged', () => {
+    const template = loadPrTemplate(path.resolve(__dirname, '../../pr-templates'), 'standard');
+    const outcome = { success: true as const, attempts: 1, healed: false, reviewFeedback: 'ok', reviewProvider: 'x' };
+    const plain = pullRequestBody(makeMockWorkItem(), outcome, [], undefined, undefined, template);
+    const body = pullRequestBody(makeMockWorkItem(), outcome, [], undefined, undefined, template, '', { ticket: 'PROJ-1' });
+
+    expect(body.startsWith(plain)).toBe(true);
+    expect(parseProvenanceBlock(body)).toEqual({ ticket: 'PROJ-1' });
+  });
+});
+
+describe('runTicketToPr provenance', () => {
+  const BASE = 'a'.repeat(40);
+  const HEAD = 'b'.repeat(40);
+
+  it('should put the recorded run data in the PR body when the run has it', async () => {
+    const times = [new Date('2026-01-05T09:00:00Z'), new Date('2026-01-05T09:05:00Z')];
+    const deps = makeMockPipelineDeps({
+      now: () => times.shift() ?? new Date('2026-01-05T09:05:00Z'),
+      configVersion: 'acme-widgets',
+      workspace: { ...makeMockPipelineDeps().workspace, commitIds: vi.fn(async () => ({ base: BASE, head: HEAD })) },
+      launchAgent: vi.fn(async () => ({ status: 'ok' as const, usage: { runner: 'sample-agent', provider: 'sample', model: 'model-small-1', inputTokens: 1, outputTokens: 1, cacheTokens: 0 } })),
+    });
+
+    await runTicketToPr(makeMockWorkItem(), deps);
+
+    const body = vi.mocked(deps.openPullRequest!).mock.calls[0]?.[0].body ?? '';
+    const parsed = parseProvenanceBlock(body);
+    expect(parsed).toMatchObject({ agent: 'sample-agent', model: 'model-small-1', ticket: 'PROJ-1', baseSha: BASE, headSha: HEAD, configVersion: 'acme-widgets', startedAt: '2026-01-05T09:00:00.000Z', endedAt: '2026-01-05T09:05:00.000Z' });
+    expect(parsed?.runId).toMatch(/^ticket-to-pr:/);
+  });
+
+  it('should say "not recorded" for what the run does not have', async () => {
+    const deps = makeMockPipelineDeps();
+
+    await runTicketToPr(makeMockWorkItem(), deps);
+
+    const body = vi.mocked(deps.openPullRequest!).mock.calls[0]?.[0].body ?? '';
+    expect(body).toContain('## Provenance');
+    expect(body).toContain('- Model: not recorded');
+    expect(body).toContain('- Head commit: not recorded');
+    expect(body).toContain('- Configuration version: not recorded');
+  });
+
+  it('should keep the work folder path out of the PR body', async () => {
+    const deps = makeMockPipelineDeps();
+
+    await runTicketToPr(makeMockWorkItem(), deps);
+
+    expect(vi.mocked(deps.openPullRequest!).mock.calls[0]?.[0].body).not.toContain('/repo/.worktrees');
   });
 });
