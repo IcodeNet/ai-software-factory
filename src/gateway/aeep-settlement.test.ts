@@ -1,0 +1,312 @@
+import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AEEP_SETTLEMENT_QUIET_MS, AeepSettlementCore, type AeepSettlementObserver } from './aeep-settlement';
+import { AEEP_PR_UNRESOLVED_WINDOW_MS } from './aeep-pr-repair';
+import { AeepReceiptReceiver } from './aeep-receipt';
+import { HOLD_END_MS, HOLD_JOB, HOLD_START_MS, HOLD_TASK, makeHeldLedger } from './__mocks__/makeMockAeepHold.mock';
+import { SqliteJobLedger } from '../ledger/job-ledger';
+
+const dirs: string[] = [];
+afterEach(() => { vi.restoreAllMocks(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+const dbFile = () => { const d = mkdtempSync(path.join(tmpdir(), 'aeep-settle-')); dirs.push(d); return path.join(d, 'ledger.db'); };
+
+const observer = (answer: Awaited<ReturnType<AeepSettlementObserver['listForSettlement']>>): AeepSettlementObserver => ({ listForSettlement: vi.fn(async () => answer) });
+const allowAll = { permitsReservation: async () => true, permitsRead: async () => true };
+
+describe('AEEP hold settlement in the ledger: evidence', () => {
+  it('should hold the reassignment after a revoked started attempt, before anything is settled', () => {
+    const { ledger, dispatch, ack } = makeHeldLedger();
+    try {
+      expect(ack).toEqual({ kind: 'revoked', effect: 'effect-may-be-in-flight' });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
+      expect(ledger.lookupAeepDispatch(dispatch.key)?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+
+  it('should record did-not-land when the observer found no pull request on the head after the calls ended', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS, pullRequests: [] }, HOLD_END_MS + 5, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'settled', outcome: 'did-not-land' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'did-not-land', evidence: 'observer', evidenceAtMs: HOLD_END_MS, settledAtMs: HOLD_END_MS + 5 });
+    } finally { ledger.close(); }
+  });
+
+  it('should record closed-by-repair from the repair job closing record', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.recordAeepRepairClose(dispatch.key, 7, HOLD_END_MS + 10, HOLD_END_MS + 20);
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'repair' }, HOLD_END_MS + 30, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'closed-by-repair', evidence: 'repair', evidenceAtMs: HOLD_END_MS + 10, settledAtMs: HOLD_END_MS + 30 });
+    } finally { ledger.close(); }
+  });
+
+  it('should record closed-by-repair when the observer saw only closed pull requests that the repair job closed', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.recordAeepRepairClose(dispatch.key, 7, HOLD_END_MS - 10, HOLD_END_MS - 5);
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS + 1, pullRequests: [{ number: 7, open: false }] }, HOLD_END_MS + 2, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
+    } finally { ledger.close(); }
+  });
+});
+
+describe('AEEP hold settlement in the ledger: refusals', () => {
+  it('should refuse without evidence and leave the hold in place', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'repair' }, HOLD_END_MS + 1, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'no-evidence' });
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS, pullRequests: [{ number: 7, open: true }] }, HOLD_END_MS + 1, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'refused', reason: 'pull-request-open' });
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS, pullRequests: [{ number: 8, open: false }] }, HOLD_END_MS + 1, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'refused', reason: 'closed-elsewhere' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toBeUndefined();
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+
+  it('should refuse while the calls are still open', () => {
+    const { ledger, dispatch } = makeHeldLedger({ end: 'open' });
+    try {
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS, pullRequests: [] }, HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'refused', reason: 'in-flight' });
+    } finally { ledger.close(); }
+  });
+
+  it('should refuse evidence read before the calls ended', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS - 1, pullRequests: [] }, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'refused', reason: 'evidence-too-early' });
+      ledger.recordAeepRepairClose(dispatch.key, 7, HOLD_END_MS - 1, HOLD_END_MS);
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'repair' }, HOLD_END_MS + 1, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'evidence-too-early' });
+    } finally { ledger.close(); }
+  });
+
+  it('should wait the quiet period after a deadline or a failed call, because a request may still be answered', () => {
+    for (const end of ['deadline', 'failed'] as const) {
+      const { ledger, dispatch } = makeHeldLedger({ end });
+      try {
+        expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS - 1, pullRequests: [] }, HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS, AEEP_SETTLEMENT_QUIET_MS))
+          .toEqual({ kind: 'refused', reason: 'evidence-too-early' });
+        expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS, pullRequests: [] }, HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS, AEEP_SETTLEMENT_QUIET_MS))
+          .toEqual({ kind: 'settled', outcome: 'did-not-land' });
+      } finally { ledger.close(); }
+    }
+  });
+
+  it('should refuse a key that is not revoked, one where nothing started, a bound one and an unknown one', () => {
+    const evidence = { source: 'observer', observedAtMs: HOLD_END_MS, pullRequests: [] } as const;
+    const live = makeHeldLedger({ revoke: false });
+    const unstarted = makeHeldLedger({ start: false });
+    const bound = makeHeldLedger();
+    try {
+      expect(live.ledger.settleAeepEffect(live.dispatch.key, evidence, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'not-revoked' });
+      expect(unstarted.ack?.effect).toBe('no-effect-started');
+      expect(unstarted.ledger.settleAeepEffect(unstarted.dispatch.key, evidence, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'nothing-started' });
+      expect(unstarted.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBeUndefined();
+      expect(bound.ledger.bindAeepPullRequest({ ...bound.intent, pullRequestNumber: 7 })).toBe('bound');
+      expect(bound.ledger.settleAeepEffect(bound.dispatch.key, evidence, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'bound' });
+      expect(bound.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-and-bound');
+      expect(bound.ledger.settleAeepEffect('f'.repeat(64), evidence, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'unknown-key' });
+    } finally { live.ledger.close(); unstarted.ledger.close(); bound.ledger.close(); }
+  });
+
+  it('should throw on malformed evidence and write nothing', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      expect(() => ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: Number.NaN, pullRequests: [] }, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS)).toThrow('Invalid settlement');
+      expect(() => ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS + 10, pullRequests: [] }, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS)).toThrow('Invalid settlement');
+      expect(() => ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS, pullRequests: [{ number: 0, open: false }] }, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS)).toThrow('Invalid settlement');
+      expect(ledger.readAeepSettlement(dispatch.key)).toBeUndefined();
+    } finally { ledger.close(); }
+  });
+});
+
+describe('AEEP hold settlement: twice, a race and a restart', () => {
+  it('should keep the first settlement and answer already-settled to a second one, from any source', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS, pullRequests: [] }, HOLD_END_MS + 1, AEEP_SETTLEMENT_QUIET_MS);
+      ledger.recordAeepRepairClose(dispatch.key, 7, HOLD_END_MS + 2, HOLD_END_MS + 3);
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'repair' }, HOLD_END_MS + 4, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'already-settled', outcome: 'did-not-land' });
+      expect(ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'checked by hand', HOLD_END_MS + 5, AEEP_PR_UNRESOLVED_WINDOW_MS)).toEqual({ kind: 'already-settled', outcome: 'did-not-land' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'did-not-land', evidence: 'observer', evidenceAtMs: HOLD_END_MS, settledAtMs: HOLD_END_MS + 1 });
+    } finally { ledger.close(); }
+  });
+
+  it('should refuse a new attempt for the settled key in either order, and keep the settlement', () => {
+    const { ledger, dispatch, intent } = makeHeldLedger();
+    try {
+      expect(ledger.startAeepPrEffect(intent, HOLD_TASK, 1, HOLD_END_MS + 1)).toBe('fenced');
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS + 1, pullRequests: [] }, HOLD_END_MS + 2, AEEP_SETTLEMENT_QUIET_MS);
+      expect(ledger.observeAeepGrant(HOLD_TASK, 2)).toBe('ok');
+      expect(ledger.startAeepPrEffect(intent, HOLD_TASK, 1, HOLD_END_MS + 3)).toBe('fenced');
+      expect(ledger.readAeepEffect(dispatch.key)).toEqual({ fence: 1, startedAtMs: HOLD_START_MS, endedAtMs: HOLD_END_MS, endReason: 'revoked' });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('did-not-land');
+    } finally { ledger.close(); }
+  });
+
+  it('should report a pull request bound after an evidence settlement as landed, but keep an operator clearance', () => {
+    const settled = makeHeldLedger();
+    const cleared = makeHeldLedger();
+    try {
+      settled.ledger.settleAeepEffect(settled.dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS, pullRequests: [] }, HOLD_END_MS + 1, AEEP_SETTLEMENT_QUIET_MS);
+      settled.ledger.bindAeepPullRequest({ ...settled.intent, pullRequestNumber: 7 });
+      expect(settled.ledger.statusAeepDispatch(HOLD_JOB)).toMatchObject({ pullRequestNumber: 7, revokedEffect: 'landed-and-bound' });
+      cleared.ledger.bindAeepPullRequest({ ...cleared.intent, pullRequestNumber: 7 });
+      cleared.ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'the bound draft is closed by hand', HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      expect(cleared.ledger.statusAeepDispatch(HOLD_JOB)).toMatchObject({ pullRequestNumber: 7, revokedEffect: 'cleared-by-operator' });
+    } finally { settled.ledger.close(); cleared.ledger.close(); }
+  });
+
+  it('should hold the write lock for the whole settle and clear transactions', () => {
+    const file = dbFile();
+    const { ledger, dispatch } = makeHeldLedger({ file });
+    const other = new Database(file, { timeout: 0 });
+    try {
+      const probe = (): string => { try { other.exec('BEGIN IMMEDIATE'); other.exec('ROLLBACK'); return 'free'; } catch { return 'locked'; } };
+      const seen: string[] = [];
+      const realPrepare = Database.prototype.prepare;
+      vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: InstanceType<typeof Database>, source: string) {
+        if (source.startsWith('SELECT outcome FROM aeep_settlement')) seen.push(probe());
+        return realPrepare.call(this, source);
+      });
+      ledger.settleAeepEffect(dispatch.key, { source: 'repair' }, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS);
+      ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'checked', HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      expect(seen).toEqual(['locked', 'locked']);
+    } finally { other.close(); ledger.close(); }
+  });
+
+  it('should keep the settlement and the clearance record after a restart on a file-backed ledger', () => {
+    const file = dbFile();
+    const first = makeHeldLedger({ file });
+    first.ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'checked the code host by hand', HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS, AEEP_PR_UNRESOLVED_WINDOW_MS);
+    first.ledger.close();
+    const reopened = new SqliteJobLedger(file);
+    try {
+      expect(reopened.readAeepSettlement(first.dispatch.key)).toEqual({ outcome: 'cleared-by-operator', evidence: 'operator', evidenceAtMs: HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS,
+        settledAtMs: HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS, operator: 'ops-amy', reason: 'checked the code host by hand' });
+      expect(reopened.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('cleared-by-operator');
+      expect(reopened.settleAeepEffect(first.dispatch.key, { source: 'repair' }, HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS + 1, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'already-settled', outcome: 'cleared-by-operator' });
+    } finally { reopened.close(); }
+  });
+
+  it('should add the settlement tables to a ledger file made before they existed', () => {
+    const file = dbFile();
+    const old = new Database(file);
+    old.exec('CREATE TABLE job_ledger (id TEXT PRIMARY KEY, job_key TEXT NOT NULL, source TEXT NOT NULL, summary TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
+    old.close();
+    const ledger = new SqliteJobLedger(file);
+    try {
+      expect(ledger.readAeepSettlement('f'.repeat(64))).toBeUndefined();
+      expect(ledger.settleAeepEffect('f'.repeat(64), { source: 'repair' }, 1, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'unknown-key' });
+    } finally { ledger.close(); }
+  });
+});
+
+describe('AEEP operator hold clearance in the ledger', () => {
+  it('should clear a hold with who, when and why, and report it on the status and lookup reads', () => {
+    const { ledger, dispatch } = makeHeldLedger({ end: 'deadline' });
+    try {
+      expect(ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'the code host shows no branch and no pull request', HOLD_END_MS + 1, AEEP_PR_UNRESOLVED_WINDOW_MS))
+        .toEqual({ kind: 'cleared', dispatchKey: dispatch.key, clearedAtMs: HOLD_END_MS + 1 });
+      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'cleared-by-operator', evidence: 'operator', evidenceAtMs: HOLD_END_MS + 1, settledAtMs: HOLD_END_MS + 1,
+        operator: 'ops-amy', reason: 'the code host shows no branch and no pull request' });
+      expect(ledger.lookupAeepDispatch(dispatch.key)?.revokedEffect).toBe('cleared-by-operator');
+    } finally { ledger.close(); }
+  });
+
+  it('should refuse while calls are open inside the in-flight window, and allow it once the window has passed', () => {
+    const { ledger } = makeHeldLedger({ end: 'open' });
+    try {
+      expect(ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'stuck', HOLD_START_MS + AEEP_PR_UNRESOLVED_WINDOW_MS - 1, AEEP_PR_UNRESOLVED_WINDOW_MS)).toEqual({ kind: 'refused', reason: 'in-flight' });
+      expect(ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'stuck', HOLD_START_MS + AEEP_PR_UNRESOLVED_WINDOW_MS, AEEP_PR_UNRESOLVED_WINDOW_MS)).toMatchObject({ kind: 'cleared' });
+    } finally { ledger.close(); }
+  });
+
+  it('should refuse an unknown job, a key that is not revoked and one where nothing started', () => {
+    const live = makeHeldLedger({ revoke: false });
+    const unstarted = makeHeldLedger({ start: false });
+    try {
+      expect(live.ledger.clearAeepHold('job-404', 'ops-amy', 'x', HOLD_END_MS, AEEP_PR_UNRESOLVED_WINDOW_MS)).toEqual({ kind: 'refused', reason: 'unknown-job' });
+      expect(live.ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'x', HOLD_END_MS, AEEP_PR_UNRESOLVED_WINDOW_MS)).toEqual({ kind: 'refused', reason: 'not-revoked' });
+      expect(unstarted.ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'x', HOLD_END_MS, AEEP_PR_UNRESOLVED_WINDOW_MS)).toEqual({ kind: 'refused', reason: 'nothing-started' });
+    } finally { live.ledger.close(); unstarted.ledger.close(); }
+  });
+
+  it('should throw on a missing operator or reason, and mask personal data in the reason', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      expect(() => ledger.clearAeepHold(HOLD_JOB, '', 'reason', HOLD_END_MS, AEEP_PR_UNRESOLVED_WINDOW_MS)).toThrow('Invalid hold clearance');
+      expect(() => ledger.clearAeepHold(HOLD_JOB, 'ops amy', 'reason', HOLD_END_MS, AEEP_PR_UNRESOLVED_WINDOW_MS)).toThrow('Invalid hold clearance');
+      expect(() => ledger.clearAeepHold(HOLD_JOB, 'ops-amy', '   ', HOLD_END_MS, AEEP_PR_UNRESOLVED_WINDOW_MS)).toThrow('Invalid hold clearance');
+      ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'asked jane.doe@example.com', HOLD_END_MS, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      expect(ledger.readAeepSettlement(dispatch.key)?.reason).not.toContain('jane.doe@example.com');
+    } finally { ledger.close(); }
+  });
+});
+
+describe('AEEP settlement core', () => {
+  it('should settle from the observer and report did-not-land on the receipt status read', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      const watch = observer([]);
+      const core = new AeepSettlementCore(ledger, watch, () => HOLD_END_MS + 1);
+      expect(await core.settleFromObserver(dispatch)).toEqual({ kind: 'settled', outcome: 'did-not-land' });
+      expect(watch.listForSettlement).toHaveBeenCalledWith('example/widgets', `refs/heads/aeep/${dispatch.key}`, undefined);
+      const read = await new AeepReceiptReceiver(ledger, allowAll).read({}, 'status', HOLD_JOB);
+      expect(read).toEqual({ kind: 'observed', receipt: { dispatchKey: dispatch.key, payloadSha256: dispatch.payloadSha256, jobId: HOLD_JOB, state: 'quarantined', revokedEffect: 'did-not-land' } });
+      expect(await new AeepReceiptReceiver(ledger, allowAll).read({}, 'lookup', dispatch.key)).toMatchObject({ kind: 'observed', receipt: { revokedEffect: 'did-not-land' } });
+    } finally { ledger.close(); }
+  });
+
+  it('should take the evidence time before the read, so a slow read cannot make old evidence look new', async () => {
+    const { ledger, dispatch } = makeHeldLedger({ end: 'deadline' });
+    try {
+      let now = HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS - 1;
+      const slow: AeepSettlementObserver = { listForSettlement: async () => { now += 60_000; return []; } };
+      expect(await new AeepSettlementCore(ledger, slow, () => now).settleFromObserver(dispatch)).toEqual({ kind: 'refused', reason: 'evidence-too-early' });
+    } finally { ledger.close(); }
+  });
+
+  it('should record nothing when the observer cannot read, answers something that is not a list, or is missing', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      expect(await new AeepSettlementCore(ledger, observer('unreadable'), () => HOLD_END_MS).settleFromObserver(dispatch)).toEqual({ kind: 'refused', reason: 'no-evidence' });
+      const odd: AeepSettlementObserver = { listForSettlement: async () => ({}) as unknown as [] };
+      expect(await new AeepSettlementCore(ledger, odd, () => HOLD_END_MS).settleFromObserver(dispatch)).toEqual({ kind: 'refused', reason: 'no-evidence' });
+      const broken: AeepSettlementObserver = { listForSettlement: async () => { throw new Error('offline'); } };
+      expect(await new AeepSettlementCore(ledger, broken, () => HOLD_END_MS).settleFromObserver(dispatch)).toEqual({ kind: 'refused', reason: 'no-evidence' });
+      expect(await new AeepSettlementCore(ledger, undefined, () => HOLD_END_MS).settleFromObserver(dispatch)).toEqual({ kind: 'refused', reason: 'no-evidence' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toBeUndefined();
+    } finally { ledger.close(); }
+  });
+
+  it('should refuse an invalid dispatch before reading, and answer unavailable when the ledger throws', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      const watch = observer([]);
+      expect(await new AeepSettlementCore(ledger, watch, () => HOLD_END_MS).settleFromObserver({ key: 'nope' })).toEqual({ kind: 'refused', reason: 'invalid' });
+      expect(watch.listForSettlement).not.toHaveBeenCalled();
+      vi.spyOn(ledger, 'settleAeepEffect').mockImplementation(() => { throw new Error('database is locked'); });
+      expect(await new AeepSettlementCore(ledger, watch, () => HOLD_END_MS).settleFromObserver(dispatch)).toEqual({ kind: 'unavailable' });
+    } finally { ledger.close(); }
+  });
+
+  it('should clear a hold through the core, and answer invalid or unavailable without throwing', () => {
+    const { ledger } = makeHeldLedger();
+    try {
+      const core = new AeepSettlementCore(ledger, undefined, () => HOLD_END_MS + 9);
+      expect(core.clearHold(HOLD_JOB, 'ops amy', 'reason')).toEqual({ kind: 'invalid' });
+      expect(core.clearHold(HOLD_JOB, 'ops-amy', 'checked')).toMatchObject({ kind: 'cleared', clearedAtMs: HOLD_END_MS + 9 });
+      vi.spyOn(ledger, 'clearAeepHold').mockImplementation(() => { throw new Error('database is locked'); });
+      expect(core.clearHold(HOLD_JOB, 'ops-amy', 'checked')).toEqual({ kind: 'unavailable' });
+    } finally { ledger.close(); }
+  });
+});

@@ -223,6 +223,8 @@ const aeepSchema = {
   AEEP_PR_GATEWAY_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
   /** The numeric id of the gateway bot account, passed once to the observer, the repair policy and the repair adapter. Needed only when the switch is on; empty means not set, and the composition then registers nothing. */
   AEEP_GATEWAY_AUTHOR_ID: optionalText.pipe(z.string().regex(/^[1-9][0-9]{0,14}$/, 'must be a whole number, the numeric id of the bot account').transform(Number).optional()),
+  /** The shared token an operator presents to clear an AEEP reassignment hold (issue #105). Unset means the recovery route answers nothing, so no hold can be cleared by a person. */
+  AEEP_OPERATOR_TOKEN: optionalSecret.pipe(z.string().min(16, 'must be at least 16 characters long').optional()),
 };
 
 /**
@@ -487,6 +489,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (result.data.EVENTS_READ_TOKEN !== undefined && result.data.EVENTS_READ_TOKEN === result.data.WEBHOOK_SECRET) issues.push('EVENTS_READ_TOKEN must differ from WEBHOOK_SECRET');
   const gateToken = result.data.GATE_APPROVE_TOKEN;
   if (gateToken !== undefined && (gateToken === result.data.WEBHOOK_SECRET || gateToken === result.data.EVENTS_READ_TOKEN)) issues.push('GATE_APPROVE_TOKEN must differ from WEBHOOK_SECRET and EVENTS_READ_TOKEN');
+  const operatorToken = result.data.AEEP_OPERATOR_TOKEN;
+  if (operatorToken !== undefined && (operatorToken === result.data.WEBHOOK_SECRET || operatorToken === result.data.EVENTS_READ_TOKEN || operatorToken === gateToken))
+    issues.push('AEEP_OPERATOR_TOKEN must differ from WEBHOOK_SECRET, EVENTS_READ_TOKEN and GATE_APPROVE_TOKEN');
   const ticketAdapter = result.data.TICKET_ADAPTER;
   if (TOKEN_TICKET_ADAPTERS.includes(ticketAdapter) && !result.data.TICKET_TOKEN) issues.push(`TICKET_TOKEN is required when TICKET_ADAPTER=${ticketAdapter}`);
   const ticketAddress = result.data.TICKET_URL ?? (ticketAdapter === 'azure-devops-boards' ? result.data.VCS_ORG_URL : undefined);

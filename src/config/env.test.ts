@@ -700,6 +700,19 @@ describe('AEEP pull-request gateway switch', () => {
   });
 });
 
+describe('AEEP operator token', () => {
+  it('should be unset by default and when blank or none', () => {
+    expect(loadConfig(BASE).AEEP_OPERATOR_TOKEN).toBeUndefined();
+    expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'none' }).AEEP_OPERATOR_TOKEN).toBeUndefined();
+  });
+
+  it('should reject a short token and one equal to another token', () => {
+    expect(() => loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'short' })).toThrow(ConfigError);
+    expect(() => loadConfig({ ...BASE, GATE_APPROVE_TOKEN: 'test-operator-00001', AEEP_OPERATOR_TOKEN: 'test-operator-00001' })).toThrow('AEEP_OPERATOR_TOKEN must differ');
+    expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'test-operator-00002' }).AEEP_OPERATOR_TOKEN).toBe('test-operator-00002');
+  });
+});
+
 describe('AEEP gateway author id', () => {
   it('should be unset by default and when empty', () => {
     expect(loadConfig(BASE).AEEP_GATEWAY_AUTHOR_ID).toBeUndefined();

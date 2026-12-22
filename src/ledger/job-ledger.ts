@@ -79,6 +79,8 @@ export interface AeepDispatchReceipt {
   state: JobState;
   /** The pull request the read-only observer bound to this job. Absent until it is bound. */
   pullRequestNumber?: number;
+  /** Present only when the fence is revoked and an attempt had started: what is known about that attempt now. */
+  revokedEffect?: AeepRevokedEffect;
 }
 
 /** One dispatch as the repair job reads it. The same shape as `AeepRepairJobView` in the gateway code. */
@@ -142,6 +144,45 @@ export type AeepEffectStartResult = 'started' | 'fenced' | 'conflict' | 'already
 
 /** Why the gateway's effect ended. Fixed vocabulary, so the column needs no redaction. */
 export type AeepEffectEndReason = 'completed' | 'revoked' | 'deadline' | 'failed' | 'authority-lost';
+
+/** How a reassignment hold was settled (issue #105). `did-not-land`: the observer saw no pull request on the head.
+ * `closed-by-repair`: every pull request on the head was closed by the repair job. `cleared-by-operator`: a person decided. */
+export type AeepSettlementOutcome = 'did-not-land' | 'closed-by-repair' | 'cleared-by-operator';
+
+/** What a revoked, started attempt looks like on the lookup and status reads. `effect-may-be-in-flight` and
+ * `landed-and-bound` (a pull request bound after an evidence settlement, or with none) keep the hold; the outcomes release it. */
+export type AeepRevokedEffect = 'effect-may-be-in-flight' | 'landed-and-bound' | AeepSettlementOutcome;
+
+/** The only evidence a settlement may rest on: the read-only observer's list of every pull request on the key's head,
+ * taken at `observedAtMs` (the time before the read began), or the repair job's closing record in the ledger. */
+export type AeepSettlementEvidence =
+  | { source: 'observer'; observedAtMs: number; pullRequests: ReadonlyArray<{ number: number; open: boolean }> }
+  | { source: 'repair' };
+
+export type AeepSettlementRefusal = 'unknown-key' | 'not-revoked' | 'nothing-started' | 'bound' | 'in-flight' | 'evidence-too-early'
+  | 'pull-request-open' | 'closed-elsewhere' | 'no-evidence';
+
+/** A second settlement never overwrites the first: it answers `already-settled` with the outcome that stands. */
+export type AeepSettlementResult = { kind: 'settled' | 'already-settled'; outcome: AeepSettlementOutcome } | { kind: 'refused'; reason: AeepSettlementRefusal };
+
+export type AeepHoldClearRefusal = 'unknown-job' | 'not-revoked' | 'nothing-started' | 'in-flight';
+
+export type AeepHoldClearResult = { kind: 'cleared'; dispatchKey: string; clearedAtMs: number } | { kind: 'already-settled'; outcome: AeepSettlementOutcome }
+  | { kind: 'refused'; reason: AeepHoldClearRefusal };
+
+export interface AeepSettlementRecord {
+  outcome: AeepSettlementOutcome;
+  evidence: 'observer' | 'repair' | 'operator';
+  /** When the evidence was taken: the observer's read, the repair job's listing, or the operator's clearance. */
+  evidenceAtMs: number;
+  settledAtMs: number;
+  operator?: string;
+  reason?: string;
+}
+
+/** An operator handle: the same shape as a gate approver. */
+const AEEP_OPERATOR_ID = /^[A-Za-z0-9._-]{1,64}$/;
+const MAX_CLEAR_REASON_CHARS = 500;
 
 export interface JobLedgerPort {
   /** Writes a `queued` row and returns its id. Throws when the write fails, so the caller can refuse the job. */
@@ -210,6 +251,24 @@ const SCHEMA = `
     claimed_at_ms INTEGER NOT NULL,
     settled_at_ms INTEGER,
     PRIMARY KEY (dispatch_key, pull_request_number)
+  );
+  -- The repair job's closing record: it closed this pull request on a revoked key, and its listing (taken at listed_at_ms) showed no other open one on the head.
+  CREATE TABLE IF NOT EXISTS aeep_repair_close (
+    dispatch_key TEXT NOT NULL,
+    pull_request_number INTEGER NOT NULL,
+    listed_at_ms INTEGER NOT NULL,
+    closed_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (dispatch_key, pull_request_number)
+  );
+  -- One settled reassignment hold per key. Written once and never overwritten; operator and reason are set only for an operator clearance.
+  CREATE TABLE IF NOT EXISTS aeep_settlement (
+    dispatch_key TEXT PRIMARY KEY,
+    outcome TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    evidence_at_ms INTEGER NOT NULL,
+    settled_at_ms INTEGER NOT NULL,
+    operator TEXT,
+    reason TEXT
   );
 `;
 
@@ -552,11 +611,125 @@ export class SqliteJobLedger implements JobLedgerPort {
   }
 
   private readAeepReceipt(column: 'dispatch_key' | 'id', value: string): AeepDispatchReceipt | undefined {
-    const row = this.db.prepare<[string], { id: string; dispatch_key: string; dispatch_payload_hash: string; state: JobState; dispatch_pr_number: number | null }>(
-      `SELECT id, dispatch_key, dispatch_payload_hash, state, dispatch_pr_number FROM job_ledger WHERE ${column} = ? AND dispatch_key IS NOT NULL`,
+    const row = this.db.prepare<[string], { id: string; dispatch_key: string; dispatch_payload_hash: string; state: JobState; dispatch_pr_number: number | null;
+      dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null; dispatch_pr_binding_hash: string | null; revoked_through: number | null;
+      effect_key: string | null; outcome: AeepSettlementOutcome | null }>(
+      `SELECT j.id, j.dispatch_key, j.dispatch_payload_hash, j.state, j.dispatch_pr_number, j.dispatch_fence, j.dispatch_pr_attempt_hash,
+              j.dispatch_pr_binding_hash, f.revoked_through, e.dispatch_key AS effect_key, s.outcome
+       FROM job_ledger j LEFT JOIN aeep_fence f ON f.task_hash = j.dispatch_task_hash LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key
+       LEFT JOIN aeep_settlement s ON s.dispatch_key = j.dispatch_key WHERE j.${column} = ? AND j.dispatch_key IS NOT NULL`,
     ).get(value);
-    return row === undefined ? undefined : { dispatchKey: row.dispatch_key, payloadSha256: row.dispatch_payload_hash, jobId: row.id, state: row.state,
-      ...(row.dispatch_pr_number === null ? {} : { pullRequestNumber: row.dispatch_pr_number }) };
+    if (row === undefined) return undefined;
+    const revoked = row.revoked_through !== null && row.dispatch_fence !== null && row.dispatch_fence <= row.revoked_through;
+    const started = row.dispatch_pr_attempt_hash !== null || row.effect_key !== null;
+    // A binding after an evidence settlement contradicts that evidence, so it reads as landed; an operator's clearance is a person's decision and stands.
+    const revokedEffect: AeepRevokedEffect | undefined = !revoked || !started ? undefined
+      : row.outcome === 'cleared-by-operator' ? row.outcome
+        : row.dispatch_pr_binding_hash !== null ? 'landed-and-bound' : row.outcome ?? 'effect-may-be-in-flight';
+    return { dispatchKey: row.dispatch_key, payloadSha256: row.dispatch_payload_hash, jobId: row.id, state: row.state,
+      ...(row.dispatch_pr_number === null ? {} : { pullRequestNumber: row.dispatch_pr_number }),
+      ...(revokedEffect === undefined ? {} : { revokedEffect }) };
+  }
+
+  /** The repair job's closing record for a revoked key (issue #105). The first record for a pull request stands. */
+  recordAeepRepairClose(key: string, pullRequestNumber: number, listedAtMs: number, closedAtMs: number): void {
+    if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1 ||
+        !Number.isSafeInteger(listedAtMs) || !Number.isSafeInteger(closedAtMs) || closedAtMs < listedAtMs) throw new Error('Invalid repair close record');
+    this.db.prepare('INSERT OR IGNORE INTO aeep_repair_close (dispatch_key, pull_request_number, listed_at_ms, closed_at_ms) VALUES (?, ?, ?, ?)')
+      .run(key, pullRequestNumber, listedAtMs, closedAtMs);
+  }
+
+  /** The hold a revoked, started attempt leaves, read inside the caller's transaction. */
+  private aeepHold(row: { dispatch_task_hash: string | null; dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null; started_at_ms: number | null }):
+    'not-revoked' | 'nothing-started' | undefined {
+    if (row.dispatch_task_hash === null || row.dispatch_fence === null || this.fenceStatus(row.dispatch_task_hash, row.dispatch_fence) !== 'revoked') return 'not-revoked';
+    if (row.dispatch_pr_attempt_hash === null && row.started_at_ms === null) return 'nothing-started';
+    return undefined;
+  }
+
+  /**
+   * Settles a reassignment hold from evidence, in one immediate transaction (issue #105). The key must be revoked, an
+   * attempt must have started, nothing may be bound, and the gateway's calls must have ended. The evidence must have
+   * been taken at or after the end; after a `deadline` or `failed` end, at least `quietMs` after it, because a request
+   * the gateway stopped waiting for may still be answered by the code host. The first settlement stands.
+   */
+  settleAeepEffect(key: string, evidence: AeepSettlementEvidence, nowMs: number, quietMs: number): AeepSettlementResult {
+    const observed = evidence.source === 'observer';
+    if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(nowMs) || !Number.isSafeInteger(quietMs) || quietMs < 0 ||
+        (observed ? !Number.isSafeInteger(evidence.observedAtMs) || evidence.observedAtMs > nowMs || !Array.isArray(evidence.pullRequests) ||
+          evidence.pullRequests.some(p => !Number.isSafeInteger(p?.number) || p.number < 1 || typeof p.open !== 'boolean') : evidence.source !== 'repair'))
+      throw new Error('Invalid settlement');
+    const refuse = (reason: AeepSettlementRefusal): AeepSettlementResult => ({ kind: 'refused', reason });
+    return this.db.transaction((): AeepSettlementResult => {
+      const settled = this.db.prepare<[string], { outcome: AeepSettlementOutcome }>('SELECT outcome FROM aeep_settlement WHERE dispatch_key = ?').get(key);
+      const row = this.db.prepare<[string], { dispatch_task_hash: string | null; dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null;
+        dispatch_pr_binding_hash: string | null; started_at_ms: number | null; ended_at_ms: number | null; end_reason: AeepEffectEndReason | null }>(
+        `SELECT j.dispatch_task_hash, j.dispatch_fence, j.dispatch_pr_attempt_hash, j.dispatch_pr_binding_hash, e.started_at_ms, e.ended_at_ms, e.end_reason
+         FROM job_ledger j LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key WHERE j.dispatch_key = ?`).get(key);
+      if (row === undefined) return refuse('unknown-key');
+      if (settled !== undefined) return { kind: 'already-settled', outcome: settled.outcome };
+      const hold = this.aeepHold(row);
+      if (hold !== undefined) return refuse(hold);
+      if (row.dispatch_pr_binding_hash !== null) return refuse('bound');
+      // A marker with no effect row has no start or end time, so no evidence can be dated after it: only a person settles it.
+      if (row.started_at_ms === null || row.ended_at_ms === null) return refuse('in-flight');
+      const earliest = row.ended_at_ms + (row.end_reason === 'deadline' || row.end_reason === 'failed' ? quietMs : 0);
+      let outcome: AeepSettlementOutcome;
+      let evidenceAtMs: number;
+      if (evidence.source === 'observer') {
+        if (evidence.observedAtMs < earliest) return refuse('evidence-too-early');
+        if (evidence.pullRequests.some(p => p.open)) return refuse('pull-request-open');
+        const closedByRepair = this.db.prepare<[string, number], { n: number }>('SELECT COUNT(*) AS n FROM aeep_repair_close WHERE dispatch_key = ? AND pull_request_number = ?');
+        if (evidence.pullRequests.some(p => closedByRepair.get(key, p.number)?.n !== 1)) return refuse('closed-elsewhere');
+        outcome = evidence.pullRequests.length === 0 ? 'did-not-land' : 'closed-by-repair';
+        evidenceAtMs = evidence.observedAtMs;
+      } else {
+        const records = this.db.prepare<[string], { listed_at_ms: number }>('SELECT listed_at_ms FROM aeep_repair_close WHERE dispatch_key = ? ORDER BY listed_at_ms DESC').all(key);
+        const latest = records[0];
+        if (latest === undefined) return refuse('no-evidence');
+        if (latest.listed_at_ms < earliest) return refuse('evidence-too-early');
+        outcome = 'closed-by-repair';
+        evidenceAtMs = latest.listed_at_ms;
+      }
+      this.db.prepare('INSERT INTO aeep_settlement (dispatch_key, outcome, evidence, evidence_at_ms, settled_at_ms, operator, reason) VALUES (?, ?, ?, ?, ?, NULL, NULL)')
+        .run(key, outcome, evidence.source, evidenceAtMs, nowMs);
+      return { kind: 'settled', outcome };
+    }).immediate();
+  }
+
+  /**
+   * An operator clears a reassignment hold, with who and why, in one immediate transaction (issue #105). The caller must
+   * have authenticated the operator. Refused while the gateway's calls are open and younger than `windowMs`, because
+   * they may still be running; an open row older than that belongs to a process that stopped. The first settlement stands.
+   */
+  clearAeepHold(jobId: string, operator: string, reason: string, nowMs: number, windowMs: number): AeepHoldClearResult {
+    if (typeof jobId !== 'string' || !jobId.trim() || jobId.length > 256 || typeof operator !== 'string' || !AEEP_OPERATOR_ID.test(operator) ||
+        typeof reason !== 'string' || !reason.trim() || reason.length > MAX_CLEAR_REASON_CHARS || !Number.isSafeInteger(nowMs) || !Number.isSafeInteger(windowMs) || windowMs < 0)
+      throw new Error('Invalid hold clearance');
+    return this.db.transaction((): AeepHoldClearResult => {
+      const row = this.db.prepare<[string], { dispatch_key: string; dispatch_task_hash: string | null; dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null;
+        started_at_ms: number | null; ended_at_ms: number | null }>(
+        `SELECT j.dispatch_key, j.dispatch_task_hash, j.dispatch_fence, j.dispatch_pr_attempt_hash, e.started_at_ms, e.ended_at_ms
+         FROM job_ledger j LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key WHERE j.id = ? AND j.dispatch_key IS NOT NULL`).get(jobId);
+      if (row === undefined) return { kind: 'refused', reason: 'unknown-job' };
+      const settled = this.db.prepare<[string], { outcome: AeepSettlementOutcome }>('SELECT outcome FROM aeep_settlement WHERE dispatch_key = ?').get(row.dispatch_key);
+      if (settled !== undefined) return { kind: 'already-settled', outcome: settled.outcome };
+      const hold = this.aeepHold(row);
+      if (hold !== undefined) return { kind: 'refused', reason: hold };
+      if (row.started_at_ms !== null && row.ended_at_ms === null && !(nowMs - row.started_at_ms >= windowMs)) return { kind: 'refused', reason: 'in-flight' };
+      this.db.prepare("INSERT INTO aeep_settlement (dispatch_key, outcome, evidence, evidence_at_ms, settled_at_ms, operator, reason) VALUES (?, 'cleared-by-operator', 'operator', ?, ?, ?, ?)")
+        .run(row.dispatch_key, nowMs, nowMs, operator, redactGateText(reason.trim()).slice(0, MAX_CLEAR_REASON_CHARS));
+      return { kind: 'cleared', dispatchKey: row.dispatch_key, clearedAtMs: nowMs };
+    }).immediate();
+  }
+
+  /** Inspection read of a settled hold: the outcome, its evidence and, for an operator clearance, who and why. */
+  readAeepSettlement(key: string): AeepSettlementRecord | undefined {
+    const row = this.db.prepare<[string], { outcome: AeepSettlementOutcome; evidence: AeepSettlementRecord['evidence']; evidence_at_ms: number; settled_at_ms: number;
+      operator: string | null; reason: string | null }>(
+      'SELECT outcome, evidence, evidence_at_ms, settled_at_ms, operator, reason FROM aeep_settlement WHERE dispatch_key = ?').get(key);
+    return row === undefined ? undefined : { outcome: row.outcome, evidence: row.evidence, evidenceAtMs: row.evidence_at_ms, settledAtMs: row.settled_at_ms,
+      ...(row.operator === null ? {} : { operator: row.operator }), ...(row.reason === null ? {} : { reason: row.reason }) };
   }
 
   /**

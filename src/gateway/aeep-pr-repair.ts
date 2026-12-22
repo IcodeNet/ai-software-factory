@@ -586,6 +586,10 @@ export interface AeepRepairJobDeps {
   approvedHeadSha?: (key: string) => Promise<string | undefined>;
   /** Prunes old spent nonces and settled claims at the start of each run, using `nowMs`. */
   housekeeping?: AeepRepairHousekeeping;
+  /** The closing record for a revoked key: called after a confirmed `revoked-or-cancelled` close when this run's listing,
+   * taken at `listedAtMs`, showed no other open pull request on that head. It is the repair job's evidence that settles a
+   * reassignment hold (issue #105). A failure is ignored: the hold stays, which is the safe side. */
+  closeRecords?: { record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<void> };
 }
 
 export interface AeepRepairRunResult {
@@ -624,7 +628,9 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
   const empty = (outcome: AeepRepairRunResult['outcome']): AeepRepairRunResult =>
     ({ outcome, plan: emptyPlan, reconciled, closed: [], skipped: [], flagged: [], failed: [], ...(pruned === undefined ? {} : { pruned }) });
   let pullRequests: readonly AeepRepairPullRequest[];
-  try { pullRequests = await deps.pullRequests.listOpenAeepPullRequests(); } catch { return empty('listing-failed'); }
+  let listedAtMs: number;
+  // Read before the listing starts, so the record can only say the listing is older than it is.
+  try { listedAtMs = deps.nowMs(); pullRequests = await deps.pullRequests.listOpenAeepPullRequests(); } catch { return empty('listing-failed'); }
   let ledger: AeepRepairLedgerSnapshot;
   try { ledger = await deps.ledger.read(); } catch { ledger = { ok: false }; }
   const plan = planAeepPrRepair(ledger, pullRequests, { ...deps.policy, nowMs: deps.nowMs(), reconciledKeys: looked });
@@ -698,6 +704,11 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
         continue;
       }
       result.closed.push(action.number);
+      const key = action.key;
+      if (action.reason === 'revoked-or-cancelled' && key !== undefined && deps.closeRecords !== undefined &&
+          pullRequests.every(p => p.number === action.number || p.head.ref !== 'aeep/' + key)) {
+        await deps.closeRecords.record(key, action.number, listedAtMs).catch(() => undefined);
+      }
     } catch { result.failed.push(action.number); }
   }
   if (deps.branches !== undefined && !stopped()) {

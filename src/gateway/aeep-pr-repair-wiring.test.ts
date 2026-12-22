@@ -7,6 +7,7 @@ import { AEEP_CLOSE_CLAIM_RETENTION_MS, AEEP_HOUSEKEEPING_MAX_PRUNE_PER_RUN, AEE
 import { AEEP_REVOCATION_MAX_SKEW_MS } from './aeep-pr-gateway';
 import { createAeepRepairReconciler, createLedgerCloseClaims, createLedgerHousekeeping, createLedgerRepairReader, createTickScheduler, wireAeepRepair } from './aeep-pr-repair-wiring';
 import type { RemoteBranchPort } from '../ports/vcs';
+import { HOLD_END_MS, HOLD_HEAD, HOLD_JOB, makeHeldLedger } from './__mocks__/makeMockAeepHold.mock';
 
 /** A ledger stand-in that lists the given jobs and grants every claim, so a test can reach the close. */
 function grantingLedger(jobs: AeepRepairJobView[] = []) {
@@ -303,5 +304,25 @@ describe('AEEP repair wiring: housekeeping and stray branches', () => {
     await wired.tick();
     expect(warn).toHaveBeenCalledWith({}, 'AEEP repair could not list branches, so it removed none this run');
     wired.stop();
+  });
+});
+
+describe('AEEP repair wiring: the closing record settles a reassignment hold (issue #105)', () => {
+  it('should close the stray of a revoked key, record it and report closed-by-repair on the status read', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      const stray = { number: 7, state: 'open', draft: true, headSha: HOLD_HEAD, author: { id: 9001, type: 'Bot', login: 'widgets-gateway[bot]' },
+        base: { ref: 'main', repositoryId: 123, repository: REPO }, head: { ref: `aeep/${dispatch.key}`, repositoryId: 123, repository: REPO } };
+      const close = vi.fn(async () => 'closed' as const);
+      const wired = wireAeepRepair({ enabled: true, ledger, sink: { close, reopen: async () => true, flag: async () => undefined },
+        reconcileSource: { pending: async () => [], reconcile: async () => 'unresolved' as const }, pullRequests: { listOpenAeepPullRequests: async () => [stray] },
+        policy: { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 }, tickEveryMs: CHECK_EVERY_MS,
+        nowMs: () => HOLD_END_MS + 1_000, logger: { warn: vi.fn() } });
+      await wired.tick();
+      wired.stop();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'closed-by-repair', evidence: 'repair', evidenceAtMs: HOLD_END_MS + 1_000, settledAtMs: HOLD_END_MS + 1_000 });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('closed-by-repair');
+    } finally { ledger.close(); }
   });
 });

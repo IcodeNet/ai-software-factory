@@ -897,3 +897,40 @@ describe('AEEP repair scheduling', () => {
     expect(s.timers[0]?.cancelled).toBe(true);
   });
 });
+
+describe('AEEP repair run: the closing record for a revoked key (issue #105)', () => {
+  const revoked = async () => ledgerOf({ key: keyA, state: 'revoked' });
+
+  it('should record a confirmed revoked close with the time taken before the listing', async () => {
+    const { sink } = fakeSink();
+    const record = vi.fn(async () => undefined);
+    let t = now;
+    const d = deps({ sink, closeRecords: { record }, nowMs: () => t, pullRequests: { listOpenAeepPullRequests: async () => { t += 5_000; return [pr({ number: 7 })]; } } }, [], revoked);
+    expect((await runAeepPrRepair(d)).closed).toEqual([7]);
+    expect(record).toHaveBeenCalledWith(keyA, 7, now);
+  });
+
+  it('should not record when the listing showed another open pull request on the same head', async () => {
+    const { sink } = fakeSink();
+    const record = vi.fn(async () => undefined);
+    await runAeepPrRepair(deps({ sink, closeRecords: { record } }, [pr({ number: 7 }), foreign(8)], revoked));
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('should not record a close for another reason, a skipped close or a close that was reopened', async () => {
+    const record = vi.fn(async () => undefined);
+    await runAeepPrRepair(deps({ sink: fakeSink().sink, closeRecords: { record } }, [foreign(1, keyB)], async () => ledgerOf()));
+    await runAeepPrRepair(deps({ sink: fakeSink({ close: async () => 'skipped-changed' }).sink, closeRecords: { record } }, [pr({ number: 7 })], revoked));
+    let reads = 0;
+    const boundAfter = async () => (++reads >= 3 ? ledgerOf({ key: keyA, state: 'revoked', boundPullRequestNumber: 7 }) : ledgerOf({ key: keyA, state: 'revoked' }));
+    await runAeepPrRepair(deps({ sink: fakeSink().sink, closeRecords: { record } }, [pr({ number: 7 })], boundAfter));
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('should still count the close when the record cannot be written', async () => {
+    const record = vi.fn(async () => { throw new Error('database is locked'); });
+    const r = await runAeepPrRepair(deps({ sink: fakeSink().sink, closeRecords: { record } }, [pr({ number: 7 })], revoked));
+    expect(r.closed).toEqual([7]);
+    expect(r.failed).toEqual([]);
+  });
+});

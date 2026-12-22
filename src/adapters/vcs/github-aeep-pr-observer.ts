@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { AeepPrObserver, ObservedPullRequest } from '../../gateway/aeep-pr-binding';
+import type { AeepSettlementObserver } from '../../gateway/aeep-settlement';
 import type { CommandRunner } from '../../lib/run-command';
 import { cliEnv } from '../../vcs/pull-request';
 
@@ -30,9 +31,7 @@ export interface GitHubAeepObserverSettings {
   timeoutMs: number;
 }
 
-/** One pinned read-only provider adapter. Credential issuance and host integrity are embedding responsibilities. */
-export function createGitHubAeepPrObserver(settings: GitHubAeepObserverSettings, runner: CommandRunner,
-  env: NodeJS.ProcessEnv = process.env): AeepPrObserver {
+function checkSettings(settings: GitHubAeepObserverSettings): void {
   if (!slug.test(settings.repository) || settings.repository.split('/').some(s => s === '.' || s === '..') ||
       settings.repository.length > 200 || !Number.isSafeInteger(settings.repositoryId) || settings.repositoryId < 1 ||
       !Number.isSafeInteger(settings.gatewayAuthorId) || settings.gatewayAuthorId < 1 ||
@@ -40,6 +39,12 @@ export function createGitHubAeepPrObserver(settings: GitHubAeepObserverSettings,
       !path.isAbsolute(settings.trustedDirectory) || typeof settings.token !== 'string' || !settings.token.trim() ||
       !Number.isSafeInteger(settings.timeoutMs) || settings.timeoutMs < 1 || settings.timeoutMs > 30_000)
     throw new Error('Invalid PR observation configuration');
+}
+
+/** One pinned read-only provider adapter. Credential issuance and host integrity are embedding responsibilities. */
+export function createGitHubAeepPrObserver(settings: GitHubAeepObserverSettings, runner: CommandRunner,
+  env: NodeJS.ProcessEnv = process.env): AeepPrObserver {
+  checkSettings(settings);
   const scope = Object.freeze({ ...settings });
   const childEnv = Object.freeze({ ...cliEnv({ provider: 'github', token: scope.token }, env),
     GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' });
@@ -76,6 +81,38 @@ export function createGitHubAeepPrObserver(settings: GitHubAeepObserverSettings,
             pr.base.ref !== scope.baseBranch || pr.head.ref !== branch || pr.base.sha === pr.head.sha) return undefined;
         return { repository: scope.repository, headRepository: scope.repository, headRef,
           baseSha: pr.base.sha, headSha: pr.head.sha, number: pr.number };
+      } catch { return 'unreadable'; }
+    },
+  };
+}
+
+/** Cheap fields only: a settlement read needs the number and whether the pull request is still open. */
+const settlementEntry = z.object({ number: positive, state: z.enum(['open', 'closed']) });
+
+/**
+ * The read-only settlement read (issue #105): every pull request in any state whose head is `<owner>:aeep/<key>`, by
+ * any author and onto any base, so a closed one is seen too. One page of at most 10; a full page, a failed request or
+ * an entry that does not parse is `'unreadable'`, never "found nothing", so a hold is settled only on a complete list.
+ */
+export function createGitHubAeepSettlementObserver(settings: GitHubAeepObserverSettings, runner: CommandRunner,
+  env: NodeJS.ProcessEnv = process.env): AeepSettlementObserver {
+  checkSettings(settings);
+  const scope = Object.freeze({ ...settings });
+  const childEnv = Object.freeze({ ...cliEnv({ provider: 'github', token: scope.token }, env),
+    GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' });
+  return {
+    async listForSettlement(repository, headRef, signal) {
+      if (signal?.aborted || repository !== scope.repository || !ref.test(headRef)) return 'unreadable';
+      const owner = scope.repository.split('/')[0];
+      const endpoint = 'repos/' + scope.repository + '/pulls?state=all&per_page=' + maxObservations +
+        '&head=' + encodeURIComponent(owner + ':' + headRef.slice('refs/heads/'.length));
+      try {
+        const response = await runner('gh', ['api', '--hostname', 'github.com', '--method', 'GET', endpoint],
+          { cwd: scope.trustedDirectory, timeoutMs: scope.timeoutMs, env: childEnv });
+        if (response.exitCode !== 0 || signal?.aborted || response.stdout.length > 1_000_000) return 'unreadable';
+        const parsed = z.array(settlementEntry).safeParse(JSON.parse(response.stdout));
+        if (!parsed.success || parsed.data.length >= maxObservations) return 'unreadable';
+        return parsed.data.map(p => ({ number: p.number, open: p.state === 'open' }));
       } catch { return 'unreadable'; }
     },
   };

@@ -49,7 +49,7 @@ The guarantee is therefore: **no new effect starts after a revocation is acknowl
 
 ## Consequences
 
-- **A reassignment hold can stay set.** When an attempt has recorded "started" and its fence is then revoked, the revocation's acknowledgement says that an effect may be in flight, and lookup and status show no binding. Neither the lookup route nor the status route can report that the effect definitely did not land, or that repair removed it, so waiting or repeating the reads does not clear the hold. Clearing it needs an operator recovery step (owed, [issue #105, "AEEP PR gateway: what must exist before the switch is turned on"](https://github.com/IcodeNet/ai-software-factory/issues/105)). Until then a person clears it.
+- **A reassignment hold is settled from evidence or by a person.** When an attempt has recorded "started" and its fence is then revoked, the revocation's acknowledgement says that an effect may be in flight. The lookup and status reads now carry `revokedEffect`: `effect-may-be-in-flight` until the hold is settled, then `did-not-land` or `closed-by-repair` when the ledger recorded the read-only observer's settlement read or the repair job's closing record, or `cleared-by-operator` when a person cleared it with `npm run factory -- aeep clear-hold` and a reason. A pull request bound to the revoked key reads as `landed-and-bound`, and the hold stands. The settlement is one immediate SQLite transaction, like the start, and the first one is never overwritten ([the gateway page](../architecture/aeep-pr-gateway.md#reassignment-hold-settlement-and-operator-recovery)). The recovery route is not mounted yet and the observer's settlement read has no caller yet, so until both are wired a hold that the repair job's record does not settle stays set ([issue #105, "AEEP PR gateway: what must exist before the switch is turned on"](https://github.com/IcodeNet/ai-software-factory/issues/105)).
 
 - The issue's bar is met where it can be met, in the ledger transaction, and the rest is stated plainly as not atomic. No later change can describe the code host's refusals as the control.
 - AEEP reads every answer other than `denied` and `blocked` as "do not resend". It settles the outcome by the read-only lookup, never by sending again.
@@ -59,6 +59,7 @@ The guarantee is therefore: **no new effect starts after a revocation is acknowl
 ## Where it lives in code
 
 - `src/ledger/job-ledger.ts`: `startAeepPrEffect`, `readAeepFence`, `revokeAeepFence`, `bindAeepPullRequest`.
+- `src/ledger/job-ledger.ts` and `src/gateway/aeep-settlement.ts`: `settleAeepEffect` and `clearAeepHold`, the settlement of a reassignment hold.
 - `src/gateway/aeep-pr-gateway.ts`: `AeepPrGateway.attempt`, the per-call checks and the deadline.
 - `src/gateway/aeep-pr-entry.ts`: the explicit `blocked` path when the switch is off.
 - `src/adapters/vcs/github-aeep-pr-effect.ts`: the four calls, with the head branch named from the key.

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { AEEP_MAX_FENCE, type AeepDispatchReceipt, type AeepReservation, type AeepDispatchIdentity } from '../ledger/job-ledger';
+import { AEEP_MAX_FENCE, type AeepDispatchReceipt, type AeepRevokedEffect, type AeepReservation, type AeepDispatchIdentity } from '../ledger/job-ledger';
 import type { WorkItem } from '../ports/work-item';
 
 // Wire contract v1: canonical property order and hashing must match AEEP.
@@ -101,6 +101,7 @@ export interface AeepReceiptLedger {
 export type ReserveResult = AeepReservation | { kind: 'denied' | 'invalid' | 'unavailable' };
 export type ReadResult = { kind: 'observed'; receipt: AeepDispatchReceipt } | { kind: 'denied' | 'invalid' | 'unavailable' | 'not-found' };
 
+const REVOKED_EFFECTS: ReadonlySet<AeepRevokedEffect> = new Set(['effect-may-be-in-flight', 'landed-and-bound', 'did-not-land', 'closed-by-repair', 'cleared-by-operator']);
 function cleanReceipt(receipt: AeepDispatchReceipt): AeepDispatchReceipt | undefined {
   if (!receipt || !/^[a-f0-9]{64}$/.test(receipt.dispatchKey) ||
       !/^[a-f0-9]{64}$/.test(receipt.payloadSha256) ||
@@ -108,8 +109,10 @@ function cleanReceipt(receipt: AeepDispatchReceipt): AeepDispatchReceipt | undef
       receipt.state !== 'quarantined') return undefined;
   const number = receipt.pullRequestNumber;
   if (number !== undefined && !(Number.isSafeInteger(number) && number >= 1)) return undefined;
+  const revokedEffect = receipt.revokedEffect;
+  if (revokedEffect !== undefined && !REVOKED_EFFECTS.has(revokedEffect)) return undefined;
   return { dispatchKey: receipt.dispatchKey, payloadSha256: receipt.payloadSha256, jobId: receipt.jobId, state: receipt.state,
-    ...(number === undefined ? {} : { pullRequestNumber: number }) };
+    ...(number === undefined ? {} : { pullRequestNumber: number }), ...(revokedEffect === undefined ? {} : { revokedEffect }) };
 }
 
 /** Inert reservation receiver only. No queueing or worker effects.
