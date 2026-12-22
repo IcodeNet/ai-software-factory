@@ -10,8 +10,32 @@ ALLOWLIST=".agents/hooks/secret-allowlist.txt"
 TOKEN_PATTERN='(-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})'
 BEARER_PATTERN='[Bb]earer [A-Za-z0-9._~+/=-]{20,}'
 ASSIGN_PATTERN='(^|[^A-Za-z])(api[_-]?key|secret|token|password|passwd|pat)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9._~+/=-]{20,}'
+# In a source-code file (.ts, .tsx, .js, .mjs, .cjs) an unquoted value that is a name or a dotted property path
+# (token: host.credentials.observer) is code, not a value. In any other file (YAML, shell, .npmrc, .properties)
+# an unquoted value is the literal secret, so this exemption does not apply there.
+CODE_REFERENCE='^[^A-Za-z]?(api[_-]?key|secret|token|password|passwd|pat)["'"'"']?[[:space:]]*[:=][[:space:]]*[A-Za-z][A-Za-z0-9_$.]*$'
+# ...unless part of it looks random: 16 or more letters and digits in a row, with at least two digits.
+RANDOM_RUN='[A-Za-z0-9]{16,}'
 # Obvious test values are not secrets.
 SAFE_VALUES='test-|example|fake|placeholder|should-not-leak|changeme|<'
+
+# Prints the numbers of lines that assign a value to a key name, skipping lines that hold an obvious test value
+# and, in source-code files only, lines where every assignment is a code reference.
+# $1 is the file content; $2 is "code" for a source-code file, anything else otherwise.
+assign_lines() {
+  code_file=$2
+  printf '%s\n' "$1" | grep -niE -e "$ASSIGN_PATTERN" 2>/dev/null | grep -viE -e "$SAFE_VALUES" | while IFS= read -r numbered; do
+    printf '%s\n' "${numbered#*:}" | grep -oiE -e "$ASSIGN_PATTERN" | while IFS= read -r text; do
+      if [ "$code_file" = code ] && printf '%s\n' "$text" | grep -qiE -e "$CODE_REFERENCE" && ! looks_random "$text"; then continue; fi
+      echo "${numbered%%:*}"
+      break
+    done
+  done
+}
+
+looks_random() {
+  printf '%s\n' "$1" | grep -oE -e "$RANDOM_RUN" | grep -qE '[0-9].*[0-9]'
+}
 
 is_allowed() {
   [ -f "$ALLOWLIST" ] || return 1
@@ -32,9 +56,12 @@ for file in $files; do
   esac
   if is_allowed "$file"; then continue; fi
   content=$(git show ":$file" 2>/dev/null) || continue
+  case "$file" in
+    *.ts|*.tsx|*.js|*.mjs|*.cjs) kind=code ;;
+    *) kind=other ;;
+  esac
   hits=$(printf '%s\n' "$content" | grep -nE -e "$TOKEN_PATTERN" -e "$BEARER_PATTERN" 2>/dev/null)
-  assigns=$(printf '%s\n' "$content" | grep -niE -e "$ASSIGN_PATTERN" 2>/dev/null | grep -viE -e "$SAFE_VALUES")
-  for hit in $(printf '%s\n%s\n' "$hits" | cut -d: -f1 | sort -un) $(printf '%s\n' "$assigns" | cut -d: -f1 | sort -un); do
+  for hit in $( (printf '%s\n' "$hits" | cut -d: -f1; assign_lines "$content" "$kind") | sort -un); do
     [ -n "$hit" ] || continue
     echo "secret-scan: BLOCKED $file:$hit looks like a secret."
     found=1

@@ -75,6 +75,6 @@ GATEWAY_URL (default `http://127.0.0.1:3000`), read from the shell or the settin
 
 The server has been tested with the protocol library's own client and with raw messages, in both versions. It has not yet been run by Claude Code or Claude Desktop with a note of what each sends first. If an app cannot connect, tell the team which app and version it is. The check list and the reasons are in [the audit](../architecture/mcp-spec-audit.md).
 
-Upgrades of the protocol library (`@modelcontextprotocol/server` and `@modelcontextprotocol/client`) are done by hand: Renovate, the bot that opens dependency-upgrade pull requests, is turned off in `renovate.json`.
+Upgrades of the protocol library (`@modelcontextprotocol/server` and `@modelcontextprotocol/client`) come from Renovate, the bot that opens dependency-upgrade pull requests (`renovate.json`). It runs before 06:00 on Mondays, UK time, groups minor and patch updates into one pull request, keeps at most 3 open at once, and opens security updates at any time. Each pull request is reviewed and must pass the checks before it is merged; a protocol upgrade also needs the client tests above to pass.
 
 Technical records: [ADR 0133](../decisions/0133-read-only-factory-mcp-server.md) (the server) and [ADR 0142](../decisions/0142-mcp-protocol-revision-2026-07-28.md) (serving both protocol versions).

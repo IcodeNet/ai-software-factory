@@ -16,6 +16,7 @@ The gateway pushes code with repository tokens. A moved tag on a base image or a
 ## Consequences
 
 - Updates are manual: re-run the inspect and API commands, then change the digest or SHA and its comment together. Renovate is currently disabled in `renovate.json`.
+- **Update, 21 Dec 2026:** Renovate is now switched on (`renovate.json`, weekly before 06:00 on Mondays UK time). It proposes the digest and SHA bumps as pull requests, which are reviewed and must pass the checks before merging. The manual steps above still work for an urgent bump.
 - The image grows by a few tens of kilobytes.
 
 ## Where it lives in code
