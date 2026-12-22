@@ -821,7 +821,8 @@ export class SqliteJobLedger implements JobLedgerPort {
    * a pull request bound after the clearance is not caught here (it is still flagged `bound-but-revoked`). Today only the
    * reconcile step binds, and only on keys that are not revoked, so this needs a revocation, a clearance and a bind in one
    * repair run. Closing it is owed before the switch is turned on: store the clearance count at bind time, as
-   * `cleared_before` does, and leave the bound one out only when no clearance was made after the binding. */
+   * `cleared_before` does, and leave the bound one out only when a clearance was made after the binding (the clearance
+   * count now is higher than the one stored at bind time). */
   private contradictsAeepSettlement(key: string, settled: { outcome: AeepSettlementOutcome; evidence_at_ms: number }, view: AeepHoldView, boundNumber: number | null,
     evidence: Pick<AeepSettlementEvidence, 'observedAtMs' | 'pullRequests'>): boolean {
     if (view.clearedAtMs !== undefined) return evidence.observedAtMs > view.clearedAtMs && evidence.pullRequests.some(p => p.open && p.number !== boundNumber);
