@@ -323,6 +323,13 @@ const SCHEMA = `
     cleared_at_ms INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS aeep_hold_clearance_key ON aeep_hold_clearance (dispatch_key);
+  -- The settlement record and its later evidence are append-only in the database too, as gate_audit is (src/gate/sqlite-gate-store.ts).
+  CREATE TRIGGER IF NOT EXISTS aeep_settlement_no_update BEFORE UPDATE ON aeep_settlement BEGIN SELECT RAISE(ABORT, 'aeep_settlement is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS aeep_settlement_no_delete BEFORE DELETE ON aeep_settlement BEGIN SELECT RAISE(ABORT, 'aeep_settlement is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS aeep_settlement_contradiction_no_update BEFORE UPDATE ON aeep_settlement_contradiction BEGIN SELECT RAISE(ABORT, 'aeep_settlement_contradiction is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS aeep_settlement_contradiction_no_delete BEFORE DELETE ON aeep_settlement_contradiction BEGIN SELECT RAISE(ABORT, 'aeep_settlement_contradiction is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS aeep_hold_clearance_no_update BEFORE UPDATE ON aeep_hold_clearance BEGIN SELECT RAISE(ABORT, 'aeep_hold_clearance is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS aeep_hold_clearance_no_delete BEFORE DELETE ON aeep_hold_clearance BEGIN SELECT RAISE(ABORT, 'aeep_hold_clearance is append-only'); END;
 `;
 
 /** Held rows with no newer row for the same key; the inner lookup uses `job_ledger_key`. Exported so a test can read its query plan. */
@@ -809,8 +816,12 @@ export class SqliteJobLedger implements JobLedgerPort {
   /** Whether later evidence contradicts a settlement. Any pull request on the head contradicts `did-not-land`, whenever
    * it was listed; an open one, or one the repair job did not close, contradicts `closed-by-repair` only when listed at
    * or after that settlement's own list. Once a person has cleared the hold, only an open pull request listed after the
-   * latest clearance contradicts it, other than the one bound to the key: the closed ones, the bound one and anything
-   * listed earlier were there for the person to see. */
+   * latest clearance contradicts it, other than the one bound to the key: the closed ones and anything listed earlier
+   * were there for the person to see. The bound one is left out whenever it was bound, because no binding time is stored:
+   * a pull request bound after the clearance is not caught here (it is still flagged `bound-but-revoked`). Today only the
+   * reconcile step binds, and only on keys that are not revoked, so this needs a revocation, a clearance and a bind in one
+   * repair run. Closing it is owed before the switch is turned on: store the clearance count at bind time, as
+   * `cleared_before` does, and leave the bound one out only when no clearance was made after the binding. */
   private contradictsAeepSettlement(key: string, settled: { outcome: AeepSettlementOutcome; evidence_at_ms: number }, view: AeepHoldView, boundNumber: number | null,
     evidence: Pick<AeepSettlementEvidence, 'observedAtMs' | 'pullRequests'>): boolean {
     if (view.clearedAtMs !== undefined) return evidence.observedAtMs > view.clearedAtMs && evidence.pullRequests.some(p => p.open && p.number !== boundNumber);

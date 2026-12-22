@@ -9,7 +9,7 @@ import { makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
 import { formatText } from '../format';
 import { runCli } from '../run';
 import { UsageError } from '../types';
-import { aeepClearHoldCommand } from './aeep';
+import { aeepClearHoldCommand, explainOutcome } from './aeep';
 
 const TOKEN = 'test-operator-token-0001';
 const AT = HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS;
@@ -34,7 +34,7 @@ describe('aeep clear-hold against the recovery route', () => {
     const gw = await gateway(TOKEN);
     const result = await aeepClearHoldCommand(makeMockCliContext({ env: { GATEWAY_URL: gw.url, AEEP_OPERATOR_TOKEN: TOKEN } }), OPTIONS);
     expect(result).toEqual({ command: 'aeep clear-hold', exitCode: 0, data: { jobId: HOLD_JOB, operator: 'ops-amy', outcome: 'cleared', clearedAtMs: AT }, problems: [] });
-    expect(formatText(result)).toBe(`cleared the reassignment hold for job ${HOLD_JOB} as ops-amy; the status read now reports cleared-by-operator`);
+    expect(formatText(result)).toBe(`cleared the reassignment hold for job ${HOLD_JOB} as ops-amy; the status read now reports cleared-by-operator (a person cleared the hold, so AEEP may reassign)`);
     expect(gw.logger.info).toHaveBeenCalledTimes(1);
     expect(gw.ledger.readAeepSettlement(gw.dispatch.key)).toMatchObject({ outcome: 'cleared-by-operator', operator: 'ops-amy', reason: OPTIONS.reason, settledAtMs: AT });
     expect(gw.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('cleared-by-operator');
@@ -61,7 +61,7 @@ describe('aeep clear-hold against the recovery route', () => {
     const context = makeMockCliContext({ env: { GATEWAY_URL: gw.url, AEEP_OPERATOR_TOKEN: TOKEN } });
     await aeepClearHoldCommand(context, OPTIONS);
     const again = await aeepClearHoldCommand(context, { ...OPTIONS, reason: 'second try' });
-    expect(again).toMatchObject({ exitCode: 0, data: { outcome: 'already-settled', settledAs: 'cleared-by-operator' }, notes: [{ message: 'the hold was already settled as cleared-by-operator; nothing changed' }] });
+    expect(again).toMatchObject({ exitCode: 0, data: { outcome: 'already-settled', settledAs: 'cleared-by-operator' }, notes: [{ message: 'the hold was already settled as cleared-by-operator (a person cleared the hold, so AEEP may reassign); nothing changed' }] });
     expect(gw.ledger.readAeepSettlement(gw.dispatch.key)?.reason).toBe(OPTIONS.reason);
   });
 });
@@ -102,7 +102,7 @@ describe('aeep clear-hold checks before it sends anything', () => {
     const lost = vi.fn<typeof fetch>(async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); });
     const timedOut = await aeepClearHoldCommand(context, OPTIONS, lost);
     expect(timedOut.problems).toEqual([{ message: 'the gateway at http://127.0.0.1:3000 did not answer in time or the connection broke, so the outcome is unknown: the hold may have been cleared. Check the status before retrying',
-      fix: `npm run factory -- aeep clear-hold --job ${HOLD_JOB} --operator <your handle> --reason "<why>"   # safe to repeat: it answers "already settled as cleared-by-operator" if the clearance was recorded` }]);
+      fix: `npm run factory -- aeep clear-hold --job ${HOLD_JOB} --operator <your handle> --reason "<why>"   # safe to repeat: it answers "already settled as cleared-by-operator" (a person cleared the hold) if the clearance was recorded` }]);
     expect((await aeepClearHoldCommand(context, OPTIONS, json(503, { kind: 'unavailable' }))).problems[0]?.message)
       .toBe('the gateway answered 503 (unavailable), so the outcome is unknown: the hold may have been cleared. Check the status before retrying');
     expect((await aeepClearHoldCommand(context, OPTIONS, json(200, { surprise: true }))).problems[0]?.message)
@@ -114,5 +114,16 @@ describe('aeep clear-hold checks before it sends anything', () => {
     expect(result).toMatchObject({ exitCode: 2, problems: [{ message: 'aeep clear-hold needs --job, --operator and --reason' }] });
     const { result: other } = await runCli(['aeep', 'settle'], {}, makeMockCliContext().cwd);
     expect(other).toMatchObject({ exitCode: 2, problems: [{ message: 'unknown aeep command "settle"; use clear-hold' }] });
+  });
+});
+
+describe('explainOutcome', () => {
+  it('should keep each code and put its plain meaning beside it', () => {
+    expect(explainOutcome('landed-after-settlement')).toBe('landed-after-settlement (a pull request was seen on the key after it was settled or cleared, so the hold stands again until a person clears it)');
+    expect(explainOutcome('cleared-by-operator')).toBe('cleared-by-operator (a person cleared the hold, so AEEP may reassign)');
+  });
+
+  it('should print an unknown code as it is, cut to 80 characters', () => {
+    expect(explainOutcome('x'.repeat(100))).toBe('x'.repeat(80));
   });
 });

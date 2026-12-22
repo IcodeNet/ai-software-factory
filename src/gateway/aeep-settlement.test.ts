@@ -372,6 +372,16 @@ describe('AEEP repair closing record: settles only from a listing of the whole h
     } finally { ledger.close(); }
   });
 
+  it('should take the evidence time before the settlement read, so a slow read cannot make old evidence look new', async () => {
+    const { ledger, dispatch } = makeHeldLedger({ end: 'deadline' });
+    try {
+      let now = AFTER - 1;
+      const slow = { repository: 'example/widgets', observer: { listForSettlement: async () => { now += 60_000; return [{ number: 7, open: false }]; } } };
+      expect(await createLedgerCloseRecords(ledger, () => now, slow).record(dispatch.key, 7, AFTER - 2)).toEqual({ kind: 'refused', reason: 'evidence-too-early' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toBeUndefined();
+    } finally { ledger.close(); }
+  });
+
   it('should keep the record but settle nothing without a complete listing of the head', async () => {
     const without = makeHeldLedger();
     const unreadable = makeHeldLedger();
@@ -553,5 +563,69 @@ describe('AEEP settlement evidence after an operator clearance', () => {
         .toEqual({ kind: 'already-settled', outcome: 'cleared-by-operator' });
       expect(bound.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('cleared-by-operator');
     } finally { direct.ledger.close(); bound.ledger.close(); }
+  });
+});
+
+describe('AEEP settlement: a pull request bound after an operator clearance', () => {
+  // Known gap, owed before the switch is turned on (docs/architecture/aeep-pr-gateway.md, "Evidence after an operator clearance").
+  it.todo('should bring the hold back when a pull request bound after the clearance is later listed open');
+});
+
+describe('AEEP settlement: one contradiction row per return of the hold', () => {
+  it('should write one row while a pull request stays open across repeated repair runs, and one more only after a clearance', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS);
+      for (const run of [0, 1, 2]) {
+        const seenAt = AFTER + 10 + run * 10;
+        expect(ledger.recordAeepOpenObservation(dispatch.key, 9, seenAt, seenAt + 1)).toEqual({ kind: 'contradicts-settlement', outcome: 'did-not-land', jobId: HOLD_JOB });
+        expect(ledger.recordAeepRepairClose(dispatch.key, 9, seenAt, seenAt + 2)).toEqual({ kind: 'contradicts-settlement', outcome: 'did-not-land', jobId: HOLD_JOB });
+      }
+      const afterRuns = ledger.readAeepSettlement(dispatch.key);
+      expect(afterRuns?.contradiction).toEqual({ source: 'repair-listing', seenAtMs: AFTER + 10 });
+      expect(afterRuns?.laterContradictions).toBeUndefined();
+      ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'pull request 9 was closed by hand', AFTER + 100, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      for (const seenAt of [AFTER + 110, AFTER + 120]) ledger.recordAeepOpenObservation(dispatch.key, 9, seenAt, seenAt + 1);
+      expect(ledger.readAeepSettlement(dispatch.key)?.laterContradictions).toEqual([{ source: 'repair-listing', seenAtMs: AFTER + 110 }]);
+    } finally { ledger.close(); }
+  });
+});
+
+describe('AEEP settlement tables are append-only in the database', () => {
+  const TABLES = ['aeep_settlement', 'aeep_settlement_contradiction', 'aeep_hold_clearance'] as const;
+
+  it('should refuse any update or delete on the settlement, contradiction and clearance tables, and keep every row', () => {
+    const file = dbFile();
+    const held = makeHeldLedger({ file });
+    held.ledger.settleAeepEffect(held.dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS);
+    held.ledger.settleAeepEffect(held.dispatch.key, { source: 'observer', observedAtMs: AFTER + 2, pullRequests: [{ number: 9, open: true }] }, AFTER + 3, AEEP_SETTLEMENT_QUIET_MS);
+    held.ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'pull request 9 was closed by hand', AFTER + 4, AEEP_PR_UNRESOLVED_WINDOW_MS);
+    held.ledger.close();
+    const raw = new Database(file);
+    try {
+      for (const table of TABLES) {
+        expect(() => raw.prepare(`UPDATE ${table} SET dispatch_key = 'changed'`).run()).toThrow(`${table} is append-only`);
+        expect(() => raw.prepare(`DELETE FROM ${table}`).run()).toThrow(`${table} is append-only`);
+        expect(raw.prepare<[], { n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n).toBe(1);
+      }
+    } finally { raw.close(); }
+  });
+
+  it('should still let the ledger prune and purge with settlement rows present, and leave them in place', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS);
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 2, pullRequests: [{ number: 9, open: true }] }, AFTER + 3, AEEP_SETTLEMENT_QUIET_MS);
+      ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'pull request 9 was closed by hand', AFTER + 4, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      const before = ledger.readAeepSettlement(dispatch.key);
+      const later = AFTER + 365 * 24 * 60 * 60 * 1000;
+      expect(() => {
+        ledger.pruneAeepRevocationNonces(later, 1, 500);
+        ledger.pruneAeepCloseClaims(later, 1, 500);
+        ledger.purgeFinished(1);
+        ledger.purgeSteers(1);
+      }).not.toThrow();
+      expect(ledger.readAeepSettlement(dispatch.key)).toEqual(before);
+    } finally { ledger.close(); }
   });
 });

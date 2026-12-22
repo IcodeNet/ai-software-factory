@@ -31,6 +31,21 @@ const REFUSALS: Record<string, Problem> = {
   'in-flight': { message: 'the gateway\'s calls for this attempt may still be running (they started less than 10 minutes ago and have not ended)', fix: 'wait until 10 minutes after the attempt started, then run the same command again' },
 };
 
+/** What each settled outcome or status code means, in plain words; the command prints the code with its meaning beside it. */
+export const OUTCOME_MEANINGS: Record<string, string> = {
+  'did-not-land': 'evidence showed no pull request on the key, so AEEP may reassign',
+  'closed-by-repair': 'every pull request on the key was closed by the repair job, so AEEP may reassign',
+  'cleared-by-operator': 'a person cleared the hold, so AEEP may reassign',
+  'landed-and-bound': 'a pull request is bound to the revoked key, so the hold stands until a person clears it',
+  'landed-after-settlement': 'a pull request was seen on the key after it was settled or cleared, so the hold stands again until a person clears it',
+};
+
+/** The code with its plain meaning, such as "cleared-by-operator (a person cleared the hold, so AEEP may reassign)". */
+export function explainOutcome(code: string): string {
+  const meaning = OUTCOME_MEANINGS[code];
+  return meaning === undefined ? code.slice(0, 80) : `${code} (${meaning})`;
+}
+
 const answerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('cleared'), clearedAtMs: z.number() }),
   z.object({ kind: z.literal('already-settled'), outcome: z.string() }),
@@ -59,7 +74,7 @@ export async function aeepClearHoldCommand(context: CliContext, options: { job?:
   const data: AeepClearHoldData = { jobId: job, operator };
   const fail = (problem: Problem): CommandResult<AeepClearHoldData> => ({ command: 'aeep clear-hold', exitCode: 1, data, problems: [problem] });
   const unknown = (what: string): CommandResult<AeepClearHoldData> => fail({ message: `${what}, so the outcome is unknown: the hold may have been cleared. Check the status before retrying`,
-    fix: `npm run factory -- aeep clear-hold --job ${job} --operator <your handle> --reason "<why>"   # safe to repeat: it answers "already settled as cleared-by-operator" if the clearance was recorded` });
+    fix: `npm run factory -- aeep clear-hold --job ${job} --operator <your handle> --reason "<why>"   # safe to repeat: it answers "already settled as cleared-by-operator" (a person cleared the hold) if the clearance was recorded` });
   const raw = env.AEEP_OPERATOR_TOKEN?.trim();
   const token = raw === undefined || raw === '' || raw === 'none' ? undefined : raw;
   if (token === undefined) return fail({ message: 'AEEP_OPERATOR_TOKEN is not set in .env or this shell, so no hold can be cleared', fix: TOKEN_FIX });
@@ -78,7 +93,7 @@ export async function aeepClearHoldCommand(context: CliContext, options: { job?:
   if (response.status === 401) return fail({ message: 'the gateway refused the operator token (401); the hold is unchanged', fix: 'export the gateway\'s AEEP_OPERATOR_TOKEN in this shell or .env, then run the command again' });
   if (answer?.kind === 'cleared') return { command: 'aeep clear-hold', exitCode: 0, data: { ...data, outcome: 'cleared', clearedAtMs: answer.clearedAtMs }, problems: [] };
   if (answer?.kind === 'already-settled') return { command: 'aeep clear-hold', exitCode: 0, data: { ...data, outcome: 'already-settled', settledAs: answer.outcome }, problems: [],
-    notes: [{ message: `the hold was already settled as ${answer.outcome}; nothing changed`, fix: 'nothing to do; the status read reports it' }] };
+    notes: [{ message: `the hold was already settled as ${explainOutcome(answer.outcome)}; nothing changed`, fix: 'nothing to do; the status read reports it' }] };
   if (answer?.kind === 'refused') return fail(REFUSALS[answer.reason] ?? { message: `the gateway refused: ${answer.reason.slice(0, 80)}`, fix: 'read the gateway log for the job id' });
   if (response.status === 404) return fail({ message: 'the gateway does not serve the AEEP recovery route (404): AEEP_OPERATOR_TOKEN is not set where the gateway runs, or the route is not mounted', fix: TOKEN_FIX });
   if (answer?.kind === 'invalid') return fail({ message: `the gateway answered ${response.status} (invalid); the hold is unchanged`, fix: 'npm run factory -- doctor   # checks the setup and gives a fix for each problem' });
