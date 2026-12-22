@@ -24,8 +24,8 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 interface Child { process: ChildProcessWithoutNullStreams; lines: string[]; waitFor(line: (text: string) => boolean): Promise<string>; send(): void; exited: Promise<number | null> }
 
-function start(mode: 'claim' | 'hold', db: string, pr: number): Child {
-  const child = spawn(process.execPath, ['--import', 'tsx', CHILD, mode, db, KEY, String(pr), String(NOW_MS)], { cwd: ROOT, stdio: 'pipe' });
+function start(mode: 'claim' | 'hold' | 'start' | 'revoke', db: string, pr: number | string, key = KEY, env: Record<string, string> = {}): Child {
+  const child = spawn(process.execPath, ['--import', 'tsx', CHILD, mode, db, key, String(pr), String(NOW_MS)], { cwd: ROOT, stdio: 'pipe', env: { ...process.env, ...env } });
   const lines: string[] = [];
   const waiters: Array<{ match: (text: string) => boolean; resolve: (text: string) => void; reject: (error: Error) => void }> = [];
   let buffer = '';
@@ -87,6 +87,47 @@ describe('AEEP close claim across real processes', () => {
       expect(check.readAeepCloseClaim(KEY, 12)).toMatchObject({ generation: 1, state: 'held' });
       expect(check.readAeepCloseClaim(KEY, 13)).toBeUndefined();
       check.close();
+    } finally {
+      for (const child of children) child.process.kill();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+/**
+ * `startAeepPrEffect` must also take the write lock before it reads (`.immediate()`, ADR 0143). Here a second process
+ * revokes the task's fence while holding the lock. With the immediate lock the starting process waits, then sees the
+ * revocation and answers `fenced`. With a deferred transaction it reads the fence as current, then fails at its first
+ * write with "database is locked": no effect starts either way, but the answer is not the one the ADR promises.
+ */
+describe('AEEP pull-request effect start across real processes', () => {
+  it('should wait for the write lock and answer fenced, not throw, when another process revokes the fence', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-start-procs-'));
+    const db = path.join(dir, 'ledger.db');
+    const children: Child[] = [];
+    const taskHash = createHash('sha256').update(JSON.stringify(['aeep-task-v1', 'process-task'])).digest('hex');
+    try {
+      const setup = new SqliteJobLedger(db, { newId: () => 'job-1' });
+      setup.reserveAeepDispatch({ taskId: 'process-task', fence: 1, payloadSha256: 'a'.repeat(64), key: KEY });
+      setup.close();
+      const intent = { dispatchKey: KEY, payloadSha256: 'a'.repeat(64), jobId: 'job-1', repository: 'example/widgets', baseSha: 'b'.repeat(40), headSha: 'c'.repeat(40) };
+
+      const starter = start('start', db, 'process-task', KEY, { AEEP_START_INTENT: JSON.stringify(intent) });
+      children.push(starter);
+      await starter.waitFor(l => l === 'ready');
+      const revoker = start('revoke', db, '_', taskHash);
+      children.push(revoker);
+      await revoker.waitFor(l => l === 'locked');
+
+      starter.send();
+      await starter.waitFor(l => l === 'calling');
+      await new Promise(resolve => setTimeout(resolve, 500));
+      revoker.send();
+      await revoker.waitFor(l => l === 'committed');
+
+      const answer = JSON.parse(await starter.waitFor(l => l.startsWith('{'))) as unknown;
+      expect(answer).toEqual({ answer: 'fenced' });
+      expect(await Promise.all([starter.exited, revoker.exited])).toEqual([0, 0]);
     } finally {
       for (const child of children) child.process.kill();
       fs.rmSync(dir, { recursive: true, force: true });

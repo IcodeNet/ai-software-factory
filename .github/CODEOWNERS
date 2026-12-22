@@ -1,0 +1,9 @@
+# Who reviews what. A change to a path below asks the listed owner to review it.
+# The iCode team works through the IcodeNet account.
+
+*                 @IcodeNet
+# The lines below repeat the default today; they mark where to add a second owner later.
+/src/gateway/     @IcodeNet
+/src/adapters/    @IcodeNet
+/.github/         @IcodeNet
+/SECURITY.md      @IcodeNet

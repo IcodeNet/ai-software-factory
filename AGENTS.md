@@ -27,7 +27,7 @@ npm run standins           # local fake ticket sender, tracker and agent, for te
 
 Other offline samples: `sample:events`, `sample:workflow`, `sample:chain`, `sample:defect`, `sample:risk`. Also `cost:report` and `audit:export`.
 
-Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && npm run lint && npm test && npm run sample:ticket && npm run replay:golden` before you commit; the CI job runs the last two, and a change to what blocks a ticket can break them without breaking a unit test. Run `sh .agents/hooks/secret-scan.sh`, `vendor-name-check.sh` and `docs-sync-check.sh` too.
+Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && npm run lint && npm test && npm run sample:ticket && npm run replay:golden` before you commit; the CI job runs the last two, and a change to what blocks a ticket can break them without breaking a unit test. Run `sh .agents/hooks/secret-scan.sh`, `vendor-name-check.sh` and `docs-sync-check.sh` too. After changing the secret scan, run `sh .agents/hooks/secret-scan.test.sh`.
 
 ## Where to look
 
@@ -64,7 +64,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | A human gate | `docs/architecture/human-gates.md`; `src/gate/` |
 | The risk-capture workflow | `docs/architecture/risk-capture.md`; `src/risk/` |
 | Stored data or lessons | `docs/architecture/data-model.md`; `src/memory/`, `src/ledger/` |
-| The AEEP pull-request gateway core (fence, revocation, in-flight window; composed behind the switch, off by default) | ADR 0139; `docs/architecture/aeep-pr-gateway.md`; `src/gateway/aeep-pr-gateway.ts`; the GitHub effect `src/adapters/vcs/github-aeep-pr-effect.ts`; the repair job `src/gateway/aeep-pr-repair-wiring.ts`, `src/adapters/vcs/github-aeep-pr-repair.ts` and the shared tick in `src/scan/wire.ts`; stray branch removal and old-row pruning in the same job (`RemoteBranchPort` in `src/ports/vcs.ts`); the switch `AEEP_PR_GATEWAY_ENABLED`, the author id `AEEP_GATEWAY_AUTHOR_ID`, `src/gateway/aeep-pr-entry.ts` and the composition `src/gateway/aeep-pr-composition.ts` |
+| The AEEP pull-request gateway core (fence, in-flight window, and the inbound revocation and grant route: composed behind the switch, off by default, and mounted nowhere until a host is passed) | ADRs 0139 and 0143; `docs/architecture/aeep-pr-gateway.md`; `src/gateway/aeep-pr-gateway.ts`; grant intake `src/gateway/aeep-grant-intake.ts`; the inbound route `src/gateway/aeep-inbound-http.ts`; the GitHub effect `src/adapters/vcs/github-aeep-pr-effect.ts`; the repair job `src/gateway/aeep-pr-repair-wiring.ts`, `src/adapters/vcs/github-aeep-pr-repair.ts` and the shared tick in `src/scan/wire.ts`; stray branch removal and old-row pruning in the same job (`RemoteBranchPort` in `src/ports/vcs.ts`); the switch `AEEP_PR_GATEWAY_ENABLED`, the author id `AEEP_GATEWAY_AUTHOR_ID`, `src/gateway/aeep-pr-entry.ts` and the composition `src/gateway/aeep-pr-composition.ts` |
 | A design decision | skill `write-adr`; `docs/decisions/` (next free number) |
 | Outside articles and the ideas taken from them | `docs/references/README.md` |
 | A branch named `quarantine/<ticket>` | skill `triage-quarantined-branch` |

@@ -1,8 +1,10 @@
 import path from 'node:path';
-import { effectiveEnv, readEnvFile, type EnvFile } from '../env-file';
+import { BUILT_IN_HOOK_IDS } from '../../config/env';
+import { effectiveEnv, readEnvFile, resolveEnvFilePath, type EnvFile } from '../env-file';
 import { layerDefinition, type DefinitionLayer } from '../../definition/apply';
 import { definitionFindings } from '../definition-findings';
 import { listSettings, maskUrlCredentials } from '../settings';
+import { shellQuote, setFix, unsetFix } from '../fixes';
 import type { CliContext, CommandResult, Problem } from '../types';
 
 export type ValueSource = 'shell' | 'file' | 'definition' | `${'shell' | 'file'}+definition` | 'default';
@@ -17,6 +19,9 @@ export interface ShownSetting {
   value: string;
   source: ValueSource;
   default?: string;
+  /** Only on HOOKS_ENABLED, and only when it lists a hook the factory does not know: those names, then the known ones. */
+  unknown?: string[];
+  allowed?: string[];
 }
 
 export interface ConfigShowData {
@@ -64,9 +69,41 @@ function emptyShellNotes(context: CliContext, file: EnvFile, sourceFor: (name: s
   });
 }
 
+const KNOWN_HOOKS: readonly string[] = BUILT_IN_HOOK_IDS;
+
+const listItems = (value: string | undefined): string[] => (value ?? '').split(',').map((item) => item.trim()).filter((item) => item.length > 0);
+
+/** Hooks in the value in use that env.ts would reject; the definition only adds known ones, so they come from the shell or the file. */
+function unknownHooks(merged: Record<string, string | undefined>): string[] {
+  return [...new Set(listItems(merged.HOOKS_ENABLED).filter((id) => !KNOWN_HOOKS.includes(id)))];
+}
+
+/**
+ * The gateway refuses to start on an unknown hook, so `config show` says so next to the row. The Fix keeps the known
+ * hooks of the local value, and names the settings file only when `--file` chose one the plain command would not read.
+ */
+function unknownHookNotes(context: CliContext, file: EnvFile, merged: Record<string, string | undefined>, source: ValueSource): Problem[] {
+  const unknown = unknownHooks(merged);
+  if (unknown.length === 0) return [];
+  const fileName = path.basename(file.path);
+  const fromShell = source === 'shell' || source === 'shell+definition';
+  const where = fromShell ? 'the shell' : `the settings file, ${fileName}`;
+  const withDefinition = source.endsWith('+definition') ? ", together with the factory definition's hooks" : '';
+  const keep = listItems(fromShell ? context.env.HOOKS_ENABLED : file.values.HOOKS_ENABLED).filter((id) => KNOWN_HOOKS.includes(id));
+  const kept = [...new Set(keep)].join(',');
+  const fileFlag = file.path === resolveEnvFilePath(undefined, context.env, context.cwd) ? '' : ` --file ${shellQuote(file.path)}`;
+  const fix = fromShell
+    ? kept === '' ? `unset HOOKS_ENABLED   # in this shell; lets the settings file (${fileName}) or the factory definition decide` : `export HOOKS_ENABLED=${kept}   # in this shell; keeps only the known hooks`
+    : `${kept === '' ? unsetFix('HOOKS_ENABLED') : setFix('HOOKS_ENABLED', kept)}${fileFlag}`;
+  const hooks = unknown.length === 1 ? 'a hook' : 'hooks';
+  const message = `HOOKS_ENABLED (set in ${where}${withDefinition}) lists ${hooks} the factory does not know: ${unknown.join(', ')}. The known hooks are: ${KNOWN_HOOKS.join(', ')}. The gateway refuses to start until it is fixed, and npm run factory -- config check fails`;
+  return [{ key: 'HOOKS_ENABLED', message, fix }];
+}
+
 export function configShow(context: CliContext): CommandResult<ConfigShowData> {
   const { file, layer, sourceFor } = settingSources(context);
   const merged = layer.env;
+  const unknown = unknownHooks(merged);
   const settings = listSettings().map((setting): ShownSetting => {
     const raw = merged[setting.name];
     const source = sourceFor(setting.name);
@@ -81,9 +118,10 @@ export function configShow(context: CliContext): CommandResult<ConfigShowData> {
       value: setting.secret ? (isSecretSet(raw) ? 'set' : 'not set') : plainValue,
       source: hasValue ? source : 'default',
       ...(setting.default === undefined ? {} : { default: setting.default }),
+      ...(setting.name === 'HOOKS_ENABLED' && unknown.length > 0 ? { unknown, allowed: [...KNOWN_HOOKS] } : {}),
     };
   });
   const definition = definitionFindings(layer, context.env);
   const problems: Problem[] = [...(file.error === undefined ? [] : [{ message: `cannot read ${file.path} (${file.error})`, fix: `ls -l ${file.path}` }]), ...definition.problems];
-  return { command: 'config show', exitCode: problems.length > 0 ? 1 : 0, data: { envFile: { path: file.path, exists: file.exists }, settings }, problems, notes: [...definition.notes, ...emptyShellNotes(context, file, sourceFor)] };
+  return { command: 'config show', exitCode: problems.length > 0 ? 1 : 0, data: { envFile: { path: file.path, exists: file.exists }, settings }, problems, notes: [...definition.notes, ...emptyShellNotes(context, file, sourceFor), ...unknownHookNotes(context, file, merged, sourceFor('HOOKS_ENABLED'))] };
 }

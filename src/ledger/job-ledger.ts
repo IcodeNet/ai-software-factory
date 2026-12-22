@@ -467,8 +467,8 @@ export class SqliteJobLedger implements JobLedgerPort {
   }
 
   /** Records a grant. It can only raise the highest generation seen. It never lowers it and never clears a
-   * revocation, so a late or replayed grant is refused (ADR 0139 Decision 3, "Fence"). The gateway does not call
-   * it: it is the intake that AEEP's lease handling will use (owed), and only the tests call it today. */
+   * revocation, so a late or replayed grant is refused (ADR 0139 Decision 3, "Fence"). AEEP's grants reach it through
+   * the authenticated `AeepGrantIntakeCore` (`src/gateway/aeep-grant-intake.ts`); no route mounts that core yet. */
   observeAeepGrant(taskId: string, fence: number): AeepFenceStatus {
     SqliteJobLedger.checkFence(fence);
     const taskHash = this.aeepTaskHash(taskId);
