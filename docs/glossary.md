@@ -420,3 +420,5 @@ These are the exact words the code returns. Each entry names the file that defin
 **vitest.** The test runner. In this project: `npm test` runs `vitest run` over the `*.test.ts` files next to the code.
 
 **zod.** A library that checks data against a schema (a description of its shape) at run time. In this project: config (`src/config/env.ts`), webhook payloads (`src/gateway/webhook.ts`), lessons and WorkEvents.
+
+**Query and fragment (of a web address).** The query is the part of an address after the first `?` (`?token=…`), and the fragment the part after the first `#` (`#access_token=…`). Both often carry a token, so wherever the factory shows a setting value it shows them as `?***` and `#***`. A bare `?` or `#` has nothing after it. In this project: `maskUrlCredentials` in `src/cli/settings.ts`. See [guide/settings-masking.md](guide/settings-masking.md).

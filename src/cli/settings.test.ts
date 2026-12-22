@@ -289,14 +289,34 @@ describe('maskUrlCredentials', () => {
     for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
   });
 
-  it('should read an address after a bare ? or # as part of the query when new URL() reads it so', () => {
+  it('should read an address after a bare ? or # as part of the query when only a tab or line break stands between them, since new URL() drops those', () => {
     const cases: Array<[string, string]> = [
-      ['https://h.example/?;http:SECRET', 'https://h.example/?;***'],
-      ['https://h.example/?;http://SECRET', 'https://h.example/?;***'],
-      ['https://h.example/?;https://b.example/x;SECRET', 'https://h.example/?;***;***'],
-      ['https://h.example/?,https://b.example/x?t=SECRET', 'https://h.example/?,***'],
+      ['https://h.example/?\thttps://b.example/x?t=SECRET', 'https://h.example/?\t***'],
+      ['https://h.example/#\nhttps://b.example/x#SECRET', 'https://h.example/#\n***'],
     ];
     for (const [value, shown] of cases) expect(maskUrlCredentials(value)).toBe(shown);
+  });
+
+  it('should show the host of an address after a bare ? or # and a list separator, and hide its path, as after a query with text in it', () => {
+    const cases: Array<[string, string]> = [
+      ['https://h.example/?; https://y.example/?t=SECRET', 'https://h.example/?; https://y.example/?***'],
+      ['https://h.example/?;http:b.example/SECRET', 'https://h.example/?;http:b.example/***'],
+      ['https://h.example/?;http://b.example/SECRET', 'https://h.example/?;http://b.example/***'],
+      ['https://h.example/?;https://b.example/x;SECRET', 'https://h.example/?;https://b.example/***;***'],
+      ['https://h.example/?,https://b.example/x?t=SECRET', 'https://h.example/?,https://b.example/***?***'],
+      ['https://h.example/? https://u:SECRET@b.example/x#SECRET2', 'https://h.example/? https://***@b.example/***#***'],
+      ['https://h.example/#, https://b.example/hooks/SECRET/send', 'https://h.example/#, https://b.example/***'],
+      ['https://h.example/?#; --url=https://b.example/x?t=SECRET', 'https://h.example/?#; --url=https://b.example/***?***'],
+    ];
+    for (const [value, shown] of cases) expect([maskUrlCredentials(value), maskUrlCredentials(value, 'VERIFY_COMMANDS')]).toEqual([shown, shown]);
+  });
+
+  it('should read the shown form the same when it is masked again after a bare ? and a list separator', () => {
+    expect(maskUrlCredentials('https://h.example/?, https://***@b.example/***?***')).toBe('https://h.example/?, https://***@b.example/***?***');
+  });
+
+  it('should hide everything after a bare ? and a list separator in a setting of type url, since it is read whole as one address', () => {
+    expect(maskUrlCredentials('https://h.example/?; https://b.example/x?t=SECRET', 'DECISION_URL')).toBe('https://h.example/?***');
   });
 
   it('should hide the query of an address with no host when it follows text that is not an address', () => {
@@ -476,7 +496,7 @@ describe('maskUrlCredentials', () => {
       ['curl "https://h.example/#a" "https://y.example/hooks/SECRET/send"', 'curl "https://h.example/#*** "https://y.example/***'],
       ['https://a.example/?x=1, https://b.example/p, https://c.example/q;sig=SECRET', 'https://a.example/?***, https://b.example/***, https://c.example/***;***'],
       ['https://a.example/?x=1, https://b.example/p, sig=SECRET', 'https://a.example/?***, https://b.example/***, ***'],
-      ['https://a.example/?, https://b.example/cb;sig=SECRET', 'https://a.example/?, ***;***'],
+      ['https://a.example/?, https://b.example/cb;sig=SECRET', 'https://a.example/?, https://b.example/***;***'],
       ['https://a.example/?x=1 https://u:SECRET@b.example:8080/p', 'https://a.example/?*** https://***@b.example:8080/***'],
     ];
     for (const [value, shown] of cases) expect([maskUrlCredentials(value), maskUrlCredentials(value, 'VERIFY_COMMANDS')]).toEqual([shown, shown]);
