@@ -360,6 +360,18 @@ describe('AEEP repair closing record: settles only from a listing of the whole h
     } finally { ledger.close(); }
   });
 
+  it('should refuse a listing taken before the latest repair close on the key, because it cannot show what happened after the close', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.recordAeepRepairClose(dispatch.key, 7, AFTER, AFTER + 10);
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 9, pullRequests: [{ number: 7, open: false }] }, AFTER + 11, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'refused', reason: 'listed-before-close' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toBeUndefined();
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 10, pullRequests: [{ number: 7, open: false }] }, AFTER + 11, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
+    } finally { ledger.close(); }
+  });
+
   it('should keep the record but settle nothing without a complete listing of the head', async () => {
     const without = makeHeldLedger();
     const unreadable = makeHeldLedger();

@@ -161,10 +161,11 @@ export type AeepRevokedEffect = 'effect-may-be-in-flight' | 'landed-and-bound' |
 export type AeepSettlementEvidence = { source: 'observer'; observedAtMs: number; pullRequests: ReadonlyArray<{ number: number; open: boolean }> };
 
 /** `list-incomplete`: the list misses a pull request that the repair job recorded closing on this head, so it is stale
- * or cut short and proves nothing. `contradicts-completed-effect`: the calls ended `completed`, so the gateway read its pull request back, and an empty
+ * or cut short and proves nothing. `listed-before-close`: the list was taken before the latest repair close on the key,
+ * so it cannot show that the pull request stayed closed after it (a run that outlived its timeout can record a close late). `contradicts-completed-effect`: the calls ended `completed`, so the gateway read its pull request back, and an empty
  * list after that shows the list is wrong (stale, or filtered too narrowly), not that nothing landed. A person decides. */
 export type AeepSettlementRefusal = 'unknown-key' | 'not-revoked' | 'nothing-started' | 'bound' | 'in-flight' | 'evidence-too-early'
-  | 'pull-request-open' | 'closed-elsewhere' | 'no-evidence' | 'contradicts-completed-effect' | 'list-incomplete';
+  | 'pull-request-open' | 'closed-elsewhere' | 'no-evidence' | 'contradicts-completed-effect' | 'list-incomplete' | 'listed-before-close';
 
 /** A second settlement never overwrites the first: it answers `already-settled` with the outcome that stands, or
  * `contradicts-settlement` (with the job id, for the warning) when its evidence shows a pull request the first one said was not there. */
@@ -729,6 +730,8 @@ export class SqliteJobLedger implements JobLedgerPort {
       const listed = new Set(evidence.pullRequests.map(p => p.number));
       const recorded = this.db.prepare<[string], { pull_request_number: number }>('SELECT pull_request_number FROM aeep_repair_close WHERE dispatch_key = ?').all(key);
       if (recorded.some(r => !listed.has(r.pull_request_number))) return refuse('list-incomplete');
+      const latestClose = this.db.prepare<[string], { closed_at_ms: number | null }>('SELECT MAX(closed_at_ms) AS closed_at_ms FROM aeep_repair_close WHERE dispatch_key = ?').get(key);
+      if (latestClose?.closed_at_ms != null && evidence.observedAtMs < latestClose.closed_at_ms) return refuse('listed-before-close');
       if (evidence.pullRequests.length === 0 && row.end_reason === 'completed') return refuse('contradicts-completed-effect');
       const outcome: AeepSettlementOutcome = evidence.pullRequests.length === 0 ? 'did-not-land' : 'closed-by-repair';
       this.db.prepare("INSERT INTO aeep_settlement (dispatch_key, outcome, evidence, evidence_at_ms, settled_at_ms, operator, reason) VALUES (?, ?, 'observer', ?, ?, NULL, NULL)")
