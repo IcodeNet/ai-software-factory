@@ -159,8 +159,10 @@ export type AeepSettlementEvidence =
   | { source: 'observer'; observedAtMs: number; pullRequests: ReadonlyArray<{ number: number; open: boolean }> }
   | { source: 'repair' };
 
+/** `contradicts-completed-effect`: the calls ended `completed`, so the gateway read its pull request back, and an empty
+ * list after that shows the list is wrong (stale, or filtered too narrowly), not that nothing landed. A person decides. */
 export type AeepSettlementRefusal = 'unknown-key' | 'not-revoked' | 'nothing-started' | 'bound' | 'in-flight' | 'evidence-too-early'
-  | 'pull-request-open' | 'closed-elsewhere' | 'no-evidence';
+  | 'pull-request-open' | 'closed-elsewhere' | 'no-evidence' | 'contradicts-completed-effect';
 
 /** A second settlement never overwrites the first: it answers `already-settled` with the outcome that stands. */
 export type AeepSettlementResult = { kind: 'settled' | 'already-settled'; outcome: AeepSettlementOutcome } | { kind: 'refused'; reason: AeepSettlementRefusal };
@@ -650,8 +652,8 @@ export class SqliteJobLedger implements JobLedgerPort {
   /**
    * Settles a reassignment hold from evidence, in one immediate transaction (issue #105). The key must be revoked, an
    * attempt must have started, nothing may be bound, and the gateway's calls must have ended. The evidence must have
-   * been taken at or after the end; after a `deadline` or `failed` end, at least `quietMs` after it, because a request
-   * the gateway stopped waiting for may still be answered by the code host. The first settlement stands.
+   * been taken at least `quietMs` after the end, whatever the end reason: a request the gateway stopped waiting for may
+   * still be answered, and a list read straight after a write can lag behind it. The first settlement stands.
    */
   settleAeepEffect(key: string, evidence: AeepSettlementEvidence, nowMs: number, quietMs: number): AeepSettlementResult {
     const observed = evidence.source === 'observer';
@@ -673,7 +675,7 @@ export class SqliteJobLedger implements JobLedgerPort {
       if (row.dispatch_pr_binding_hash !== null) return refuse('bound');
       // A marker with no effect row has no start or end time, so no evidence can be dated after it: only a person settles it.
       if (row.started_at_ms === null || row.ended_at_ms === null) return refuse('in-flight');
-      const earliest = row.ended_at_ms + (row.end_reason === 'deadline' || row.end_reason === 'failed' ? quietMs : 0);
+      const earliest = row.ended_at_ms + quietMs;
       let outcome: AeepSettlementOutcome;
       let evidenceAtMs: number;
       if (evidence.source === 'observer') {
@@ -681,6 +683,7 @@ export class SqliteJobLedger implements JobLedgerPort {
         if (evidence.pullRequests.some(p => p.open)) return refuse('pull-request-open');
         const closedByRepair = this.db.prepare<[string, number], { n: number }>('SELECT COUNT(*) AS n FROM aeep_repair_close WHERE dispatch_key = ? AND pull_request_number = ?');
         if (evidence.pullRequests.some(p => closedByRepair.get(key, p.number)?.n !== 1)) return refuse('closed-elsewhere');
+        if (evidence.pullRequests.length === 0 && row.end_reason === 'completed') return refuse('contradicts-completed-effect');
         outcome = evidence.pullRequests.length === 0 ? 'did-not-land' : 'closed-by-repair';
         evidenceAtMs = evidence.observedAtMs;
       } else {

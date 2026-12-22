@@ -8,6 +8,7 @@ import { AEEP_REVOCATION_MAX_SKEW_MS } from './aeep-pr-gateway';
 import { createAeepRepairReconciler, createLedgerCloseClaims, createLedgerHousekeeping, createLedgerRepairReader, createTickScheduler, wireAeepRepair } from './aeep-pr-repair-wiring';
 import type { RemoteBranchPort } from '../ports/vcs';
 import { HOLD_END_MS, HOLD_HEAD, HOLD_JOB, makeHeldLedger } from './__mocks__/makeMockAeepHold.mock';
+import { AEEP_SETTLEMENT_QUIET_MS } from './aeep-settlement';
 
 /** A ledger stand-in that lists the given jobs and grants every claim, so a test can reach the close. */
 function grantingLedger(jobs: AeepRepairJobView[] = []) {
@@ -317,11 +318,12 @@ describe('AEEP repair wiring: the closing record settles a reassignment hold (is
       const wired = wireAeepRepair({ enabled: true, ledger, sink: { close, reopen: async () => true, flag: async () => undefined },
         reconcileSource: { pending: async () => [], reconcile: async () => 'unresolved' as const }, pullRequests: { listOpenAeepPullRequests: async () => [stray] },
         policy: { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 }, tickEveryMs: CHECK_EVERY_MS,
-        nowMs: () => HOLD_END_MS + 1_000, logger: { warn: vi.fn() } });
+        nowMs: () => HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS + 1_000, logger: { warn: vi.fn() } });
       await wired.tick();
       wired.stop();
       expect(close).toHaveBeenCalledTimes(1);
-      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'closed-by-repair', evidence: 'repair', evidenceAtMs: HOLD_END_MS + 1_000, settledAtMs: HOLD_END_MS + 1_000 });
+      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'closed-by-repair', evidence: 'repair', evidenceAtMs: HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS + 1_000,
+        settledAtMs: HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS + 1_000 });
       expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('closed-by-repair');
     } finally { ledger.close(); }
   });

@@ -3,9 +3,9 @@ import { AEEP_PR_UNRESOLVED_WINDOW_MS } from './aeep-pr-repair';
 import { parseAeepDispatch } from './aeep-receipt';
 
 /**
- * How long after a `deadline` or `failed` end the evidence must wait before it can settle a hold: the same 10 minutes
- * as the in-flight limit. The gateway stopped waiting for a request that may still be answered, so a read straight
- * after the end could miss a pull request that is about to appear. A design default in code, not an owner decision.
+ * How long after any end the evidence must wait before it can settle a hold: the same 10 minutes as the in-flight
+ * limit. A request the gateway stopped waiting for may still be answered, and a list read straight after a write can
+ * lag behind it, so a read just after the end could miss a pull request. A design default in code, not an owner decision.
  */
 export const AEEP_SETTLEMENT_QUIET_MS = AEEP_PR_UNRESOLVED_WINDOW_MS;
 
