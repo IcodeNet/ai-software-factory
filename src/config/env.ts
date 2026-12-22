@@ -267,6 +267,14 @@ const scanSchema = {
   SELF_IMPROVE_MODE: z.enum(SELF_IMPROVE_MODES).default('draft'),
 };
 
+/** The improvement report (`improve propose`) on a gateway timer (ADR 0135 amendment). Off unless the hours are above 0. */
+const improveTimerSchema = {
+  /** Hours between runs of the report inside the gateway; 0 is off. Capped at a week. */
+  IMPROVE_PROPOSE_HOURS: z.coerce.number().int().min(0).max(168).default(0),
+  /** `true` opens the pull request, as `--open-pr` does; otherwise a proposal only sends a notice. */
+  IMPROVE_PROPOSE_OPEN_PR: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
+};
+
 /** Agent idle limit and the heal loop's no-progress stop. Kept apart so other helpers can add blocks beside it. */
 const agentRunSafetySchema = {
   /** Abandon the implement or verify step after this long with no agent output or finished call. 0 is off. */
@@ -414,6 +422,7 @@ const configSchema = z.object({
   ...intakeDurabilitySchema,
   ...agentRunSafetySchema,
   ...scanSchema,
+  ...improveTimerSchema,
   ...aeepSchema,
   ...reviewSchema,
   ...changeRiskSchema,
@@ -492,6 +501,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const usesAzureDevOps = result.data.VCS_PROVIDER === 'azure_devops';
   const hasAdoTarget = Boolean(result.data.VCS_ORG_URL && result.data.VCS_PROJECT && result.data.VCS_REPOSITORY);
   if (usesAzureDevOps && !hasAdoTarget) issues.push('VCS_ORG_URL, VCS_PROJECT and VCS_REPOSITORY are required when VCS_PROVIDER=azure_devops');
+  if (result.data.IMPROVE_PROPOSE_HOURS > 0 && result.data.IMPROVE_PROPOSE_OPEN_PR && result.data.VCS_PROVIDER === 'none') issues.push('VCS_PROVIDER must name a code host when IMPROVE_PROPOSE_OPEN_PR=true');
   if (result.data.AGENT_RUNNER === 'scripted' && !result.data.AGENT_RUNNER_SCRIPT_DIR) issues.push('AGENT_RUNNER_SCRIPT_DIR is required when AGENT_RUNNER=scripted');
   if (result.data.EVENTS_READ_TOKEN !== undefined && result.data.EVENTS_READ_TOKEN === result.data.WEBHOOK_SECRET) issues.push('EVENTS_READ_TOKEN must differ from WEBHOOK_SECRET');
   const gateToken = result.data.GATE_APPROVE_TOKEN;
