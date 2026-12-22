@@ -349,6 +349,17 @@ describe('AEEP repair closing record: settles only from a listing of the whole h
     } finally { ledger.close(); }
   });
 
+  it('should refuse a list that misses a pull request the repair job closed on the head, because the list is stale or incomplete', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      expect(await createLedgerCloseRecords(ledger, () => AFTER + 5, settleRead([])).record(dispatch.key, 7, AFTER)).toEqual({ kind: 'refused', reason: 'list-incomplete' });
+      ledger.recordAeepRepairClose(dispatch.key, 8, AFTER, AFTER + 1);
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 6, pullRequests: [{ number: 7, open: false }] }, AFTER + 6, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'refused', reason: 'list-incomplete' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toBeUndefined();
+    } finally { ledger.close(); }
+  });
+
   it('should keep the record but settle nothing without a complete listing of the head', async () => {
     const without = makeHeldLedger();
     const unreadable = makeHeldLedger();
