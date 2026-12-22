@@ -3,7 +3,7 @@ import { SourceAuthError, SourcePayloadError } from '../../ports/source';
 import { createGenericJsonSource, GENERIC_JSON_SIGNATURE_HEADER } from './generic-json';
 import { makeMockHexSignedRequest, makeMockInboundRequest, MOCK_NOW } from './__mocks__/makeMockInboundRequest.mock';
 
-const source = createGenericJsonSource({ secret: 'sample-source-secret-0001', now: () => MOCK_NOW });
+const source = createGenericJsonSource({ secret: 'test-source-signing-secret', now: () => MOCK_NOW });
 
 const DEFECT = { version: 1, id: 'chk-7', kind: 'defect', title: 'Timeout after 3012ms', severity: 'high', service: 'basket', environment: 'production', labels: ['checkout'] };
 

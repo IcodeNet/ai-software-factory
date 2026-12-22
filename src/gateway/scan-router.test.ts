@@ -5,6 +5,7 @@ import type { EnqueueResult } from './job-queue';
 import { createScanRouter } from './scan-router';
 
 const TOKEN = 'scan-test-token-0123456789';
+const WRONG_TOKEN = 'test-wrong-scan-token-value';
 const BODY = { project: 'acme-widgets', from: '2026-10-01T00:00:00Z', to: '2026-10-02T00:00:00Z' };
 
 function makeApp({ token, result }: { token: string | undefined; result: EnqueueResult } = { token: TOKEN, result: 'accepted' }) {
@@ -26,7 +27,7 @@ describe('createScanRouter', () => {
   it('should answer 401 and queue nothing when the token is wrong', async () => {
     const { app, submitEvent } = makeApp();
 
-    const response = await request(app).post('/risk/scans').set('Authorization', 'Bearer scan-test-token-0123456780').send(BODY);
+    const response = await request(app).post('/risk/scans').set('Authorization', `Bearer ${WRONG_TOKEN}`).send(BODY);
 
     expect(response.status).toBe(401);
     expect(submitEvent).not.toHaveBeenCalled();
