@@ -27,7 +27,7 @@ npm run standins           # local fake ticket sender, tracker and agent, for te
 
 Other offline samples: `sample:events`, `sample:workflow`, `sample:chain`, `sample:defect`, `sample:risk`. Also `cost:report` and `audit:export`.
 
-Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && npm run lint && npm test && npm run sample:ticket && npm run replay:golden` before you commit; the CI job runs the last two, and a change to what blocks a ticket can break them without breaking a unit test. Run `sh .agents/hooks/secret-scan.sh`, `vendor-name-check.sh` and `docs-sync-check.sh` too.
+Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && npm run lint && npm test && npm run sample:ticket && npm run replay:golden` before you commit; the CI job runs the last two, and a change to what blocks a ticket can break them without breaking a unit test. Run `sh .agents/hooks/secret-scan.sh`, `vendor-name-check.sh` and `docs-sync-check.sh` too. After changing the secret scan, run `sh .agents/hooks/secret-scan.test.sh`.
 
 ## Where to look
 
