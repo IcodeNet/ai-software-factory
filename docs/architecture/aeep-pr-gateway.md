@@ -92,7 +92,7 @@ The gateway, not the code host, is the receiving resource ([ADR 0143](../decisio
 
 - **Refusals are a backstop.** The head branch is named from the key (`aeep/<dispatch key>`), so a second effect for one key stops at `push-ref` when the code host refuses an existing branch. The code host is also assumed to refuse a second open pull request for the same head and base (HTTP 422). Both refusals are **unverified**, and safety does not rest on them.
 - **One reading for every doubt.** A refusal, a failed call, a lost reply and a reply after the deadline all end `unresolved`. None counts as success, and none permits a retry. A late reply is thrown away, and the read-only observer binds the pull request if it landed.
-- **Not atomic.** The fence read and the code-host call are back to back, but the call leaves the process. A revocation in that gap is not stopped. The effect ends `unresolved`, the draft cannot merge without the gateway's check, and the repair job closes it.
+- **Not atomic.** The fence read and the code-host call are back to back, but the call leaves the process. A revocation in that gap is not stopped. The effect ends `unresolved`, and the draft cannot merge without the gateway's check. The repair job closes it if it is not bound; a bound pull request whose key was later revoked is flagged `bound-but-revoked` for a person to decide.
 
 ## What is not built
 

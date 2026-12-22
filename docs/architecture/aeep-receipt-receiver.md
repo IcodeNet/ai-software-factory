@@ -29,12 +29,14 @@ The existing ledger stores two versioned SHA-256 digests on the inert reservatio
 
 ## Pull-request effect: what AEEP may rely on
 
-The factory gateway is the receiving resource for the pull-request effect ([ADR 0143](../decisions/0143-aeep-pr-gateway-is-the-receiving-resource.md)); GitHub is not ([ADR 0139](../decisions/0139-aeep-pr-effect-authority-unsupported-on-github.md)). In one immediate ledger transaction the gateway checks the stored repository, base, head, dispatch key, payload digest and job id. In the same transaction it checks that the fence is current and not revoked, and writes the single "started" record. The answers are:
+The factory gateway is the receiving resource for the pull-request effect ([ADR 0143](../decisions/0143-aeep-pr-gateway-is-the-receiving-resource.md)); GitHub is not ([ADR 0139](../decisions/0139-aeep-pr-effect-authority-unsupported-on-github.md)). In one immediate ledger transaction the gateway finds the reservation by dispatch key, payload digest and job id. It records the repository, base and head on the first attempt and compares them on later ones. It checks the fence against the grants and revocations the ledger has recorded, not against AEEP's current fence, and writes the single "started" record. The answers are:
 
 - `blocked`: the gateway is switched off or not ready, and nothing was recorded or sent;
 - `denied`: authority or input was refused before anything was recorded;
 - `conflict` or `already-bound`: the key already has a different attempt or a bound pull request;
 - `unresolved`: anything else, including a clean run.
+
+**A hold the routes cannot clear.** After a "started" attempt whose fence is then revoked, lookup and status report that an effect may be in flight. Neither can report that it definitely did not land, or that repair removed it, so AEEP must not reassign the task on their answer alone. An operator recovery step clears the hold (owed, issue #105).
 
 AEEP must not resend after any answer other than `denied` or `blocked`. It settles the outcome through the read-only lookup and status routes, where a missing binding stays unresolved. A revocation acknowledged with "no effect started" means no new effect starts for that generation or any lower one. "An effect may be in flight" means AEEP must not reassign the task until the lookup settles it.
 
