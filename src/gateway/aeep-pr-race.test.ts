@@ -9,10 +9,10 @@ import { createGitHubAeepRepair } from '../adapters/vcs/github-aeep-pr-repair';
 import { BASE_SHA, HEAD_SHA, REPO, makeDispatch, makeFakeHost } from './__mocks__/makeMockAeepWiring.mock';
 import { AeepPrBinding, type AeepPrObserver } from './aeep-pr-binding';
 import { createAeepPrReconciliationHost } from './aeep-pr-reconciliation-host';
-import { AeepPrGateway } from './aeep-pr-gateway';
+import { AeepPrGateway, type GatewayClock } from './aeep-pr-gateway';
 import { parseAeepDispatch } from './aeep-receipt';
 import { createLedgerCloseClaims, createLedgerRepairReader, wireAeepRepair, type AeepReconcileSource } from './aeep-pr-repair-wiring';
-import { AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AeepNothingSentError, runAeepPrRepair, type AeepRepairPullRequest, type AeepRepairSink } from './aeep-pr-repair';
+import { AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AEEP_PR_UNRESOLVED_WINDOW_MS, AeepNothingSentError, runAeepPrRepair, type AeepRepairPullRequest, type AeepRepairSink } from './aeep-pr-repair';
 
 /** Adversarial races from issue #47, run against the real gateway, the real ledger file and the GitHub effect over a fake host. */
 const settings = { repository: REPO, repositoryId: 123, baseBranch: 'main', trustedDirectory: '/trusted', token: 'fixture-only', timeoutMs: 1000 };
@@ -23,14 +23,13 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 
 function open(file: string) { return new SqliteJobLedger(file, { newId: () => 'job-1' }); }
 
-function rig(opts: Parameters<typeof makeFakeHost>[0] = {}) {
+function rig(opts: Parameters<typeof makeFakeHost>[0] = {}, host = makeFakeHost(opts)) {
   const dir = mkdtempSync(path.join(tmpdir(), 'aeep-race-'));
   dirs.push(dir);
   const file = path.join(dir, 'ledger.db');
   const dispatch = makeDispatch();
   const ledger = open(file);
   ledger.reserveAeepDispatch({ taskId: 'wire-task', fence: 1, key: dispatch.key, payloadSha256: dispatch.payloadSha256 });
-  const host = makeFakeHost(opts);
   const authority = { permitsCreation: vi.fn(async () => true) };
   const gatewayFor = (l: SqliteJobLedger, a = authority) => new AeepPrGateway(l, a, createGitHubAeepPrEffect(settings, host.runner));
   const posts = () => host.calls.filter(c => c.method === 'POST').length;
@@ -145,6 +144,48 @@ describe('AEEP adversarial races', () => {
     expect(await r.gatewayFor(r.ledger, authority).attempt(r.dispatch, 'job-1', HEAD_SHA)).toMatchObject({ outcome: 'unresolved', reason: 'authority-refused', callsMade: 1 });
     expect(r.host.state.pull).toBeUndefined();
     expect(r.ledger.readAeepEffect(r.dispatch.key)).toMatchObject({ endReason: 'authority-lost' });
+    r.ledger.close();
+  });
+
+  it('should leave one pull request at most when a slow reply lands after the deadline, and make no second attempt', async () => {
+    const r = rig({ slowOn: 'pull' });
+    const timers: Array<() => void> = [];
+    let now = 1_000;
+    const clock: GatewayClock = { nowMs: () => now, after: (_ms, fire) => { timers.push(fire); return () => {}; } };
+    const pending = new AeepPrGateway(r.ledger, r.authority, createGitHubAeepPrEffect(settings, r.host.runner), clock).attempt(r.dispatch, 'job-1', HEAD_SHA);
+    await r.host.held;
+    now += AEEP_PR_UNRESOLVED_WINDOW_MS;
+    timers[0]?.();
+    expect(await pending).toEqual({ outcome: 'unresolved', reason: 'deadline', callsMade: 3 });
+    r.host.release();
+    await vi.waitFor(() => expect(r.host.state.pullsOpened).toBe(1));
+    expect(await r.gateway.attempt(r.dispatch, 'job-1', HEAD_SHA)).toMatchObject({ outcome: 'unresolved', callsMade: 0 });
+    expect(r.posts()).toBe(2);
+    const binding = new AeepPrBinding(r.ledger, { permitsRead: async () => true }, observerOf(r.host, r.dispatch.key));
+    expect(await binding.reconcile(r.dispatch, 'job-1', HEAD_SHA)).toBe('bound');
+    r.ledger.close();
+  });
+
+  it('should leave one pull request when the code host refuses a second pull request for the same head and base', async () => {
+    const r = rig();
+    const effect = createGitHubAeepPrEffect(settings, r.host.runner);
+    const intent = { dispatchKey: r.dispatch.key, payloadSha256: r.dispatch.payloadSha256, jobId: 'job-1', repository: REPO, baseSha: BASE_SHA, headSha: HEAD_SHA };
+    const signal = new AbortController().signal;
+    await effect.call('push-ref', r.dispatch, intent, signal);
+    await effect.call('open-pull-request', r.dispatch, intent, signal);
+    await expect(effect.call('open-pull-request', r.dispatch, intent, signal)).rejects.toThrow('provider call failed');
+    expect(r.host.state.pullsOpened).toBe(1);
+    r.ledger.close();
+  });
+
+  it('should leave one pull request when two gateways on separate ledgers race, because the head branch name comes from the key', async () => {
+    const r = rig();
+    const other = rig({}, r.host);
+    const results = await Promise.all([r.gateway.attempt(r.dispatch, 'job-1', HEAD_SHA), other.gateway.attempt(other.dispatch, 'job-1', HEAD_SHA)]);
+    expect(results.map(x => x.callsMade).sort()).toEqual([2, 4]);
+    expect(results.every(x => x.outcome === 'unresolved')).toBe(true);
+    expect(r.host.state.pullsOpened).toBe(1);
+    other.ledger.close();
     r.ledger.close();
   });
 });

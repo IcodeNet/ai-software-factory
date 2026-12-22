@@ -19,14 +19,24 @@ export function makeDispatch(taskId = 'wire-task', fence = 1) {
 
 export const ok = (value: unknown) => ({ exitCode: 0, stdout: JSON.stringify(value), stderr: '' });
 const fail = { exitCode: 1, stdout: '', stderr: 'error' };
+/** What the code host is assumed to answer to a second open pull request for the same head and base (ADR 0143). */
+const refusedDuplicate = { exitCode: 1, stdout: JSON.stringify({ message: 'Validation Failed' }), stderr: 'gh: Validation Failed (HTTP 422)' };
 
-/** A fake code host behind the command runner. It records every request and keeps one pull request in memory. */
-export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; loseAckOn?: 'pull' } = {}) {
+/**
+ * A fake code host behind the command runner. It records every request and keeps one pull request in memory. It refuses
+ * a branch that exists and a second open pull request for the same head and base, can drop the reply to the pull request
+ * call (`loseAckOn`), and can hold that call until the test releases it (`slowOn`); a held call acts only on release.
+ */
+export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; loseAckOn?: 'pull'; slowOn?: 'pull' } = {}) {
   const calls: Array<{ method: string; endpoint: string; fields: string[] }> = [];
   const comments: Array<{ body: string; user: { id: number; type: string } }> = [];
   const state = { refs: new Map<string, string>(), pull: undefined as undefined | Record<string, unknown>, baseSha: opts.baseSha ?? BASE_SHA,
     // For the branch calls: who pushed each ref (by full ref name; the gateway bot unless set), protected branches and the default branch.
-    pushers: new Map<string, Array<{ id: number; type: string } | null>>(), protectedBranches: new Set<string>(), defaultBranch: 'main', repositoryId: 123 };
+    pushers: new Map<string, Array<{ id: number; type: string } | null>>(), protectedBranches: new Set<string>(), defaultBranch: 'main', repositoryId: 123,
+    pullsOpened: 0 };
+  let release: () => void = () => {};
+  let arrived: () => void = () => {};
+  const held = new Promise<void>((resolve) => { arrived = resolve; });
   const side = (ref: string, sha: string) => ({ ref, sha, repo: { id: 123, full_name: REPO } });
   const runner = vi.fn<CommandRunner>(async (_cmd, args) => {
     const at = args.indexOf('--method');
@@ -74,7 +84,11 @@ export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; 
     }
     if (method === 'POST' && endpoint.endsWith('/pulls')) {
       if (opts.failOn === 'pull') return fail;
+      if (opts.slowOn === 'pull') { arrived(); await new Promise<void>((resolve) => { release = resolve; }); }
       const head = field('head');
+      const open = state.pull as undefined | { state: string; head: { ref: string }; base: { ref: string } };
+      if (open?.state === 'open' && open.head.ref === head && open.base.ref === field('base')) return refusedDuplicate;
+      state.pullsOpened += 1;
       state.pull = { number: 12, state: 'open', user: { id: BOT_ID, type: 'Bot', login: 'gateway[bot]' }, draft: fields.includes('draft=true'), body: field('body'),
         base: side(field('base'), state.baseSha), head: side(head, state.refs.get('refs/heads/' + head) ?? '') };
       // A lost acknowledgement: the host acted, the caller never hears.
@@ -89,5 +103,5 @@ export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; 
     if (method === 'GET' && endpoint.includes('/pulls?')) return ok(state.pull === undefined || state.pull.state !== 'open' ? [] : [state.pull]);
     return fail;
   });
-  return { runner, calls, state, comments };
+  return { runner, calls, state, comments, held, release: () => release() };
 }
