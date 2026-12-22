@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AEEP_SETTLEMENT_QUIET_MS, AeepSettlementCore, type AeepSettlementObserver } from './aeep-settlement';
+import { AEEP_SETTLEMENT_QUIET_MS, AeepSettlementCore, createLedgerCloseRecords, type AeepSettlementObserver } from './aeep-settlement';
 import { AEEP_PR_UNRESOLVED_WINDOW_MS } from './aeep-pr-repair';
 import { AeepReceiptReceiver } from './aeep-receipt';
 import { HOLD_END_MS, HOLD_JOB, HOLD_START_MS, HOLD_TASK, makeHeldLedger } from './__mocks__/makeMockAeepHold.mock';
@@ -37,13 +37,12 @@ describe('AEEP hold settlement in the ledger: evidence', () => {
     } finally { ledger.close(); }
   });
 
-  it('should record closed-by-repair from the repair job closing record', () => {
+  it('should settle nothing from a repair closing record alone', () => {
     const { ledger, dispatch } = makeHeldLedger();
     try {
       ledger.recordAeepRepairClose(dispatch.key, 7, AFTER + 10, AFTER + 20);
-      expect(ledger.settleAeepEffect(dispatch.key, { source: 'repair' }, AFTER + 30, AEEP_SETTLEMENT_QUIET_MS))
-        .toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
-      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'closed-by-repair', evidence: 'repair', evidenceAtMs: AFTER + 10, settledAtMs: AFTER + 30 });
+      expect(ledger.readAeepSettlement(dispatch.key)).toBeUndefined();
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
     } finally { ledger.close(); }
   });
 
@@ -61,7 +60,6 @@ describe('AEEP hold settlement in the ledger: refusals', () => {
   it('should refuse without evidence and leave the hold in place', () => {
     const { ledger, dispatch } = makeHeldLedger();
     try {
-      expect(ledger.settleAeepEffect(dispatch.key, { source: 'repair' }, HOLD_END_MS + 1, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'no-evidence' });
       expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [{ number: 7, open: true }] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS))
         .toEqual({ kind: 'refused', reason: 'pull-request-open' });
       expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [{ number: 8, open: false }] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS))
@@ -84,8 +82,6 @@ describe('AEEP hold settlement in the ledger: refusals', () => {
     try {
       expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: HOLD_END_MS - 1, pullRequests: [] }, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS))
         .toEqual({ kind: 'refused', reason: 'evidence-too-early' });
-      ledger.recordAeepRepairClose(dispatch.key, 7, HOLD_END_MS - 1, HOLD_END_MS);
-      expect(ledger.settleAeepEffect(dispatch.key, { source: 'repair' }, HOLD_END_MS + 1, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'evidence-too-early' });
     } finally { ledger.close(); }
   });
 
@@ -145,7 +141,7 @@ describe('AEEP hold settlement: twice, a race and a restart', () => {
     try {
       ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS);
       ledger.recordAeepRepairClose(dispatch.key, 7, AFTER + 2, AFTER + 3);
-      expect(ledger.settleAeepEffect(dispatch.key, { source: 'repair' }, AFTER + 4, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'already-settled', outcome: 'did-not-land' });
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 4, pullRequests: [] }, AFTER + 4, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'already-settled', outcome: 'did-not-land' });
       expect(ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'checked by hand', AFTER + 5, AEEP_PR_UNRESOLVED_WINDOW_MS)).toEqual({ kind: 'already-settled', outcome: 'did-not-land' });
       expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'did-not-land', evidence: 'observer', evidenceAtMs: AFTER, settledAtMs: AFTER + 1 });
     } finally { ledger.close(); }
@@ -188,7 +184,7 @@ describe('AEEP hold settlement: twice, a race and a restart', () => {
         if (source.startsWith('SELECT outcome FROM aeep_settlement')) seen.push(probe());
         return realPrepare.call(this, source);
       });
-      ledger.settleAeepEffect(dispatch.key, { source: 'repair' }, HOLD_END_MS, AEEP_SETTLEMENT_QUIET_MS);
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [] }, AFTER, AEEP_SETTLEMENT_QUIET_MS);
       ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'checked', HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS, AEEP_PR_UNRESOLVED_WINDOW_MS);
       expect(seen).toEqual(['locked', 'locked']);
     } finally { other.close(); ledger.close(); }
@@ -204,7 +200,7 @@ describe('AEEP hold settlement: twice, a race and a restart', () => {
       expect(reopened.readAeepSettlement(first.dispatch.key)).toEqual({ outcome: 'cleared-by-operator', evidence: 'operator', evidenceAtMs: HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS,
         settledAtMs: HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS, operator: 'ops-amy', reason: 'checked the code host by hand' });
       expect(reopened.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('cleared-by-operator');
-      expect(reopened.settleAeepEffect(first.dispatch.key, { source: 'repair' }, HOLD_END_MS + AEEP_PR_UNRESOLVED_WINDOW_MS + 1, AEEP_SETTLEMENT_QUIET_MS))
+      expect(reopened.settleAeepEffect(first.dispatch.key, { source: 'observer', observedAtMs: AFTER + 1, pullRequests: [] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS))
         .toEqual({ kind: 'already-settled', outcome: 'cleared-by-operator' });
     } finally { reopened.close(); }
   });
@@ -217,7 +213,7 @@ describe('AEEP hold settlement: twice, a race and a restart', () => {
     const ledger = new SqliteJobLedger(file);
     try {
       expect(ledger.readAeepSettlement('f'.repeat(64))).toBeUndefined();
-      expect(ledger.settleAeepEffect('f'.repeat(64), { source: 'repair' }, 1, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'unknown-key' });
+      expect(ledger.settleAeepEffect('f'.repeat(64), { source: 'observer', observedAtMs: 1, pullRequests: [] }, 1, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'refused', reason: 'unknown-key' });
     } finally { ledger.close(); }
   });
 });
@@ -319,6 +315,61 @@ describe('AEEP settlement core', () => {
       expect(core.clearHold(HOLD_JOB, 'ops-amy', 'checked')).toMatchObject({ kind: 'cleared', clearedAtMs: HOLD_END_MS + 9 });
       vi.spyOn(ledger, 'clearAeepHold').mockImplementation(() => { throw new Error('database is locked'); });
       expect(core.clearHold(HOLD_JOB, 'ops-amy', 'checked')).toEqual({ kind: 'unavailable' });
+    } finally { ledger.close(); }
+  });
+});
+
+describe('AEEP repair closing record: settles only from a listing of the whole head taken after the close', () => {
+  const settleRead = (answer: Awaited<ReturnType<AeepSettlementObserver['listForSettlement']>>) => ({ observer: observer(answer), repository: 'example/widgets' });
+
+  it('should settle closed-by-repair when the listing after the close shows only pull requests the repair job closed', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      const read = settleRead([{ number: 7, open: false }]);
+      expect(await createLedgerCloseRecords(ledger, () => AFTER + 5, read).record(dispatch.key, 7, AFTER)).toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
+      expect(read.observer.listForSettlement).toHaveBeenCalledWith('example/widgets', `refs/heads/aeep/${dispatch.key}`);
+      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'closed-by-repair', evidence: 'observer', evidenceAtMs: AFTER + 5, settledAtMs: AFTER + 5 });
+    } finally { ledger.close(); }
+  });
+
+  it('should refuse when the pull request was reopened before the check, so a reopen keeps the hold', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      expect(await createLedgerCloseRecords(ledger, () => AFTER + 5, settleRead([{ number: 7, open: true }])).record(dispatch.key, 7, AFTER))
+        .toEqual({ kind: 'refused', reason: 'pull-request-open' });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+
+  it('should refuse when the head also has a closed pull request that the repair job did not close', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      expect(await createLedgerCloseRecords(ledger, () => AFTER + 5, settleRead([{ number: 6, open: false }, { number: 7, open: false }])).record(dispatch.key, 7, AFTER))
+        .toEqual({ kind: 'refused', reason: 'closed-elsewhere' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toBeUndefined();
+    } finally { ledger.close(); }
+  });
+
+  it('should keep the record but settle nothing without a complete listing of the head', async () => {
+    const without = makeHeldLedger();
+    const unreadable = makeHeldLedger();
+    try {
+      expect(await createLedgerCloseRecords(without.ledger, () => AFTER + 5).record(without.dispatch.key, 7, AFTER)).toEqual({ kind: 'refused', reason: 'no-evidence' });
+      expect(await createLedgerCloseRecords(unreadable.ledger, () => AFTER + 5, settleRead('unreadable')).record(unreadable.dispatch.key, 7, AFTER))
+        .toEqual({ kind: 'refused', reason: 'no-evidence' });
+      expect(without.ledger.readAeepSettlement(without.dispatch.key)).toBeUndefined();
+      expect(unreadable.ledger.readAeepSettlement(unreadable.dispatch.key)).toBeUndefined();
+      expect(await createLedgerCloseRecords(without.ledger, () => AFTER + 6, settleRead([{ number: 7, open: false }])).record(without.dispatch.key, 7, AFTER))
+        .toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
+    } finally { without.ledger.close(); unreadable.ledger.close(); }
+  });
+
+  it('should settle a close listed inside the quiet period once a later listing of the head is taken after it', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.recordAeepRepairClose(dispatch.key, 7, HOLD_END_MS + 1, HOLD_END_MS + 2);
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [{ number: 7, open: false }] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
     } finally { ledger.close(); }
   });
 });

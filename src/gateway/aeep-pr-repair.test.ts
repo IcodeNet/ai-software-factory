@@ -910,11 +910,12 @@ describe('AEEP repair run: the closing record for a revoked key (issue #105)', (
     expect(record).toHaveBeenCalledWith(keyA, 7, now);
   });
 
-  it('should not record when the listing showed another open pull request on the same head', async () => {
+  it('should record only the pull request it closed when another is open on the same head, and leave the key to the full listing', async () => {
     const { sink } = fakeSink();
     const record = vi.fn(async () => undefined);
     await runAeepPrRepair(deps({ sink, closeRecords: { record } }, [pr({ number: 7 }), foreign(8)], revoked));
-    expect(record).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(keyA, 7, now);
   });
 
   it('should not record a close for another reason, a skipped close or a close that was reopened', async () => {

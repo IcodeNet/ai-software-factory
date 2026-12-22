@@ -586,10 +586,10 @@ export interface AeepRepairJobDeps {
   approvedHeadSha?: (key: string) => Promise<string | undefined>;
   /** Prunes old spent nonces and settled claims at the start of each run, using `nowMs`. */
   housekeeping?: AeepRepairHousekeeping;
-  /** The closing record for a revoked key: called after a confirmed `revoked-or-cancelled` close when this run's listing,
-   * taken at `listedAtMs`, showed no other open pull request on that head. It is the repair job's evidence that settles a
-   * reassignment hold (issue #105). A failure is ignored: the hold stays, which is the safe side. */
-  closeRecords?: { record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<void> };
+  /** The closing record for a revoked key: called after each confirmed `revoked-or-cancelled` close, for that one pull
+   * request, with `listedAtMs` the time before this run's listing. It settles a reassignment hold (issue #105) only
+   * through a later listing of the whole head in any state. A failure is ignored: the hold stays, which is the safe side. */
+  closeRecords?: { record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<unknown> };
 }
 
 export interface AeepRepairRunResult {
@@ -705,8 +705,8 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
       }
       result.closed.push(action.number);
       const key = action.key;
-      if (action.reason === 'revoked-or-cancelled' && key !== undefined && deps.closeRecords !== undefined &&
-          pullRequests.every(p => p.number === action.number || p.head.ref !== 'aeep/' + key)) {
+      // Only the pull request this run closed is recorded: the open-only listing says nothing about closed ones, so the whole key settles only from a listing of the head in any state.
+      if (action.reason === 'revoked-or-cancelled' && key !== undefined && deps.closeRecords !== undefined) {
         await deps.closeRecords.record(key, action.number, listedAtMs).catch(() => undefined);
       }
     } catch { result.failed.push(action.number); }

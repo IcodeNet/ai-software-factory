@@ -145,19 +145,19 @@ export type AeepEffectStartResult = 'started' | 'fenced' | 'conflict' | 'already
 /** Why the gateway's effect ended. Fixed vocabulary, so the column needs no redaction. */
 export type AeepEffectEndReason = 'completed' | 'revoked' | 'deadline' | 'failed' | 'authority-lost';
 
-/** How a reassignment hold was settled (issue #105). `did-not-land`: the observer saw no pull request on the head.
- * `closed-by-repair`: every pull request on the head was closed by the repair job. `cleared-by-operator`: a person decided. */
+/** How a reassignment hold was settled (issue #105). `did-not-land`: a listing of the head in any state found no pull
+ * request. `closed-by-repair`: that listing found only closed pull requests, each with a repair closing record, so every
+ * pull request the head ever had was closed by the repair job and was still closed when listed. `cleared-by-operator`: a person decided. */
 export type AeepSettlementOutcome = 'did-not-land' | 'closed-by-repair' | 'cleared-by-operator';
 
 /** What a revoked, started attempt looks like on the lookup and status reads. `effect-may-be-in-flight` and
  * `landed-and-bound` (a pull request bound after an evidence settlement, or with none) keep the hold; the outcomes release it. */
 export type AeepRevokedEffect = 'effect-may-be-in-flight' | 'landed-and-bound' | AeepSettlementOutcome;
 
-/** The only evidence a settlement may rest on: the read-only observer's list of every pull request on the key's head,
- * taken at `observedAtMs` (the time before the read began), or the repair job's closing record in the ledger. */
-export type AeepSettlementEvidence =
-  | { source: 'observer'; observedAtMs: number; pullRequests: ReadonlyArray<{ number: number; open: boolean }> }
-  | { source: 'repair' };
+/** The only evidence a settlement may rest on: the read-only observer's list of every pull request on the key's head, in
+ * any state, taken at `observedAtMs` (the time before the read began). The repair job's closing records count only
+ * through such a list, so a close that was later reopened, or a head that also had another pull request, never settles. */
+export type AeepSettlementEvidence = { source: 'observer'; observedAtMs: number; pullRequests: ReadonlyArray<{ number: number; open: boolean }> };
 
 /** `contradicts-completed-effect`: the calls ended `completed`, so the gateway read its pull request back, and an empty
  * list after that shows the list is wrong (stale, or filtered too narrowly), not that nothing landed. A person decides. */
@@ -174,8 +174,8 @@ export type AeepHoldClearResult = { kind: 'cleared'; dispatchKey: string; cleare
 
 export interface AeepSettlementRecord {
   outcome: AeepSettlementOutcome;
-  evidence: 'observer' | 'repair' | 'operator';
-  /** When the evidence was taken: the observer's read, the repair job's listing, or the operator's clearance. */
+  evidence: 'observer' | 'operator';
+  /** When the evidence was taken: the listing of the head, or the operator's clearance. */
   evidenceAtMs: number;
   settledAtMs: number;
   operator?: string;
@@ -254,7 +254,7 @@ const SCHEMA = `
     settled_at_ms INTEGER,
     PRIMARY KEY (dispatch_key, pull_request_number)
   );
-  -- The repair job's closing record: it closed this pull request on a revoked key, and its listing (taken at listed_at_ms) showed no other open one on the head.
+  -- The repair job's closing record: it closed this pull request on a revoked key, from a listing taken at listed_at_ms. It settles nothing alone.
   CREATE TABLE IF NOT EXISTS aeep_repair_close (
     dispatch_key TEXT NOT NULL,
     pull_request_number INTEGER NOT NULL,
@@ -633,7 +633,8 @@ export class SqliteJobLedger implements JobLedgerPort {
       ...(revokedEffect === undefined ? {} : { revokedEffect }) };
   }
 
-  /** The repair job's closing record for a revoked key (issue #105). The first record for a pull request stands. */
+  /** The repair job's closing record for a revoked key (issue #105). The first record for a pull request stands. It
+   * settles nothing alone: a listing of the whole head must show the pull request still closed (`settleAeepEffect`). */
   recordAeepRepairClose(key: string, pullRequestNumber: number, listedAtMs: number, closedAtMs: number): void {
     if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1 ||
         !Number.isSafeInteger(listedAtMs) || !Number.isSafeInteger(closedAtMs) || closedAtMs < listedAtMs) throw new Error('Invalid repair close record');
@@ -656,10 +657,9 @@ export class SqliteJobLedger implements JobLedgerPort {
    * still be answered, and a list read straight after a write can lag behind it. The first settlement stands.
    */
   settleAeepEffect(key: string, evidence: AeepSettlementEvidence, nowMs: number, quietMs: number): AeepSettlementResult {
-    const observed = evidence.source === 'observer';
-    if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(nowMs) || !Number.isSafeInteger(quietMs) || quietMs < 0 ||
-        (observed ? !Number.isSafeInteger(evidence.observedAtMs) || evidence.observedAtMs > nowMs || !Array.isArray(evidence.pullRequests) ||
-          evidence.pullRequests.some(p => !Number.isSafeInteger(p?.number) || p.number < 1 || typeof p.open !== 'boolean') : evidence.source !== 'repair'))
+    if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(nowMs) || !Number.isSafeInteger(quietMs) || quietMs < 0 || evidence?.source !== 'observer' ||
+        !Number.isSafeInteger(evidence.observedAtMs) || evidence.observedAtMs > nowMs || !Array.isArray(evidence.pullRequests) ||
+        evidence.pullRequests.some(p => !Number.isSafeInteger(p?.number) || p.number < 1 || typeof p.open !== 'boolean'))
       throw new Error('Invalid settlement');
     const refuse = (reason: AeepSettlementRefusal): AeepSettlementResult => ({ kind: 'refused', reason });
     return this.db.transaction((): AeepSettlementResult => {
@@ -676,26 +676,14 @@ export class SqliteJobLedger implements JobLedgerPort {
       // A marker with no effect row has no start or end time, so no evidence can be dated after it: only a person settles it.
       if (row.started_at_ms === null || row.ended_at_ms === null) return refuse('in-flight');
       const earliest = row.ended_at_ms + quietMs;
-      let outcome: AeepSettlementOutcome;
-      let evidenceAtMs: number;
-      if (evidence.source === 'observer') {
-        if (evidence.observedAtMs < earliest) return refuse('evidence-too-early');
-        if (evidence.pullRequests.some(p => p.open)) return refuse('pull-request-open');
-        const closedByRepair = this.db.prepare<[string, number], { n: number }>('SELECT COUNT(*) AS n FROM aeep_repair_close WHERE dispatch_key = ? AND pull_request_number = ?');
-        if (evidence.pullRequests.some(p => closedByRepair.get(key, p.number)?.n !== 1)) return refuse('closed-elsewhere');
-        if (evidence.pullRequests.length === 0 && row.end_reason === 'completed') return refuse('contradicts-completed-effect');
-        outcome = evidence.pullRequests.length === 0 ? 'did-not-land' : 'closed-by-repair';
-        evidenceAtMs = evidence.observedAtMs;
-      } else {
-        const records = this.db.prepare<[string], { listed_at_ms: number }>('SELECT listed_at_ms FROM aeep_repair_close WHERE dispatch_key = ? ORDER BY listed_at_ms DESC').all(key);
-        const latest = records[0];
-        if (latest === undefined) return refuse('no-evidence');
-        if (latest.listed_at_ms < earliest) return refuse('evidence-too-early');
-        outcome = 'closed-by-repair';
-        evidenceAtMs = latest.listed_at_ms;
-      }
-      this.db.prepare('INSERT INTO aeep_settlement (dispatch_key, outcome, evidence, evidence_at_ms, settled_at_ms, operator, reason) VALUES (?, ?, ?, ?, ?, NULL, NULL)')
-        .run(key, outcome, evidence.source, evidenceAtMs, nowMs);
+      if (evidence.observedAtMs < earliest) return refuse('evidence-too-early');
+      if (evidence.pullRequests.some(p => p.open)) return refuse('pull-request-open');
+      const closedByRepair = this.db.prepare<[string, number], { n: number }>('SELECT COUNT(*) AS n FROM aeep_repair_close WHERE dispatch_key = ? AND pull_request_number = ?');
+      if (evidence.pullRequests.some(p => closedByRepair.get(key, p.number)?.n !== 1)) return refuse('closed-elsewhere');
+      if (evidence.pullRequests.length === 0 && row.end_reason === 'completed') return refuse('contradicts-completed-effect');
+      const outcome: AeepSettlementOutcome = evidence.pullRequests.length === 0 ? 'did-not-land' : 'closed-by-repair';
+      this.db.prepare("INSERT INTO aeep_settlement (dispatch_key, outcome, evidence, evidence_at_ms, settled_at_ms, operator, reason) VALUES (?, ?, 'observer', ?, ?, NULL, NULL)")
+        .run(key, outcome, evidence.observedAtMs, nowMs);
       return { kind: 'settled', outcome };
     }).immediate();
   }

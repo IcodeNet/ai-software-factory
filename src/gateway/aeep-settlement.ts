@@ -24,7 +24,7 @@ export type AeepClearHoldResult = AeepHoldClearResult | { kind: 'invalid' } | { 
  * Settles a reassignment hold (issue #105, "Operator recovery for a reassignment hold"). After a revoked "started"
  * attempt the acknowledgement says an effect may be in flight; this core records what is known instead, either from
  * the observer's settlement read, or from an operator who was authenticated by the caller. The repair job's closing
- * record settles through `createLedgerCloseRecords`. Nothing here calls the code host except through the observer.
+ * record settles through `createLedgerCloseRecords`, with the same read. Nothing here calls the code host except through the observer.
  */
 export class AeepSettlementCore {
   constructor(
@@ -59,13 +59,25 @@ export class AeepSettlementCore {
   }
 }
 
+/** The settlement read the repair job's closing record uses: the observer and the repository it is pinned to. */
+export interface AeepCloseRecordSettlement { observer: AeepSettlementObserver; repository: string }
+
 /**
- * The repair job's closing record over the ledger: write the record, then try to settle the hold from it. A refusal
- * (for example a close listed before the calls ended) leaves the hold for the observer or a person.
+ * The repair job's closing record over the ledger: write the record, then read every pull request on the head in any
+ * state, after the close, and settle only from that list. The list proves the pull request is still closed (a reopen is
+ * refused as `pull-request-open`) and that the head had no other pull request the repair job did not close
+ * (`closed-elsewhere`). Without the read, or when it is unreadable, the record is kept and the hold waits for a later
+ * read or a person.
  */
-export function createLedgerCloseRecords(ledger: Pick<SqliteJobLedger, 'recordAeepRepairClose' | 'settleAeepEffect'>, nowMs: () => number): { record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<void> } {
+export function createLedgerCloseRecords(ledger: Pick<SqliteJobLedger, 'recordAeepRepairClose' | 'settleAeepEffect'>, nowMs: () => number,
+  settlement?: AeepCloseRecordSettlement): { record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<AeepSettlementResult> } {
   return { async record(key, pullRequestNumber, listedAtMs) {
     ledger.recordAeepRepairClose(key, pullRequestNumber, listedAtMs, nowMs());
-    ledger.settleAeepEffect(key, { source: 'repair' }, nowMs(), AEEP_SETTLEMENT_QUIET_MS);
+    if (settlement === undefined) return { kind: 'refused', reason: 'no-evidence' };
+    // Taken before the read starts, as in the core, so a slow read can only make the list look older.
+    const observedAtMs = nowMs();
+    const pullRequests = await settlement.observer.listForSettlement(settlement.repository, `refs/heads/aeep/${key}`).catch(() => 'unreadable' as const);
+    if (!Array.isArray(pullRequests)) return { kind: 'refused', reason: 'no-evidence' };
+    return ledger.settleAeepEffect(key, { source: 'observer', observedAtMs, pullRequests }, nowMs(), AEEP_SETTLEMENT_QUIET_MS);
   } };
 }
