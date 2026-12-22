@@ -136,11 +136,10 @@ describe('AEEP hold settlement in the ledger: refusals', () => {
 });
 
 describe('AEEP hold settlement: twice, a race and a restart', () => {
-  it('should keep the first settlement and answer already-settled to a second one, from any source', () => {
+  it('should keep the first settlement and answer already-settled to a second one that agrees, or to an operator', () => {
     const { ledger, dispatch } = makeHeldLedger();
     try {
       ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS);
-      ledger.recordAeepRepairClose(dispatch.key, 7, AFTER + 2, AFTER + 3);
       expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 4, pullRequests: [] }, AFTER + 4, AEEP_SETTLEMENT_QUIET_MS)).toEqual({ kind: 'already-settled', outcome: 'did-not-land' });
       expect(ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'checked by hand', AFTER + 5, AEEP_PR_UNRESOLVED_WINDOW_MS)).toEqual({ kind: 'already-settled', outcome: 'did-not-land' });
       expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'did-not-land', evidence: 'observer', evidenceAtMs: AFTER, settledAtMs: AFTER + 1 });
@@ -181,7 +180,7 @@ describe('AEEP hold settlement: twice, a race and a restart', () => {
       const seen: string[] = [];
       const realPrepare = Database.prototype.prepare;
       vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: InstanceType<typeof Database>, source: string) {
-        if (source.startsWith('SELECT outcome FROM aeep_settlement')) seen.push(probe());
+        if (/^SELECT outcome(, evidence_at_ms)? FROM aeep_settlement/.test(source)) seen.push(probe());
         return realPrepare.call(this, source);
       });
       ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [] }, AFTER, AEEP_SETTLEMENT_QUIET_MS);
@@ -370,6 +369,75 @@ describe('AEEP repair closing record: settles only from a listing of the whole h
       ledger.recordAeepRepairClose(dispatch.key, 7, HOLD_END_MS + 1, HOLD_END_MS + 2);
       expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [{ number: 7, open: false }] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS))
         .toEqual({ kind: 'settled', outcome: 'closed-by-repair' });
+    } finally { ledger.close(); }
+  });
+});
+
+describe('AEEP settlement: later evidence that contradicts it', () => {
+  const settleEmpty = (ledger: SqliteJobLedger, key: string) => ledger.settleAeepEffect(key, { source: 'observer', observedAtMs: AFTER, pullRequests: [] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS);
+
+  it('should keep did-not-land, answer contradicts-settlement for a later list with a pull request, and read landed-after-settlement', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      settleEmpty(ledger, dispatch.key);
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 2, pullRequests: [{ number: 9, open: true }] }, AFTER + 3, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'contradicts-settlement', outcome: 'did-not-land', jobId: HOLD_JOB });
+      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'did-not-land', evidence: 'observer', evidenceAtMs: AFTER, settledAtMs: AFTER + 1,
+        contradiction: { source: 'observer', seenAtMs: AFTER + 2 } });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+      expect(ledger.lookupAeepDispatch(dispatch.key)?.revokedEffect).toBe('landed-after-settlement');
+    } finally { ledger.close(); }
+  });
+
+  it('should read landed-after-settlement when the repair job records a close on a key settled as did-not-land', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      settleEmpty(ledger, dispatch.key);
+      expect(ledger.recordAeepRepairClose(dispatch.key, 9, AFTER + 2, AFTER + 3)).toEqual({ kind: 'contradicts-settlement', outcome: 'did-not-land', jobId: HOLD_JOB });
+      expect(ledger.readAeepSettlement(dispatch.key)?.contradiction).toEqual({ source: 'repair', seenAtMs: AFTER + 3 });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+    } finally { ledger.close(); }
+  });
+
+  it('should read landed-after-settlement when a later list shows a pull request settled as closed-by-repair open again', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      expect(ledger.recordAeepRepairClose(dispatch.key, 7, AFTER, AFTER + 1)).toEqual({ kind: 'recorded' });
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 2, pullRequests: [{ number: 7, open: false }] }, AFTER + 2, AEEP_SETTLEMENT_QUIET_MS);
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 3, pullRequests: [{ number: 7, open: true }] }, AFTER + 3, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'contradicts-settlement', outcome: 'closed-by-repair', jobId: HOLD_JOB });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+    } finally { ledger.close(); }
+  });
+
+  it('should answer already-settled to evidence that agrees, and to an open list taken before a closed-by-repair settlement', () => {
+    const empty = makeHeldLedger();
+    const closed = makeHeldLedger();
+    try {
+      settleEmpty(empty.ledger, empty.dispatch.key);
+      expect(empty.ledger.settleAeepEffect(empty.dispatch.key, { source: 'observer', observedAtMs: AFTER + 2, pullRequests: [] }, AFTER + 2, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'already-settled', outcome: 'did-not-land' });
+      closed.ledger.recordAeepRepairClose(closed.dispatch.key, 7, AFTER, AFTER + 1);
+      closed.ledger.settleAeepEffect(closed.dispatch.key, { source: 'observer', observedAtMs: AFTER + 5, pullRequests: [{ number: 7, open: false }] }, AFTER + 5, AEEP_SETTLEMENT_QUIET_MS);
+      expect(closed.ledger.settleAeepEffect(closed.dispatch.key, { source: 'observer', observedAtMs: AFTER + 4, pullRequests: [{ number: 7, open: true }] }, AFTER + 6, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'already-settled', outcome: 'closed-by-repair' });
+      expect(empty.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('did-not-land');
+      expect(closed.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('closed-by-repair');
+    } finally { empty.ledger.close(); closed.ledger.close(); }
+  });
+
+  it('should log a warning with the job id when the core or the closing record meets contradicting evidence', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      settleEmpty(ledger, dispatch.key);
+      const warn = vi.fn();
+      expect(await new AeepSettlementCore(ledger, observer([{ number: 9, open: true }]), () => AFTER + 2, { warn }).settleFromObserver(dispatch))
+        .toEqual({ kind: 'contradicts-settlement', outcome: 'did-not-land', jobId: HOLD_JOB });
+      await createLedgerCloseRecords(ledger, () => AFTER + 3, undefined, { warn }).record(dispatch.key, 9, AFTER + 2);
+      expect(warn).toHaveBeenNthCalledWith(1, { jobId: HOLD_JOB, outcome: 'did-not-land', source: 'observer' },
+        'AEEP evidence contradicts a settled reassignment hold; the first record stands and the status reads landed-after-settlement');
+      expect(warn).toHaveBeenNthCalledWith(2, { jobId: HOLD_JOB, outcome: 'did-not-land', source: 'repair' },
+        'AEEP evidence contradicts a settled reassignment hold; the first record stands and the status reads landed-after-settlement');
     } finally { ledger.close(); }
   });
 });

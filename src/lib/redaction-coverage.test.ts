@@ -44,6 +44,8 @@ const TEXT_COLUMNS: Record<string, Redacted | Safe> = {
   'aeep_settlement.operator': { safe: 'operator handle, checked against a letters, digits and ._- pattern' },
   'aeep_settlement.outcome': { safe: 'fixed vocabulary from code' },
   'aeep_settlement.reason': { writer: 'src/ledger/job-ledger.ts', call: 'redactGateText(reason' },
+  'aeep_settlement_contradiction.dispatch_key': { safe: 'validated hash of task identity and fence' },
+  'aeep_settlement_contradiction.source': { safe: 'fixed vocabulary from code' },
   'delivery_ids.first_seen_at': { safe: 'timestamp' },
   'delivery_ids.id_hash': { safe: 'sha256 of the delivery id, never the id' },
   'delivery_ids.body_hash': { safe: 'sha256 of the raw request body, never the body' },

@@ -149,7 +149,7 @@ export function wireAeepRepair(options: AeepRepairWiringOptions): { tick: () => 
     ...(options.ledger.recordAeepRepairClose === undefined || options.ledger.settleAeepEffect === undefined ? {}
       : { closeRecords: createLedgerCloseRecords({ recordAeepRepairClose: options.ledger.recordAeepRepairClose.bind(options.ledger),
         settleAeepEffect: options.ledger.settleAeepEffect.bind(options.ledger) }, nowMs,
-        options.settlementObserver === undefined ? undefined : { observer: options.settlementObserver, repository: options.policy.repository }) }),
+        options.settlementObserver === undefined ? undefined : { observer: options.settlementObserver, repository: options.policy.repository }, options.logger) }),
     policy: options.policy satisfies Omit<AeepRepairPolicy, 'nowMs' | 'reconciledKeys'>, nowMs,
   }, result => {
     if (result.outcome === 'listing-failed') options.logger.warn({ reconciled: result.reconciled }, 'AEEP repair could not list pull requests, so it did nothing this run');

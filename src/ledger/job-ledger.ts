@@ -150,9 +150,10 @@ export type AeepEffectEndReason = 'completed' | 'revoked' | 'deadline' | 'failed
  * pull request the head ever had was closed by the repair job and was still closed when listed. `cleared-by-operator`: a person decided. */
 export type AeepSettlementOutcome = 'did-not-land' | 'closed-by-repair' | 'cleared-by-operator';
 
-/** What a revoked, started attempt looks like on the lookup and status reads. `effect-may-be-in-flight` and
- * `landed-and-bound` (a pull request bound after an evidence settlement, or with none) keep the hold; the outcomes release it. */
-export type AeepRevokedEffect = 'effect-may-be-in-flight' | 'landed-and-bound' | AeepSettlementOutcome;
+/** What a revoked, started attempt looks like on the lookup and status reads. `effect-may-be-in-flight`,
+ * `landed-and-bound` (a pull request bound after an evidence settlement, or with none) and `landed-after-settlement`
+ * (later evidence showed a pull request that the evidence settlement said was not there) keep the hold; the outcomes release it. */
+export type AeepRevokedEffect = 'effect-may-be-in-flight' | 'landed-and-bound' | 'landed-after-settlement' | AeepSettlementOutcome;
 
 /** The only evidence a settlement may rest on: the read-only observer's list of every pull request on the key's head, in
  * any state, taken at `observedAtMs` (the time before the read began). The repair job's closing records count only
@@ -164,8 +165,13 @@ export type AeepSettlementEvidence = { source: 'observer'; observedAtMs: number;
 export type AeepSettlementRefusal = 'unknown-key' | 'not-revoked' | 'nothing-started' | 'bound' | 'in-flight' | 'evidence-too-early'
   | 'pull-request-open' | 'closed-elsewhere' | 'no-evidence' | 'contradicts-completed-effect';
 
-/** A second settlement never overwrites the first: it answers `already-settled` with the outcome that stands. */
-export type AeepSettlementResult = { kind: 'settled' | 'already-settled'; outcome: AeepSettlementOutcome } | { kind: 'refused'; reason: AeepSettlementRefusal };
+/** A second settlement never overwrites the first: it answers `already-settled` with the outcome that stands, or
+ * `contradicts-settlement` (with the job id, for the warning) when its evidence shows a pull request the first one said was not there. */
+export type AeepSettlementResult = { kind: 'settled' | 'already-settled'; outcome: AeepSettlementOutcome }
+  | { kind: 'contradicts-settlement'; outcome: AeepSettlementOutcome; jobId: string } | { kind: 'refused'; reason: AeepSettlementRefusal };
+
+/** `contradicts-settlement`: the key was settled as `did-not-land`, so this close shows that something did land. */
+export type AeepRepairCloseResult = { kind: 'recorded' } | { kind: 'contradicts-settlement'; outcome: AeepSettlementOutcome; jobId: string };
 
 export type AeepHoldClearRefusal = 'unknown-job' | 'not-revoked' | 'nothing-started' | 'in-flight';
 
@@ -180,6 +186,8 @@ export interface AeepSettlementRecord {
   settledAtMs: number;
   operator?: string;
   reason?: string;
+  /** The first later evidence that contradicted an evidence settlement: a list of the head, or a repair closing record. */
+  contradiction?: { source: 'observer' | 'repair'; seenAtMs: number };
 }
 
 /** An operator handle: the same shape as a gate approver. */
@@ -271,6 +279,13 @@ const SCHEMA = `
     settled_at_ms INTEGER NOT NULL,
     operator TEXT,
     reason TEXT
+  );
+  -- The first later evidence that contradicted an evidence settlement (issue #105). The settlement row is kept as it was.
+  CREATE TABLE IF NOT EXISTS aeep_settlement_contradiction (
+    dispatch_key TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    seen_at_ms INTEGER NOT NULL,
+    recorded_at_ms INTEGER NOT NULL
   );
 `;
 
@@ -615,19 +630,21 @@ export class SqliteJobLedger implements JobLedgerPort {
   private readAeepReceipt(column: 'dispatch_key' | 'id', value: string): AeepDispatchReceipt | undefined {
     const row = this.db.prepare<[string], { id: string; dispatch_key: string; dispatch_payload_hash: string; state: JobState; dispatch_pr_number: number | null;
       dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null; dispatch_pr_binding_hash: string | null; revoked_through: number | null;
-      effect_key: string | null; outcome: AeepSettlementOutcome | null }>(
+      effect_key: string | null; outcome: AeepSettlementOutcome | null; contradicted: number }>(
       `SELECT j.id, j.dispatch_key, j.dispatch_payload_hash, j.state, j.dispatch_pr_number, j.dispatch_fence, j.dispatch_pr_attempt_hash,
-              j.dispatch_pr_binding_hash, f.revoked_through, e.dispatch_key AS effect_key, s.outcome
+              j.dispatch_pr_binding_hash, f.revoked_through, e.dispatch_key AS effect_key, s.outcome,
+              EXISTS (SELECT 1 FROM aeep_settlement_contradiction c WHERE c.dispatch_key = j.dispatch_key) AS contradicted
        FROM job_ledger j LEFT JOIN aeep_fence f ON f.task_hash = j.dispatch_task_hash LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key
        LEFT JOIN aeep_settlement s ON s.dispatch_key = j.dispatch_key WHERE j.${column} = ? AND j.dispatch_key IS NOT NULL`,
     ).get(value);
     if (row === undefined) return undefined;
     const revoked = row.revoked_through !== null && row.dispatch_fence !== null && row.dispatch_fence <= row.revoked_through;
     const started = row.dispatch_pr_attempt_hash !== null || row.effect_key !== null;
-    // A binding after an evidence settlement contradicts that evidence, so it reads as landed; an operator's clearance is a person's decision and stands.
+    // A binding or later evidence of a pull request contradicts an evidence settlement, so it reads as landed; an operator's clearance is a person's decision and stands.
     const revokedEffect: AeepRevokedEffect | undefined = !revoked || !started ? undefined
       : row.outcome === 'cleared-by-operator' ? row.outcome
-        : row.dispatch_pr_binding_hash !== null ? 'landed-and-bound' : row.outcome ?? 'effect-may-be-in-flight';
+        : row.dispatch_pr_binding_hash !== null ? 'landed-and-bound'
+          : row.outcome !== null && row.contradicted === 1 ? 'landed-after-settlement' : row.outcome ?? 'effect-may-be-in-flight';
     return { dispatchKey: row.dispatch_key, payloadSha256: row.dispatch_payload_hash, jobId: row.id, state: row.state,
       ...(row.dispatch_pr_number === null ? {} : { pullRequestNumber: row.dispatch_pr_number }),
       ...(revokedEffect === undefined ? {} : { revokedEffect }) };
@@ -635,11 +652,25 @@ export class SqliteJobLedger implements JobLedgerPort {
 
   /** The repair job's closing record for a revoked key (issue #105). The first record for a pull request stands. It
    * settles nothing alone: a listing of the whole head must show the pull request still closed (`settleAeepEffect`). */
-  recordAeepRepairClose(key: string, pullRequestNumber: number, listedAtMs: number, closedAtMs: number): void {
+  recordAeepRepairClose(key: string, pullRequestNumber: number, listedAtMs: number, closedAtMs: number): AeepRepairCloseResult {
     if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1 ||
         !Number.isSafeInteger(listedAtMs) || !Number.isSafeInteger(closedAtMs) || closedAtMs < listedAtMs) throw new Error('Invalid repair close record');
-    this.db.prepare('INSERT OR IGNORE INTO aeep_repair_close (dispatch_key, pull_request_number, listed_at_ms, closed_at_ms) VALUES (?, ?, ?, ?)')
-      .run(key, pullRequestNumber, listedAtMs, closedAtMs);
+    return this.db.transaction((): AeepRepairCloseResult => {
+      this.db.prepare('INSERT OR IGNORE INTO aeep_repair_close (dispatch_key, pull_request_number, listed_at_ms, closed_at_ms) VALUES (?, ?, ?, ?)')
+        .run(key, pullRequestNumber, listedAtMs, closedAtMs);
+      // The repair job closes only the gateway's own pull request on this key, so its close proves that "did not land" was wrong.
+      const settled = this.db.prepare<[string], { outcome: AeepSettlementOutcome; job_id: string }>(
+        'SELECT s.outcome, j.id AS job_id FROM aeep_settlement s JOIN job_ledger j ON j.dispatch_key = s.dispatch_key WHERE s.dispatch_key = ?').get(key);
+      if (settled?.outcome !== 'did-not-land') return { kind: 'recorded' };
+      this.recordAeepContradiction(key, 'repair', closedAtMs, closedAtMs);
+      return { kind: 'contradicts-settlement', outcome: settled.outcome, jobId: settled.job_id };
+    }).immediate();
+  }
+
+  /** The first contradiction stands, like the settlement it contradicts. Called inside the caller's transaction. */
+  private recordAeepContradiction(key: string, source: 'observer' | 'repair', seenAtMs: number, nowMs: number): void {
+    this.db.prepare('INSERT OR IGNORE INTO aeep_settlement_contradiction (dispatch_key, source, seen_at_ms, recorded_at_ms) VALUES (?, ?, ?, ?)')
+      .run(key, source, seenAtMs, nowMs);
   }
 
   /** The hold a revoked, started attempt leaves, read inside the caller's transaction. */
@@ -663,13 +694,17 @@ export class SqliteJobLedger implements JobLedgerPort {
       throw new Error('Invalid settlement');
     const refuse = (reason: AeepSettlementRefusal): AeepSettlementResult => ({ kind: 'refused', reason });
     return this.db.transaction((): AeepSettlementResult => {
-      const settled = this.db.prepare<[string], { outcome: AeepSettlementOutcome }>('SELECT outcome FROM aeep_settlement WHERE dispatch_key = ?').get(key);
-      const row = this.db.prepare<[string], { dispatch_task_hash: string | null; dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null;
+      const settled = this.db.prepare<[string], { outcome: AeepSettlementOutcome; evidence_at_ms: number }>('SELECT outcome, evidence_at_ms FROM aeep_settlement WHERE dispatch_key = ?').get(key);
+      const row = this.db.prepare<[string], { id: string; dispatch_task_hash: string | null; dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null;
         dispatch_pr_binding_hash: string | null; started_at_ms: number | null; ended_at_ms: number | null; end_reason: AeepEffectEndReason | null }>(
-        `SELECT j.dispatch_task_hash, j.dispatch_fence, j.dispatch_pr_attempt_hash, j.dispatch_pr_binding_hash, e.started_at_ms, e.ended_at_ms, e.end_reason
+        `SELECT j.id, j.dispatch_task_hash, j.dispatch_fence, j.dispatch_pr_attempt_hash, j.dispatch_pr_binding_hash, e.started_at_ms, e.ended_at_ms, e.end_reason
          FROM job_ledger j LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key WHERE j.dispatch_key = ?`).get(key);
       if (row === undefined) return refuse('unknown-key');
-      if (settled !== undefined) return { kind: 'already-settled', outcome: settled.outcome };
+      if (settled !== undefined) {
+        if (!this.contradictsAeepSettlement(key, settled, evidence)) return { kind: 'already-settled', outcome: settled.outcome };
+        this.recordAeepContradiction(key, 'observer', evidence.observedAtMs, nowMs);
+        return { kind: 'contradicts-settlement', outcome: settled.outcome, jobId: row.id };
+      }
       const hold = this.aeepHold(row);
       if (hold !== undefined) return refuse(hold);
       if (row.dispatch_pr_binding_hash !== null) return refuse('bound');
@@ -686,6 +721,16 @@ export class SqliteJobLedger implements JobLedgerPort {
         .run(key, outcome, evidence.observedAtMs, nowMs);
       return { kind: 'settled', outcome };
     }).immediate();
+  }
+
+  /** Whether a later list of the head contradicts an evidence settlement. Any pull request on the head contradicts
+   * `did-not-land`, whenever it was listed; an open one, or one the repair job did not close, contradicts `closed-by-repair`
+   * only when listed at or after that settlement's own list. A person's clearance is never contradicted. */
+  private contradictsAeepSettlement(key: string, settled: { outcome: AeepSettlementOutcome; evidence_at_ms: number }, evidence: AeepSettlementEvidence): boolean {
+    if (settled.outcome === 'did-not-land') return evidence.pullRequests.length > 0;
+    if (settled.outcome !== 'closed-by-repair' || evidence.observedAtMs < settled.evidence_at_ms) return false;
+    const closedByRepair = this.db.prepare<[string, number], { n: number }>('SELECT COUNT(*) AS n FROM aeep_repair_close WHERE dispatch_key = ? AND pull_request_number = ?');
+    return evidence.pullRequests.some(p => p.open || closedByRepair.get(key, p.number)?.n !== 1);
   }
 
   /**
@@ -717,10 +762,12 @@ export class SqliteJobLedger implements JobLedgerPort {
   /** Inspection read of a settled hold: the outcome, its evidence and, for an operator clearance, who and why. */
   readAeepSettlement(key: string): AeepSettlementRecord | undefined {
     const row = this.db.prepare<[string], { outcome: AeepSettlementOutcome; evidence: AeepSettlementRecord['evidence']; evidence_at_ms: number; settled_at_ms: number;
-      operator: string | null; reason: string | null }>(
-      'SELECT outcome, evidence, evidence_at_ms, settled_at_ms, operator, reason FROM aeep_settlement WHERE dispatch_key = ?').get(key);
+      operator: string | null; reason: string | null; contradiction_source: 'observer' | 'repair' | null; contradiction_at_ms: number | null }>(
+      `SELECT s.outcome, s.evidence, s.evidence_at_ms, s.settled_at_ms, s.operator, s.reason, c.source AS contradiction_source, c.seen_at_ms AS contradiction_at_ms
+       FROM aeep_settlement s LEFT JOIN aeep_settlement_contradiction c ON c.dispatch_key = s.dispatch_key WHERE s.dispatch_key = ?`).get(key);
     return row === undefined ? undefined : { outcome: row.outcome, evidence: row.evidence, evidenceAtMs: row.evidence_at_ms, settledAtMs: row.settled_at_ms,
-      ...(row.operator === null ? {} : { operator: row.operator }), ...(row.reason === null ? {} : { reason: row.reason }) };
+      ...(row.operator === null ? {} : { operator: row.operator }), ...(row.reason === null ? {} : { reason: row.reason }),
+      ...(row.contradiction_source === null || row.contradiction_at_ms === null ? {} : { contradiction: { source: row.contradiction_source, seenAtMs: row.contradiction_at_ms } }) };
   }
 
   /**

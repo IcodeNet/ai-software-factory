@@ -17,6 +17,11 @@ export interface AeepSettlementObserver {
   listForSettlement(repository: string, headRef: string, signal?: AbortSignal): Promise<ReadonlyArray<{ number: number; open: boolean }> | 'unreadable'>;
 }
 
+/** Where a warning goes when later evidence contradicts a settlement. */
+export interface AeepSettlementLogger { warn(fields: Record<string, unknown>, message: string): void }
+
+const CONTRADICTION_WARNING = 'AEEP evidence contradicts a settled reassignment hold; the first record stands and the status reads landed-after-settlement';
+
 export type AeepObserverSettleResult = AeepSettlementResult | { kind: 'refused'; reason: 'invalid' } | { kind: 'unavailable' };
 export type AeepClearHoldResult = AeepHoldClearResult | { kind: 'invalid' } | { kind: 'unavailable' };
 
@@ -31,6 +36,7 @@ export class AeepSettlementCore {
     private readonly ledger: Pick<SqliteJobLedger, 'settleAeepEffect' | 'clearAeepHold'>,
     private readonly observer: AeepSettlementObserver | undefined,
     private readonly nowMs: () => number = () => Date.now(),
+    private readonly logger?: AeepSettlementLogger,
   ) {}
 
   async settleFromObserver(input: unknown, signal?: AbortSignal): Promise<AeepObserverSettleResult> {
@@ -46,7 +52,10 @@ export class AeepSettlementCore {
       pullRequests = await this.observer.listForSettlement(repository, `refs/heads/aeep/${key}`, signal);
     } catch { return { kind: 'refused', reason: 'no-evidence' }; }
     if (!Array.isArray(pullRequests)) return { kind: 'refused', reason: 'no-evidence' };
-    try { return this.ledger.settleAeepEffect(key, { source: 'observer', observedAtMs, pullRequests }, this.nowMs(), AEEP_SETTLEMENT_QUIET_MS); } catch { return { kind: 'unavailable' }; }
+    let result: AeepSettlementResult;
+    try { result = this.ledger.settleAeepEffect(key, { source: 'observer', observedAtMs, pullRequests }, this.nowMs(), AEEP_SETTLEMENT_QUIET_MS); } catch { return { kind: 'unavailable' }; }
+    if (result.kind === 'contradicts-settlement') this.logger?.warn({ jobId: result.jobId, outcome: result.outcome, source: 'observer' }, CONTRADICTION_WARNING);
+    return result;
   }
 
   /** The operator path. The caller authenticates the operator first; an invalid handle or reason is refused here. */
@@ -70,14 +79,20 @@ export interface AeepCloseRecordSettlement { observer: AeepSettlementObserver; r
  * read or a person.
  */
 export function createLedgerCloseRecords(ledger: Pick<SqliteJobLedger, 'recordAeepRepairClose' | 'settleAeepEffect'>, nowMs: () => number,
-  settlement?: AeepCloseRecordSettlement): { record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<AeepSettlementResult> } {
+  settlement?: AeepCloseRecordSettlement, logger?: AeepSettlementLogger): { record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<AeepSettlementResult> } {
   return { async record(key, pullRequestNumber, listedAtMs) {
-    ledger.recordAeepRepairClose(key, pullRequestNumber, listedAtMs, nowMs());
+    const recorded = ledger.recordAeepRepairClose(key, pullRequestNumber, listedAtMs, nowMs());
+    if (recorded.kind === 'contradicts-settlement') {
+      logger?.warn({ jobId: recorded.jobId, outcome: recorded.outcome, source: 'repair' }, CONTRADICTION_WARNING);
+      return recorded;
+    }
     if (settlement === undefined) return { kind: 'refused', reason: 'no-evidence' };
     // Taken before the read starts, as in the core, so a slow read can only make the list look older.
     const observedAtMs = nowMs();
     const pullRequests = await settlement.observer.listForSettlement(settlement.repository, `refs/heads/aeep/${key}`).catch(() => 'unreadable' as const);
     if (!Array.isArray(pullRequests)) return { kind: 'refused', reason: 'no-evidence' };
-    return ledger.settleAeepEffect(key, { source: 'observer', observedAtMs, pullRequests }, nowMs(), AEEP_SETTLEMENT_QUIET_MS);
+    const result = ledger.settleAeepEffect(key, { source: 'observer', observedAtMs, pullRequests }, nowMs(), AEEP_SETTLEMENT_QUIET_MS);
+    if (result.kind === 'contradicts-settlement') logger?.warn({ jobId: result.jobId, outcome: result.outcome, source: 'observer' }, CONTRADICTION_WARNING);
+    return result;
   } };
 }

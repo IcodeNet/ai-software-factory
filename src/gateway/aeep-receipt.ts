@@ -101,7 +101,7 @@ export interface AeepReceiptLedger {
 export type ReserveResult = AeepReservation | { kind: 'denied' | 'invalid' | 'unavailable' };
 export type ReadResult = { kind: 'observed'; receipt: AeepDispatchReceipt } | { kind: 'denied' | 'invalid' | 'unavailable' | 'not-found' };
 
-const REVOKED_EFFECTS: ReadonlySet<AeepRevokedEffect> = new Set(['effect-may-be-in-flight', 'landed-and-bound', 'did-not-land', 'closed-by-repair', 'cleared-by-operator']);
+const REVOKED_EFFECTS: ReadonlySet<AeepRevokedEffect> = new Set(['effect-may-be-in-flight', 'landed-and-bound', 'landed-after-settlement', 'did-not-land', 'closed-by-repair', 'cleared-by-operator']);
 function cleanReceipt(receipt: AeepDispatchReceipt): AeepDispatchReceipt | undefined {
   if (!receipt || !/^[a-f0-9]{64}$/.test(receipt.dispatchKey) ||
       !/^[a-f0-9]{64}$/.test(receipt.payloadSha256) ||
