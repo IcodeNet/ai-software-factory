@@ -1,0 +1,75 @@
+#!/bin/sh
+# Checks which lines secret-scan.sh blocks. Run from the repo root: sh .agents/hooks/secret-scan.test.sh. Exit 0 = all pass.
+set -u
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || ROOT=$(pwd)
+SCAN="$ROOT/.agents/hooks/secret-scan.sh"
+REAL_FILE="$ROOT/src/gateway/aeep-pr-composition.ts"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT INT TERM
+failures=0
+
+# Runs the scan on one staged file holding $2 and checks the exit code is $1 (0 = passes, 1 = blocked).
+# $4 is the sample file's name (default sample.ts, a source-code file).
+check() {
+  expected=$1 text=$2 name=$3 sample=${4:-sample.ts}
+  repo="$WORK/case"
+  rm -rf "$repo" && mkdir -p "$repo" && git -C "$repo" init -q
+  printf '%s\n' "$text" > "$repo/$sample"
+  git -C "$repo" add "$sample"
+  (cd "$repo" && sh "$SCAN" >/dev/null 2>&1)
+  actual=$?
+  if [ "$actual" -eq "$expected" ]; then
+    echo "ok: $name"
+  else
+    echo "FAIL: $name (expected exit $expected, got $actual)"
+    failures=$((failures + 1))
+  fi
+}
+
+# Invented values, built from pieces so this file does not hold a key shape itself.
+gh_prefix='ghp'
+gh_value="${gh_prefix}_$(printf 'A1b2C3d4E%.0s' 1 2 3 4)"
+random_value="a8f3$(printf 'Kd92Lm47Qx%.0s' 1 2 3)"
+bare_random="b7Qe$(printf 'x91Tz04Lp%.0s' 1 2 3)"
+
+# Dotted property paths and names are code, not values.
+check 0 '  const settings = { token: host.credentials.observer as string };' 'a dotted property path passes'
+check 0 '  const secret = settings.SOURCE_SECRETS[id] ?? settings.WEBHOOK_SECRET;' 'a name with an index passes'
+check 0 '  const db = { password: process.env.X };' 'password: process.env.X passes'
+check 0 '  const db = { password: process.env.DATABASE_PASSWORD };' 'a long process.env path passes'
+check 0 '  const signer = { apiKey = this.$secretStore.current };' 'a path holding $ passes'
+
+# Every real line in the composition file that reads a credential passes.
+real_lines=$(grep -F 'token: host.credentials.' "$REAL_FILE")
+real_count=$(printf '%s\n' "$real_lines" | grep -c .)
+if [ "$real_count" -eq 4 ]; then
+  echo "ok: the composition file has 4 credential lines"
+else
+  echo "FAIL: expected 4 credential lines in $REAL_FILE, found $real_count"
+  failures=$((failures + 1))
+fi
+check 0 "$real_lines" 'the 4 real credential lines pass'
+
+# Quoted values and random-looking values are still blocked.
+check 1 "  const settings = { token: \"$gh_value\" };" 'a quoted token value is blocked'
+check 1 "  const client = { apiKey = '$random_value' };" 'a quoted random apiKey is blocked'
+check 1 "  const client = { token: '$(printf 'abcdefghij%.0s' 1 2 3)' };" 'a quoted value with no digits is blocked'
+check 1 "  run('deploy --token=$bare_random');" 'an unquoted random value is blocked'
+check 1 "  const settings = { token: host.credentials.observer, secret: '$random_value' };" 'a quoted value next to a path is blocked'
+
+# Outside source-code files an unquoted value is the literal secret, so the code-path exemption does not apply.
+letters_only=$(printf 'Qwertyuiop%.0s' 1 2 3)
+one_digit="Kd$(printf 'LmQxWrTz%.0s' 1 2 3)7Pq"
+check 1 "API_TOKEN=$letters_only" 'an unquoted letters-only value in a shell file is blocked' 'deploy.sh'
+check 1 "api_token: $one_digit" 'an unquoted one-digit random value in a YAML file is blocked' 'settings.yaml'
+check 1 "secret: alpha_Beta.gamma_Delta.epsilon_Zeta" 'an unquoted dotted value in a YAML file is blocked' 'compose.yaml'
+check 1 "DB_PASSWORD=correcthorsebatterystaple" 'an unquoted passphrase in a properties file is blocked' 'db.properties'
+check 0 '  const db = { password: process.env.DATABASE_PASSWORD };' 'the same code path passes in a .js file' 'sample.js'
+
+if [ "$failures" -ne 0 ]; then
+  echo "secret-scan.test: $failures failed."
+  exit 1
+fi
+echo "secret-scan.test: all passed."
+exit 0
