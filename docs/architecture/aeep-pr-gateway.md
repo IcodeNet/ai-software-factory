@@ -2,13 +2,14 @@
 
 This page describes the decision logic and ledger state of the single-writer gateway that [ADR 0139](../decisions/0139-aeep-pr-effect-authority-unsupported-on-github.md) calls for. It is the offline part only. It makes no GitHub call, holds no credential, mints no token and uses no network. The effect sits behind a port and the tests use fakes. The provider calls are in a separate adapter (see "The GitHub effect and the switch" below). Nothing mounts the gateway unless the switch `AEEP_PR_GATEWAY_ENABLED` is on, and `blockedAeepPrEffectReceiver` stays the default, so pull-request creation is off.
 
-Code: `src/gateway/aeep-pr-gateway.ts` (`AeepPrGateway`, `AeepRevocationCore`), the fence and effect methods in `src/ledger/job-ledger.ts`, and the tests in `src/gateway/aeep-pr-gateway.test.ts`.
+Code: `src/gateway/aeep-pr-gateway.ts` (`AeepPrGateway`, `AeepRevocationCore`), `src/gateway/aeep-grant-intake.ts` (`AeepGrantIntakeCore`), the fence and effect methods in `src/ledger/job-ledger.ts`, and the tests in `src/gateway/aeep-pr-gateway.test.ts` and `src/gateway/aeep-grant-intake.test.ts`.
 
 ## Terms
 
 - **AEEP.** The Autonomous Engineering Execution Platform: the system that hands engineering work to this gateway and signs the revocations.
 - **Lease.** The time-limited right of one worker to act for one task. It carries a generation number, the fence.
 - **Fence.** A lease generation number. A holder of an older generation is refused.
+- **Grant.** AEEP's notice that it has given generation N of a task to a worker. Recording it makes every older generation stale.
 - **Nonce.** A single-use value in a revocation message. The ledger remembers it, so a repeat is recognised as a replay.
 - **Monotonic.** Only ever rising. The highest generation seen and the highest generation revoked never go down.
 - **One-shot marker.** A durable record that a pull-request attempt was reserved for a key. It is written once and never cleared, so a second attempt for the same key never calls again.
@@ -28,6 +29,17 @@ Code: `src/gateway/aeep-pr-gateway.ts` (`AeepPrGateway`, `AeepRevocationCore`), 
 ## The monotonic fence
 
 The ledger table `aeep_fence` holds, per task (stored as a hash), the highest generation seen and the highest generation revoked. A grant can raise the highest generation and never lowers it. A revocation of generation N revokes every generation up to N. A late or replayed grant for a revoked or lower generation is refused and clears nothing. The table lives in the same SQLite file, so it survives a restart.
+
+## Grant intake
+
+`AeepGrantIntakeCore.observe` takes a grant message with the task, the fence, an issue time and a signature, and records the generation with `observeAeepGrant`. Before it, the fence check in `startAeepPrEffect` and the fence read before each call saw a newer generation only once that generation's own dispatch had started. With the intake, a newer grant makes the older generation stale at once: a start for it is refused as `fence-refused` with nothing recorded, and an effect already running for it stops before its next call (`revoked-between-calls`).
+
+- **Checks, in order.** The message must be well formed (the same bounds as revocation: a task id of 1 to 128 characters with no leading or trailing spaces, a whole-number generation from 1 to `AEEP_MAX_FENCE`, and a whole-number issue time), then pass the authentication check (an interface, faked in tests; a check that throws counts as a failure), then carry an issue time within `AEEP_GRANT_MAX_SKEW_MS` of the gateway clock. That is 5 minutes in either direction, the same design default as revocation. Both checks are written as "not within the limit", so a clock reading that is not a number rejects the message rather than letting it through. A malformed message never reaches the authentication check.
+- **Answers.** `recorded`: the ledger now holds this generation as the highest seen, whether newly or already. `refused` with `stale-grant`: a higher generation is already recorded. `refused` with `revoked`: a revocation covers this generation. Neither refusal changes anything. `rejected` with `invalid`, `unauthenticated` or `stale-message`: the message is refused before the ledger is touched. `stale-message` covers a message dated too far in the future as well as one that is too old. `unavailable`: the ledger could not be written, and this is not a record, so AEEP sends the grant again.
+- **No nonce, and why replay is safe.** The ledger only ever raises the generation and never clears a revocation. A replayed grant therefore either records the generation the ledger already holds, or is refused as stale or revoked. A replay can never lower the fence or undo a revocation.
+- **Separate signatures.** The signed text starts with `aeep-grant-v1` (see `canonicalGrantBytes`), and a revocation's starts with `aeep-revocation-v1`, so a revocation's signature cannot be presented as a grant.
+- **A grant is not a revocation.** It makes older generations stale but does not answer whether an effect may be in flight. AEEP still revokes the old generation, and waits for that acknowledgement, before it reassigns a task (ADR 0139 Decision 3).
+- **Not mounted.** No route mounts the core yet. The authenticated inbound route is owed together with the revocation route ([issue #105, "AEEP PR gateway: what must exist before the switch is turned on"](https://github.com/IcodeNet/ai-software-factory/issues/105)).
 
 ## Revocation
 
@@ -96,4 +108,4 @@ The gateway, not the code host, is the receiving resource ([ADR 0143](../decisio
 
 ## What is not built
 
-Token minting, the HTTP route for revocation, the real authentication check, the host that supplies real credentials, authority checks and orders, the required check and the ruleset are all still owed (ADR 0139, Decision 6). The switch must stay off until they exist.
+Token minting, the HTTP routes for revocation and grant intake, the real authentication check for both, the host that supplies real credentials, authority checks and orders, the required check and the ruleset are all still owed (ADR 0139, Decision 6). The switch must stay off until they exist.

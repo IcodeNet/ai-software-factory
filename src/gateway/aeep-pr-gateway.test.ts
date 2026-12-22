@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -9,36 +8,11 @@ import {
 } from './aeep-pr-gateway';
 import { AEEP_PR_REPAIR_INTERVAL_MS, AEEP_PR_UNRESOLVED_WINDOW_MS } from './aeep-pr-repair';
 import { parseAeepDispatch } from './aeep-receipt';
+import { FakeClock, makeDispatch, sha } from './__mocks__/makeMockAeepGateway.mock';
 import Database from 'better-sqlite3';
 import { AEEP_MAX_FENCE, SqliteJobLedger } from '../ledger/job-ledger';
 
-const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const commit = 'b'.repeat(40);
-
-function makeDispatch(taskId: string, fence: number) {
-  const order = { schemaVersion: 1, taskId, repository: 'example/widgets', baseSha: 'a'.repeat(40), workflow: 'ticket-to-pr',
-    item: { id: 'W-1', title: 'Title', description: 'Description', acceptanceCriteria: 'Criteria' } };
-  return parseAeepDispatch({ key: sha(JSON.stringify(['aeep-dispatch-v1', taskId, fence])), payloadSha256: sha(JSON.stringify(order)),
-    order, lease: { taskId, workerId: 'worker-1', fence } });
-}
-
-class FakeClock implements GatewayClock {
-  t = 1_000_000;
-  private timers: Array<{ at: number; fire: () => void }> = [];
-  nowMs() { return this.t; }
-  after(ms: number, fire: () => void) {
-    const entry = { at: this.t + ms, fire };
-    this.timers.push(entry);
-    return () => { this.timers = this.timers.filter((x) => x !== entry); };
-  }
-  get pendingTimers() { return this.timers.length; }
-  advance(ms: number) {
-    this.t += ms;
-    const due = this.timers.filter((x) => x.at <= this.t);
-    this.timers = this.timers.filter((x) => x.at > this.t);
-    due.forEach((x) => x.fire());
-  }
-}
 
 const dirs: string[] = [];
 afterEach(() => { vi.restoreAllMocks(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -815,6 +789,17 @@ describe('revocation core and acknowledgement', () => {
       const good = message({}, clock);
       expect(await core.revoke({ ...good, signature: 'forged' })).toEqual({ status: 'rejected', reason: 'unauthenticated' });
       expect(await core.revoke({ ...good, fence: 9 })).toEqual({ status: 'rejected', reason: 'unauthenticated' });
+      expect(ledger.readAeepFence('gw-task', 1)).toBe('ok');
+    } finally { ledger.close(); }
+  });
+
+  it('should reject, not acknowledge, a revocation when the clock reading is not a number', async () => {
+    const { ledger } = setup();
+    try {
+      const brokenClock = new FakeClock();
+      brokenClock.nowMs = () => Number.NaN;
+      const core = new AeepRevocationCore(ledger, authenticator, brokenClock);
+      expect(await core.revoke(message({ issuedAtMs: 0 }))).toEqual({ status: 'rejected', reason: 'stale-message' });
       expect(ledger.readAeepFence('gw-task', 1)).toBe('ok');
     } finally { ledger.close(); }
   });
