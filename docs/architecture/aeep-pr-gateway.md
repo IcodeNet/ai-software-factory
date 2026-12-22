@@ -86,6 +86,14 @@ The detect-and-repair job runs every `AEEP_PR_REPAIR_INTERVAL_MS`, 15 minutes, a
 - **Close claim.** Table `aeep_close_claim` (one row per key and pull request: generation, state `held`, `closing`, `completed`, `released`, `voided` or `unconfirmed`, and times). `claimAeepClose` takes the claim in one immediate transaction, and on a takeover voids every other `held` row for the key; `beginAeepClose` moves `held` to `closing` just before the close request; a bind (`bindAeepPullRequest`) voids a held claim in its own transaction; a `held` claim older than the run timeout is dead and may be taken over, while a `closing` one is never taken over and counts as an unconfirmed close. A test with two real processes on one ledger file pins the immediate transaction. How the repair job uses it is on [the repair job page](aeep-pr-repair-job.md).
 - **Repair view.** `listAeepRepairJobs` reads every dispatch for the repair job: `bound`, `revoked`, `started` (calls still open) or `unresolved`, with `sinceMs` the original start time. It does not move when the key turns unresolved.
 
+## Code-host refusals and late replies (ADR 0143)
+
+The gateway, not the code host, is the receiving resource ([ADR 0143](../decisions/0143-aeep-pr-gateway-is-the-receiving-resource.md)). Its mutation decision is the immediate ledger transaction in `startAeepPrEffect`.
+
+- **Refusals are a backstop.** The head branch is named from the key (`aeep/<dispatch key>`), so a second effect for one key stops at `push-ref` when the code host refuses an existing branch. The code host is also assumed to refuse a second open pull request for the same head and base (HTTP 422). Both refusals are **unverified**, and safety does not rest on them.
+- **One reading for every doubt.** A refusal, a failed call, a lost reply and a reply after the deadline all end `unresolved`. None counts as success, and none permits a retry. A late reply is thrown away, and the read-only observer binds the pull request if it landed.
+- **Not atomic.** The fence read and the code-host call are back to back, but the call leaves the process. A revocation in that gap is not stopped. The effect ends `unresolved`, and the draft cannot merge without the gateway's check. The repair job closes it if it is not bound; a bound pull request whose key was later revoked is flagged `bound-but-revoked` for a person to decide.
+
 ## What is not built
 
 Token minting, the HTTP route for revocation, the real authentication check, the host that supplies real credentials, authority checks and orders, the required check and the ruleset are all still owed (ADR 0139, Decision 6). The switch must stay off until they exist.
