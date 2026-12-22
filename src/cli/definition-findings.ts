@@ -1,10 +1,7 @@
 import path from 'node:path';
 import type { DefinitionLayer } from '../definition/apply';
-import { unsetFix } from './fixes';
+import { shellQuote as quote, unsetFix } from './fixes';
 import { CLI, type Problem } from './types';
-
-/** Single quotes keep a path with spaces as one argument when the Fix line is pasted. */
-const quote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
 
 /**
  * An invalid definition is a problem, since the gateway refuses to start. A key set in the shell or `.env` that the

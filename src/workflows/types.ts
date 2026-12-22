@@ -14,6 +14,8 @@ export interface StepHookExtras {
  */
 export interface StepContext extends StepInput {
   workflowId: string;
+  /** Names this run alone, so a pull request can be traced to it. */
+  runId: string;
   stepId: string;
   /** 1-based attempt number for this step. */
   attempt: number;

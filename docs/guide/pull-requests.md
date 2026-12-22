@@ -31,6 +31,7 @@ It is on by default. `VCS_PROVIDER` defaults to `github`, so a fresh install ope
    - notes from hooks;
    - a one-line note from a second, blind agent's tests, when `INDEPENDENT_TESTS` is on (it never blocks or repairs);
    - the tail of the check output that passed, tied to the fingerprint of the exact change, so "the checks passed" is shown and not just claimed.
+   - a **Provenance** section (see "The Provenance section" below).
 8. **Hand over.** The pull request link is stored as the job's result. A person reviews and merges it.
 
 ### Pull request templates
@@ -41,7 +42,37 @@ A template swaps the built-in body for your company's own wording.
 2. Point the factory at it: `npm run factory -- config set PR_TEMPLATES_DIR=./pr-templates`.
 3. Pick one. On the Setup screen, the PR template picker lists the real files in that folder. It reads them from the gateway, so it needs the same `EVENTS_READ_TOKEN` in the shell that starts the gateway and the shell that starts the console; if it is missing, the picker shows the fix. Or run `npm run factory -- config set PR_TEMPLATE=standard`. Use the file name without `.md`.
 4. In the file, write placeholders in double braces. They are filled in as plain text: `{{ticketId}}`, `{{title}}`, `{{attempts}}`, `{{healed}}`, `{{reviewProvider}}`, `{{reviewFeedback}}`, `{{reviewNote}}`, `{{riskNote}}`, `{{hookNotes}}` and `{{blindTestNote}}`.
-5. You do not have to use every placeholder. The "checks that passed" evidence is always added at the end.
+5. You do not have to use every placeholder. The "checks that passed" evidence and the Provenance section are always added at the end, after your template text, which is left as written. This holds for the built-in body, for your own templates and for the shipped `pr-templates/standard.md`.
+
+### The Provenance section
+
+Every pull request the factory opens ends with a short section that says which run made it. It is plain text: a readable list, then the same fields as `key: value` lines inside an HTML comment, so a later check can read them.
+
+```
+## Provenance
+
+- Agent: sample-agent
+- Model: model-small-1
+- Run id: ticket-to-pr:PROJ-1:1a2b3c4d
+- Ticket: PROJ-1
+- Base commit: <40-character commit id>
+- Head commit: <40-character commit id>
+- Configuration version: acme-widgets
+- Started (UTC): 2026-01-05T09:00:00.000Z
+- Ended (UTC): 2026-01-05T09:12:30.000Z
+
+<!-- factory-provenance v1
+agent: sample-agent
+...
+-->
+```
+
+- Every value comes from data the run already holds: the coding agent's own usage report (agent and model), the run id, the ticket id, the commit ids read from git, the factory definition name when one is loaded (`FACTORY_DEFINITION`), and the run's start and end times. A value the run does not have prints as `not recorded`. Nothing is guessed.
+- Each field has a strict allow-list. Ids (run id, ticket, configuration version) may hold only letters, digits and `. _ : / -`. Agent and model names may also hold spaces, `+`, `,` and round brackets. A commit id must be a full id and a time must be a valid ISO 8601 date. Anything else, including `@` mentions, Markdown links and images, `..` path steps, links, hidden or control characters and line or paragraph separators, a value that looks like a secret, and a local or home path, prints as `not recorded`.
+- A value longer than 200 characters is cut first, and the checks then run on the cut text, so a cut cannot split a secret in half.
+- `parseProvenanceBlock` reads the last block in the body, because the factory always appends the real one at the end. A look-alike block earlier in the body, such as in review feedback, is ignored.
+- `parseProvenanceBlock` in `src/pr-templates/provenance.ts` reads the comment back.
+- This is plain text and can be edited by anyone who can edit the pull request. It is not a signed attestation. Signed attestations are a separate, later step.
 
 If `PR_TEMPLATE` names a file that does not exist, the gateway fails at start with `PR template <name> not found`. A template file over 16 KB is refused. `PR_TEMPLATE` needs `PR_TEMPLATES_DIR`.
 
@@ -94,4 +125,4 @@ The check that only the reviewed change is pushed has no switch. It is always on
 | `CHANGE_RISK_MODE` | `off` | `note` adds size and risk to the body; `hold` keeps high-risk changes for a person. |
 | `INDEPENDENT_TESTS` | `false` | Adds a one-line note from a second, blind agent's tests. |
 
-Technical record: [ADR 0085](../decisions/0085-delivery-check-before-push.md), [ADR 0089](../decisions/0089-pull-request-feedback.md), [ADR 0099](../decisions/0099-github-default-vcs.md), [ADR 0102](../decisions/0102-commit-author-identity.md), [ADR 0108](../decisions/0108-push-what-was-reviewed.md).
+Technical record: [ADR 0085](../decisions/0085-delivery-check-before-push.md), [ADR 0089](../decisions/0089-pull-request-feedback.md), [ADR 0099](../decisions/0099-github-default-vcs.md), [ADR 0102](../decisions/0102-commit-author-identity.md), [ADR 0108](../decisions/0108-push-what-was-reviewed.md), [ADR 0140](../decisions/0140-run-provenance-in-pull-requests.md).

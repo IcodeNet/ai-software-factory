@@ -44,7 +44,7 @@
     "ui:stop": "node scripts/stop-ui.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server": "2.6.0",
     "better-sqlite3": "^13.0.3",
     "decimal.js": "10.6.0",
     "dotenv": "^17.4.2",
@@ -54,6 +54,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.5",

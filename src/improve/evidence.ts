@@ -103,7 +103,7 @@ export function readEvidence(dbPath: string, fromIso: string, toIso: string): Ev
     if (!jobColumns.has('result')) notes.push('the job ledger is missing or older than its result column, so no failed runs were read (JOB_LEDGER_ENABLED turns it on)');
     else
       jobs = db
-        .prepare<[string, string, number], JobRow>(`SELECT id, job_key, state, created_at, result, last_error FROM job_ledger WHERE state IN ('failed', 'quarantined') AND created_at >= ? AND created_at <= ? ORDER BY created_at, id LIMIT ?`)
+        .prepare<[string, string, number], JobRow>(`SELECT id, job_key, state, created_at, result, last_error FROM job_ledger WHERE state IN ('failed', 'quarantined')${jobColumns.has('dispatch_key') ? ' AND dispatch_key IS NULL' : ''} AND created_at >= ? AND created_at <= ? ORDER BY created_at, id LIMIT ?`)
         .all(fromIso, toIso, MAX_JOBS)
         .map((row) => ({ id: row.id, key: row.job_key, state: row.state, createdAt: row.created_at, ...(row.result === null ? {} : { result: row.result }), ...(row.last_error === null ? {} : { lastError: row.last_error }) }));
     let lessons: LessonOutcome[] = [];

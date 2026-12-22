@@ -6,7 +6,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeMockCliContext, MOCK_SECRET_VALUE } from '../cli/__mocks__/makeMockCliContext.mock';
 import { makeMockDefinitionFile } from '../cli/__mocks__/makeMockDefinitionFile.mock';
-import { bodyErrorMessage, createUiApp, isLoopbackUrl, makeToken, settingsView, UI_TOKEN_HEADER } from './server';
+import { bodyErrorMessage, createUiApp, isLoopbackUrl, makeToken, settingsView, UI_TOKEN_HEADER, type SettingsView } from './server';
 
 const PORT = 4999;
 const TOKEN = 'a'.repeat(64);
@@ -14,10 +14,10 @@ const HOST = `127.0.0.1:${PORT}`;
 const GATEWAY = 'http://127.0.0.1:3000';
 const READ_TOKEN = 'invented-read-token-0123456789';
 
-function makeApp(overrides: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; distDir?: string } = {}) {
+function makeApp(overrides: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; distDir?: string; gatewayUrl?: string } = {}) {
   const context = makeMockCliContext({ env: overrides.env ?? {} });
   const distDir = overrides.distDir ?? fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'factory-ui-dist-'));
-  return createUiApp({ port: PORT, token: TOKEN, context, gatewayUrl: GATEWAY, distDir, ...(overrides.fetchImpl === undefined ? {} : { fetchImpl: overrides.fetchImpl }) });
+  return createUiApp({ port: PORT, token: TOKEN, context, gatewayUrl: overrides.gatewayUrl ?? GATEWAY, distDir, ...(overrides.fetchImpl === undefined ? {} : { fetchImpl: overrides.fetchImpl }) });
 }
 
 afterEach(() => {
@@ -63,6 +63,20 @@ describe('api guard', () => {
     const response = await request(makeApp()).get('/api/settings').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect(response.status).toBe(200);
+  });
+
+  it('should show a URL setting without its password when the password holds an @', async () => {
+    const response = await request(makeApp({ env: { DECISION_URL: 'https://acme-user:p@ss@decide.acme-widgets.example/v1' } })).get('/api/settings').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    const decision = (response.body as SettingsView).groups.flatMap((group) => group.settings).find((setting) => setting.key === 'DECISION_URL');
+    expect(decision?.value).toBe('https://***@decide.acme-widgets.example/v1');
+  });
+
+  it('should show a URL setting with its query and fragment hidden when it has them', async () => {
+    const response = await request(makeApp({ env: { DECISION_URL: 'https://decide.acme-widgets.example/v1?token=planted-marker#part' } })).get('/api/settings').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    const decision = (response.body as SettingsView).groups.flatMap((group) => group.settings).find((setting) => setting.key === 'DECISION_URL');
+    expect(decision?.value).toBe('https://decide.acme-widgets.example/v1?***#***');
   });
 
   it('should answer 403 when a write has no Origin', async () => {
@@ -211,6 +225,24 @@ describe('monitor', () => {
     expect(response.body.fix).toBe('npm run factory -- config check   # the gateway will not start until this passes; then: npm run dev   (or set GATEWAY_URL to where it listens)');
   });
 
+  it('should leave the user and password out of the 502 error when GATEWAY_URL holds them', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      throw new Error('connect refused');
+    });
+
+    const response = await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl, gatewayUrl: 'http://acme-user:p@ss@127.0.0.1:3000' })).get('/api/monitor/runs').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(response.body.error).toBe('gateway at http://127.0.0.1:3000 did not answer');
+  });
+
+  it('should send the monitor request without the user name and password when GATEWAY_URL holds them', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } }));
+
+    await request(makeApp({ env: { EVENTS_READ_TOKEN: READ_TOKEN }, fetchImpl, gatewayUrl: 'http://acme-user:planted-marker@127.0.0.1:3000/factory?token=planted-marker' })).get('/api/monitor/runs?limit=5').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://127.0.0.1:3000/factory/runs?limit=5');
+  });
+
   it('should answer 400 and skip the gateway when the run id has a slash', async () => {
     const fetchImpl = vi.fn<typeof fetch>();
 
@@ -281,6 +313,30 @@ describe('GET /api/status', () => {
     const response = await request(makeApp({ fetchImpl })).get('/api/status').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
 
     expect([response.status, response.body]).toEqual([200, { gateway: 'down', gatewayUrl: GATEWAY }]);
+  });
+
+  it('should leave the user name, password and query out of the address when GATEWAY_URL holds them', async () => {
+    const fetchImpl = vi.fn(async () => new Response('ok', { status: 200 })) as unknown as typeof fetch;
+
+    const response = await request(makeApp({ fetchImpl, gatewayUrl: 'http://acme-user:planted-marker@127.0.0.1:3000/?token=planted-marker' })).get('/api/status').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(response.body).toEqual({ gateway: 'up', gatewayUrl: 'http://127.0.0.1:3000/' });
+  });
+
+  it('should probe the health route without the user name, password or query when GATEWAY_URL holds them', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('ok', { status: 200 }));
+
+    await request(makeApp({ fetchImpl, gatewayUrl: 'http://acme-user:planted-marker@127.0.0.1:3000/?token=planted-marker' })).get('/api/status').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://127.0.0.1:3000/healthz');
+  });
+
+  it('should probe the health route under the path prefix when GATEWAY_URL has one', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('ok', { status: 200 }));
+
+    await request(makeApp({ fetchImpl, gatewayUrl: 'http://gateway.acme.example/factory/' })).get('/api/status').set('Host', HOST).set(UI_TOKEN_HEADER, TOKEN);
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://gateway.acme.example/factory/healthz');
   });
 
   it('should refuse the request without the ui token', async () => {
@@ -633,6 +689,15 @@ describe('service routes', () => {
     const response = await request(app).get('/api/services').set('Host', HOST).set('x-factory-ui-token', TOKEN);
 
     expect(response.body).toEqual({ services: [{ id: 'gateway', state: 'external' }] });
+  });
+
+  it('should list the services and not answer 500 when GATEWAY_URL is not a valid address', async () => {
+    const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'factory-ui-svc-'));
+    const app = createUiApp({ port: PORT, token: TOKEN, context: { ...makeMockCliContext({ env: {} }), envFile: path.join(dir, '.env') }, gatewayUrl: 'not an address', distDir: path.join(dir, 'dist', 'ui'), services: fakeManager() as never });
+
+    const response = await request(app).get('/api/services').set('Host', HOST).set('x-factory-ui-token', TOKEN);
+
+    expect([response.status, response.body]).toEqual([200, { services: [{ id: 'gateway', state: 'stopped' }] }]);
   });
 
   it('should keep running when this page started the gateway and it answers', async () => {

@@ -1,6 +1,6 @@
 # Deploy to Azure
 
-None of these steps have been run against a real subscription: **unverified**. The template compiles with `az bicep build`.
+None of these steps have been run against a real subscription: **not verified; do not rely on it yet**. The template compiles with `az bicep build` (the `bicep` job in `ci.yml`), and that is all that is proven. The `deploy` workflow has never run past its guard. For what a verification run needs, see [Install the factory in your own company](../install-for-another-company.md#8-the-azure-deploy-path-not-verified-do-not-rely-on-it-yet).
 
 ## One-time setup
 
@@ -34,7 +34,7 @@ None of these steps have been run against a real subscription: **unverified**. T
    ```sh
    az acr build -r $ACR -t gateway:v1 -f Dockerfile.gateway .
    ```
-   The image defaults to `VCS_CLI=none` and `RUNNER=codex`. For PRs add `--build-arg VCS_CLI=github` or `--build-arg VCS_CLI=azure_devops`.
+   The image built from `Dockerfile.gateway` defaults to `VCS_CLI=github` and `RUNNER=codex`. For Azure DevOps pull requests add `--build-arg VCS_CLI=azure_devops`; for branch-only delivery add `--build-arg VCS_CLI=none` and set `vcsProvider` to `none`.
 7. Deploy the app.
    ```sh
    az deployment group what-if -g $RG -f infra/main.bicep -p infra/main.bicepparam -p gatewayImageTag=gateway:v1
@@ -46,7 +46,7 @@ None of these steps have been run against a real subscription: **unverified**. T
 
 ## Every later release
 
-Push to `main`. `deploy.yml` then:
+After CI, independent review and any required release approval, select the `deploy` workflow in GitHub Actions and explicitly run it on `main`. Merging or pushing to `main` does not trigger a deployment. `deploy.yml` then:
 
 - tests the code,
 - builds and pushes `gateway:<sha>`,

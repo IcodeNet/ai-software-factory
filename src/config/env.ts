@@ -2,6 +2,7 @@ import { resourcePathProblem } from '../workflows/agent-resources';
 import path from 'node:path';
 import { parseSchedule } from '../scan/schedule';
 import { z } from 'zod';
+import { parseOtlpHeaders } from '../events/otel-headers';
 import { CHANGE_RISK_MODES } from '../change-risk/modes';
 import { COST_LIMIT_PERIODS } from '../cost/limit-periods';
 import { MAX_REASKS } from '../ports/reviewer';
@@ -217,6 +218,31 @@ export const SCAN_ADAPTER_IDS = ['command', 'stryker', 'agent'] as const;
 export const SELF_IMPROVE_MODES = ['draft', 'auto'] as const;
 const FINDING_FLOORS = ['low', 'medium', 'high'] as const;
 
+/** Whether the AEEP single-writer gateway may open pull requests. Off unless a person turns it on (ADR 0139), and it stays off until the required gateway check and the ruleset exist. */
+const aeepSchema = {
+  AEEP_PR_GATEWAY_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
+  /** The numeric id of the gateway bot account, passed once to the observer, the repair policy and the repair adapter. Needed only when the switch is on; empty means not set, and the composition then registers nothing. */
+  AEEP_GATEWAY_AUTHOR_ID: optionalText.pipe(z.string().regex(/^[1-9][0-9]{0,14}$/, 'must be a whole number, the numeric id of the bot account').transform(Number).optional()),
+};
+
+/**
+ * Sending run events as traces to an OpenTelemetry collector (ADR 0141). Off unless OTEL_EXPORT_ENABLED is the lower-case word
+ * `true` and the endpoint is set. Unlike the other switches this one is not read with `z.stringbool()`: `1`, `yes`, `on` and `TRUE`
+ * are rejected at startup rather than turning network export on. Unset, blank and `false` are off. The endpoint is a base address:
+ * `v1/traces` is added to it, so it must hold no query or fragment. The headers can hold a key, so they are a secret and are never
+ * printed or logged.
+ */
+const otelExportSchema = {
+  OTEL_EXPORT_ENABLED: optionalText.pipe(z.enum(['true', 'false'], { error: 'must be true or false (only the lower-case word true turns export on)' }).optional()).transform((value) => value === 'true'),
+  OTEL_EXPORTER_OTLP_ENDPOINT: optionalUrl
+    .refine((value) => value === undefined || /^https?:\/\//.test(value), { message: 'must start with http:// or https://' })
+    .refine((value) => value === undefined || !URL.canParse(value) || (new URL(value).username === '' && new URL(value).password === ''), { message: 'must not contain a user name or password; use OTEL_EXPORTER_OTLP_HEADERS' })
+    .refine((value) => value === undefined || !/[?#]/.test(value), { message: 'must not contain a query or fragment; v1/traces is added to the path' }),
+  OTEL_EXPORTER_OTLP_HEADERS: optionalSecret.refine((value) => parseOtlpHeaders(value) !== undefined, { message: 'must be name=value pairs separated by commas, and each decoded value must be plain text a web request can carry' }),
+  /** Milliseconds one export request may take before it is abandoned and its spans dropped. */
+  OTEL_EXPORTER_OTLP_TIMEOUT: z.coerce.number().int().min(100).max(60_000).default(10_000),
+};
+
 /** Scheduled gap scans. Off unless SCAN_ENABLED is true; a first run only drafts tickets (SCAN_DRY_RUN) until a person turns that off. */
 const scanSchema = {
   SCAN_ENABLED: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
@@ -375,10 +401,13 @@ const configSchema = z.object({
   EVENTS_READ_TOKEN: optionalSecret.pipe(z.string().min(16, 'must be at least 16 characters long').optional()),
   /** Run events older than this are purged at startup and every JOB_LEDGER_PURGE_HOURS. */
   EVENTS_RETENTION_DAYS: positiveInt(30),
+  /** Tool calls `factory mcp` answers: a burst of up to this many, then this many a minute on average, all tools together; blank means 60; over it a tool returns an error that says when to retry. */
+  MCP_TOOL_CALLS_PER_MINUTE: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), positiveInt(60)),
   /** Unset means work items are not checked against ticket templates. */
   TICKET_TEMPLATE_DIR: optionalText,
 
   ...defectResponderSchema,
+  ...otelExportSchema,
   ...edgesSchema,
   ...riskCaptureSchema,
   ...personasHooksSchema,
@@ -386,6 +415,7 @@ const configSchema = z.object({
   ...agentRunSafetySchema,
   ...scanSchema,
   ...improveTimerSchema,
+  ...aeepSchema,
   ...reviewSchema,
   ...changeRiskSchema,
   ...prepareSchema,

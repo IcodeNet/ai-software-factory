@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { redactText } from '../events/redact';
@@ -65,6 +65,84 @@ export interface RecoveryResult {
   abandoned: JobRow[];
 }
 
+export interface AeepDispatchIdentity {
+  taskId: string;
+  fence: number;
+  key: string;
+  payloadSha256: string;
+}
+
+export interface AeepDispatchReceipt {
+  dispatchKey: string;
+  payloadSha256: string;
+  jobId: string;
+  state: JobState;
+  /** The pull request the read-only observer bound to this job. Absent until it is bound. */
+  pullRequestNumber?: number;
+}
+
+/** One dispatch as the repair job reads it. The same shape as `AeepRepairJobView` in the gateway code. */
+export interface AeepRepairJobRow {
+  key: string;
+  state: 'started' | 'bound' | 'unresolved' | 'revoked' | 'cancelled';
+  boundPullRequestNumber?: number;
+  sinceMs?: number;
+  /** True when a close claim for this key is `unconfirmed` (a close whose answer was lost) or `closing` (never taken over). */
+  closeClaimOpen?: true;
+}
+
+export type AeepReservation = { kind: 'reserved' | 'existing'; receipt: AeepDispatchReceipt } | { kind: 'conflict' };
+
+/** Exact intended PR tuple. This identity is neither effect nor completion authority. */
+export interface AeepPrIntent {
+  dispatchKey: string;
+  payloadSha256: string;
+  jobId: string;
+  repository: string;
+  baseSha: string;
+  headSha: string;
+}
+
+export interface AeepPrObservation extends AeepPrIntent {
+  pullRequestNumber: number;
+}
+
+export type AeepPrAttemptResult = 'reserved' | 'uncertain' | 'already-bound' | 'conflict' | 'missing' | 'fenced';
+
+export type AeepPrBindingResult = 'bound' | 'existing' | 'conflict' | 'missing';
+
+/** What the fence store says about a lease generation (ADR 0139 Decision 3, "Fence"). */
+export type AeepFenceStatus = 'ok' | 'stale' | 'revoked';
+
+/** The highest generation the fence accepts (2,147,483,647). The cap only bounds the number. A correctly signed
+ * message at exactly this value still revokes the task for good, because no later generation can exceed it. A
+ * message above it is refused as invalid. */
+export const AEEP_MAX_FENCE = 2_147_483_647;
+
+/** The revocation acknowledgement (ADR 0139 Decision 3, "Acknowledgement content"). It covers every generation the
+ * revocation reaches: an effect started at or below the revoked generation counts as possibly in flight. */
+export type AeepRevocationEffectState = 'no-effect-started' | 'effect-may-be-in-flight';
+
+export type AeepRevocationResult = { kind: 'revoked' | 'replayed'; effect: AeepRevocationEffectState };
+
+/** The right to close one pull request on one key (ADR 0139, Decision 6). `generation` rises each time the key is claimed again,
+ * so a holder that was replaced cannot act on its old claim. */
+export interface AeepCloseClaimHandle { key: string; pullRequestNumber: number; generation: number }
+
+/** Why a claim was not granted. Fixed vocabulary. */
+export type AeepCloseClaimRefusal = 'unknown-key' | 'in-flight' | 'within-window' | 'bound' | 'revoked' | 'number-bound-elsewhere' | 'live-claim' | 'unconfirmed';
+
+export type AeepCloseClaimResult = { kind: 'claimed'; claim: AeepCloseClaimHandle } | { kind: 'refused'; reason: AeepCloseClaimRefusal };
+
+/** `held`: taken and not yet settled. `completed`: the close was made. `released`: nothing was closed. `voided`: the key was
+ * bound after the claim, so the holder may not close. `unconfirmed`: the close was asked for and the answer was lost. */
+export type AeepCloseClaimState = 'held' | 'closing' | 'completed' | 'released' | 'voided' | 'unconfirmed';
+
+export type AeepEffectStartResult = 'started' | 'fenced' | 'conflict' | 'already-bound' | 'uncertain' | 'missing';
+
+/** Why the gateway's effect ended. Fixed vocabulary, so the column needs no redaction. */
+export type AeepEffectEndReason = 'completed' | 'revoked' | 'deadline' | 'failed' | 'authority-lost';
+
 export interface JobLedgerPort {
   /** Writes a `queued` row and returns its id. Throws when the write fails, so the caller can refuse the job. */
   record(key: string, input: JobRecordInput): string;
@@ -103,16 +181,54 @@ const SCHEMA = `
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS steering_notes_created ON steering_notes (created_at);
+  CREATE TABLE IF NOT EXISTS aeep_fence (
+    task_hash TEXT PRIMARY KEY,
+    highest_fence INTEGER NOT NULL,
+    revoked_through INTEGER NOT NULL DEFAULT 0
+  );
+  -- Spent nonces are pruned by pruneAeepRevocationNonces once no message that carries one can still be accepted.
+  CREATE TABLE IF NOT EXISTS aeep_revocation_nonce (
+    nonce_hash TEXT PRIMARY KEY,
+    seen_at_ms INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS aeep_revocation_nonce_seen ON aeep_revocation_nonce (seen_at_ms);
+  CREATE TABLE IF NOT EXISTS aeep_effect (
+    dispatch_key TEXT PRIMARY KEY,
+    task_hash TEXT NOT NULL,
+    fence INTEGER NOT NULL,
+    job_id TEXT NOT NULL,
+    started_at_ms INTEGER NOT NULL,
+    ended_at_ms INTEGER,
+    end_reason TEXT
+  );
+  -- One row per (key, pull request): the holder's right to close it. Additive, so an older file gets it on open.
+  CREATE TABLE IF NOT EXISTS aeep_close_claim (
+    dispatch_key TEXT NOT NULL,
+    pull_request_number INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    claimed_at_ms INTEGER NOT NULL,
+    settled_at_ms INTEGER,
+    PRIMARY KEY (dispatch_key, pull_request_number)
+  );
 `;
 
 /** Held rows with no newer row for the same key; the inner lookup uses `job_ledger_key`. Exported so a test can read its query plan. */
-export const LATEST_HELD_FROM = `FROM job_ledger held WHERE held.state = 'quarantined' AND NOT EXISTS (
+export const LATEST_HELD_FROM = `FROM job_ledger held WHERE held.state = 'quarantined' AND held.dispatch_key IS NULL AND NOT EXISTS (
   SELECT 1 FROM job_ledger later WHERE later.job_key = held.job_key AND (later.created_at > held.created_at OR (later.created_at = held.created_at AND later.id > held.id)))`;
 
 const LATER_COLUMNS: ReadonlyArray<[name: string, definition: string]> = [
   ['recoveries', 'INTEGER NOT NULL DEFAULT 0'],
   ['last_error', 'TEXT'],
   ['result', 'TEXT'],
+  ['dispatch_key', 'TEXT'],
+  ['dispatch_task_hash', 'TEXT'],
+  ['dispatch_payload_hash', 'TEXT'],
+  ['dispatch_fence', 'INTEGER'],
+  ['dispatch_pr_attempt_hash', 'TEXT'],
+  ['dispatch_pr_identity_hash', 'TEXT'],
+  ['dispatch_pr_binding_hash', 'TEXT'],
+  ['dispatch_pr_number', 'INTEGER'],
 ];
 
 const MAX_SUMMARY_CHARS = 200;
@@ -187,11 +303,24 @@ export class SqliteJobLedger implements JobLedgerPort {
   constructor(dbPath: string, options: JobLedgerOptions = {}) {
     if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
     this.db = new Database(dbPath);
-    this.db.pragma(`journal_mode = ${options.journalMode ?? 'WAL'}`);
-    this.db.pragma('synchronous = NORMAL');
-    this.db.pragma('busy_timeout = 5000');
+    const requestedJournal = options.journalMode ?? 'WAL';
+    try {
+      const actualJournal = this.db.pragma(`journal_mode = ${requestedJournal}`, { simple: true });
+      if (actualJournal !== requestedJournal.toLowerCase() && !(dbPath === ':memory:' && actualJournal === 'memory'))
+        throw new Error('Job ledger journal mode unavailable');
+      // The effect marker must survive power loss before an external operation can be attempted.
+      // EXTRA includes FULL sync and also syncs the rollback journal directory on DELETE commits.
+      this.db.pragma('synchronous = EXTRA');
+      if (this.db.pragma('synchronous', { simple: true }) !== 3)
+        throw new Error('Job ledger durable sync unavailable');
+      this.db.pragma('busy_timeout = 5000');
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
     this.db.exec(SCHEMA);
     this.addMissingColumns();
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_key ON job_ledger (dispatch_key) WHERE dispatch_key IS NOT NULL; CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_task ON job_ledger (dispatch_task_hash) WHERE dispatch_task_hash IS NOT NULL; CREATE UNIQUE INDEX IF NOT EXISTS job_ledger_dispatch_pr ON job_ledger (dispatch_pr_identity_hash) WHERE dispatch_pr_identity_hash IS NOT NULL;');
     this.now = options.now ?? (() => new Date());
     this.newId = options.newId ?? (() => `job-${randomUUID()}`);
   }
@@ -212,6 +341,371 @@ export class SqliteJobLedger implements JobLedgerPort {
     return id;
   }
 
+  /** Internal reservation only. The authenticated fenced ingress must validate the order and its digest before calling this method. */
+  reserveAeepDispatch(input: AeepDispatchIdentity): AeepReservation {
+    if (typeof input.taskId !== 'string' || !input.taskId.trim() || input.taskId.length > 128 || input.taskId !== input.taskId.trim() ||
+        !Number.isSafeInteger(input.fence) || input.fence < 1 || input.fence > AEEP_MAX_FENCE ||
+        typeof input.payloadSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(input.payloadSha256)) throw new Error('Invalid dispatch identity');
+    const hash = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
+    const expectedKey = hash(JSON.stringify(['aeep-dispatch-v1', input.taskId, input.fence]));
+    if (input.key !== expectedKey) throw new Error('Invalid dispatch key');
+    const taskHash = hash(JSON.stringify(['aeep-task-v1', input.taskId]));
+    return this.db.transaction((): AeepReservation => {
+      const row = this.db.prepare<[string], { id: string; dispatch_key: string; dispatch_payload_hash: string; dispatch_fence: number; state: JobState }>(
+        'SELECT id, dispatch_key, dispatch_payload_hash, dispatch_fence, state FROM job_ledger WHERE dispatch_task_hash = ?',
+      ).get(taskHash);
+      if (row !== undefined) {
+        if (row.dispatch_key !== input.key || row.dispatch_payload_hash !== input.payloadSha256 || row.dispatch_fence !== input.fence) return { kind: 'conflict' };
+        return { kind: 'existing', receipt: { dispatchKey: row.dispatch_key, payloadSha256: row.dispatch_payload_hash, jobId: row.id, state: row.state } };
+      }
+      const id = this.record(input.key, { source: 'aeep', summary: 'Reserved engineering dispatch', payload: { kind: 'aeep-reserved-v1' } });
+      this.db.prepare("UPDATE job_ledger SET state = 'quarantined', dispatch_key = ?, dispatch_task_hash = ?, dispatch_payload_hash = ?, dispatch_fence = ? WHERE id = ?")
+        .run(input.key, taskHash, input.payloadSha256, input.fence, id);
+      return { kind: 'reserved', receipt: { dispatchKey: input.key, payloadSha256: input.payloadSha256, jobId: id, state: 'quarantined' } };
+    }).immediate();
+  }
+
+  /** A durable one-shot marker, recorded BEFORE a trusted worker attempts PR creation.
+   * Re-reading a marker is uncertain, not permission to submit again. The caller must enforce
+   * current resource-side mutation authority separately; this method does not grant it. It refuses a generation
+   * that is stale or revoked, as `fenced`, in the same transaction, so it is safe to call directly. */
+  reserveAeepPrAttempt(input: AeepPrIntent): AeepPrAttemptResult {
+    const attemptHash = this.aeepPrAttemptHash(input);
+    return this.db.transaction((): AeepPrAttemptResult => {
+      const row = this.db.prepare<[string, string, string], { dispatch_pr_attempt_hash: string | null; dispatch_pr_binding_hash: string | null; dispatch_task_hash: string | null; dispatch_fence: number | null }>(
+        "SELECT dispatch_pr_attempt_hash, dispatch_pr_binding_hash, dispatch_task_hash, dispatch_fence FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined'",
+      ).get(input.jobId, input.dispatchKey, input.payloadSha256);
+      if (!row) return 'missing';
+      // Same transaction as the write, so no marker can appear for a generation that a revocation already covers.
+      if (row.dispatch_task_hash === null || row.dispatch_fence === null || this.fenceStatus(row.dispatch_task_hash, row.dispatch_fence) !== 'ok') return 'fenced';
+      if (row.dispatch_pr_attempt_hash !== null && row.dispatch_pr_attempt_hash !== attemptHash) return 'conflict';
+      if (row.dispatch_pr_binding_hash !== null) return 'already-bound';
+      if (row.dispatch_pr_attempt_hash !== null) return 'uncertain';
+      const changed = this.db.prepare('UPDATE job_ledger SET dispatch_pr_attempt_hash = ? WHERE id = ? AND dispatch_pr_attempt_hash IS NULL AND dispatch_pr_binding_hash IS NULL')
+        .run(attemptHash, input.jobId).changes;
+      return changed === 1 ? 'reserved' : 'uncertain';
+    }).immediate();
+  }
+
+  /** Current local observation only; the receiver still needs its own resource-side atomic fence. */
+  isAeepPrAttemptPending(input: AeepPrIntent): boolean {
+    const attemptHash = this.aeepPrAttemptHash(input);
+    return this.db.prepare("SELECT 1 FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined' AND dispatch_pr_attempt_hash = ? AND dispatch_pr_binding_hash IS NULL")
+      .get(input.jobId, input.dispatchKey, input.payloadSha256, attemptHash) !== undefined;
+  }
+
+  private aeepPrAttemptHash(input: AeepPrIntent): string {
+    if (!/^[a-f0-9]{64}$/.test(input.dispatchKey) || !/^[a-f0-9]{64}$/.test(input.payloadSha256) ||
+        typeof input.jobId !== 'string' || !input.jobId.trim() || input.jobId.length > 256 ||
+        typeof input.repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(input.repository) || input.repository.length > 200 ||
+        input.repository.split('/').some(s => s === '.' || s === '..') ||
+        !/^[a-f0-9]{40}$/.test(input.baseSha) || !/^[a-f0-9]{40}$/.test(input.headSha) || input.baseSha === input.headSha)
+      throw new Error('Invalid PR attempt identity');
+    return createHash('sha256').update(JSON.stringify(['aeep-pr-attempt-v1', input.dispatchKey,
+      input.payloadSha256, input.jobId, input.repository.toLowerCase(), input.baseSha, input.headSha])).digest('hex');
+  }
+
+  /** Internal observation storage only. The trusted caller must independently verify the exact remote PR.
+   * The same PR cannot be attached to a second dispatch, and a binding is never overwritten. */
+  bindAeepPullRequest(input: AeepPrObservation): AeepPrBindingResult {
+    const attemptHash = this.aeepPrAttemptHash(input);
+    if (!Number.isSafeInteger(input.pullRequestNumber) || input.pullRequestNumber < 1)
+      throw new Error('Invalid PR observation');
+    const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const prIdentity = hash(['aeep-pr-identity-v1', input.repository.toLowerCase(), input.pullRequestNumber]);
+    const binding = hash(['aeep-pr-binding-v1', input.dispatchKey, input.payloadSha256, input.jobId, prIdentity, input.baseSha, input.headSha]);
+    return this.db.transaction((): AeepPrBindingResult => {
+      const row = this.db.prepare<[string, string, string], { dispatch_pr_attempt_hash: string | null; dispatch_pr_identity_hash: string | null; dispatch_pr_binding_hash: string | null }>(
+        "SELECT dispatch_pr_attempt_hash, dispatch_pr_identity_hash, dispatch_pr_binding_hash FROM job_ledger WHERE id = ? AND dispatch_key = ? AND dispatch_payload_hash = ? AND state = 'quarantined'",
+      ).get(input.jobId, input.dispatchKey, input.payloadSha256);
+      if (!row) return 'missing';
+      if (row.dispatch_pr_attempt_hash !== null && row.dispatch_pr_attempt_hash !== attemptHash) return 'conflict';
+      if (row.dispatch_pr_identity_hash !== null || row.dispatch_pr_binding_hash !== null) {
+        if (row.dispatch_pr_identity_hash !== prIdentity || row.dispatch_pr_binding_hash !== binding) return 'conflict';
+        // The identity hash already commits to this number, so a binding made before the number was stored is filled in here.
+        this.db.prepare('UPDATE job_ledger SET dispatch_pr_number = ? WHERE id = ? AND dispatch_pr_number IS NULL').run(input.pullRequestNumber, input.jobId);
+        return 'existing';
+      }
+      if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_identity_hash = ?').get(prIdentity)) return 'conflict';
+      const changed = this.db.prepare('UPDATE job_ledger SET dispatch_pr_identity_hash = ?, dispatch_pr_binding_hash = ?, dispatch_pr_number = ? WHERE id = ? AND dispatch_pr_identity_hash IS NULL AND dispatch_pr_binding_hash IS NULL')
+        .run(prIdentity, binding, input.pullRequestNumber, input.jobId).changes;
+      if (changed === 1) {
+        // A claim taken before this bind must not be used to close the key that was just bound. Same transaction. (A claim on a number
+        // that another key binds is refused at confirmation, which checks every job's number.)
+        this.db.prepare("UPDATE aeep_close_claim SET state = 'voided' WHERE dispatch_key = ? AND state = 'held'").run(input.dispatchKey);
+      }
+      return changed === 1 ? 'bound' : 'conflict';
+    }).immediate();
+  }
+
+  private aeepHash(value: unknown): string {
+    return createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value), 'utf8').digest('hex');
+  }
+
+  private aeepTaskHash(taskId: string): string {
+    if (typeof taskId !== 'string' || !taskId.trim() || taskId !== taskId.trim() || taskId.length > 128) throw new Error('Invalid task identity');
+    return this.aeepHash(['aeep-task-v1', taskId]);
+  }
+
+  private static checkFence(fence: number): void {
+    if (!Number.isSafeInteger(fence) || fence < 1 || fence > AEEP_MAX_FENCE) throw new Error('Invalid fence');
+  }
+
+  /** Pure read of the monotonic fence (ADR 0139 Decision 3, "Fence"): `stale` is lower than the highest generation
+   * seen, `revoked` is at or below the highest revoked one. Never writes, so a re-read between calls cannot move it. */
+  readAeepFence(taskId: string, fence: number): AeepFenceStatus {
+    SqliteJobLedger.checkFence(fence);
+    return this.fenceStatus(this.aeepTaskHash(taskId), fence);
+  }
+
+  private fenceStatus(taskHash: string, fence: number): AeepFenceStatus {
+    const row = this.db.prepare<[string], { highest_fence: number; revoked_through: number }>(
+      'SELECT highest_fence, revoked_through FROM aeep_fence WHERE task_hash = ?').get(taskHash);
+    if (row === undefined) return 'ok';
+    if (fence <= row.revoked_through) return 'revoked';
+    return fence < row.highest_fence ? 'stale' : 'ok';
+  }
+
+  /** Records a grant. It can only raise the highest generation seen. It never lowers it and never clears a
+   * revocation, so a late or replayed grant is refused (ADR 0139 Decision 3, "Fence"). AEEP's grants reach it through
+   * the authenticated `AeepGrantIntakeCore` (`src/gateway/aeep-grant-intake.ts`); no route mounts that core yet. */
+  observeAeepGrant(taskId: string, fence: number): AeepFenceStatus {
+    SqliteJobLedger.checkFence(fence);
+    const taskHash = this.aeepTaskHash(taskId);
+    return this.db.transaction((): AeepFenceStatus => {
+      const status = this.fenceStatus(taskHash, fence);
+      if (status === 'ok') this.raiseFence(taskHash, fence, 0);
+      return status;
+    }).immediate();
+  }
+
+  private raiseFence(taskHash: string, highest: number, revokedThrough: number): void {
+    this.db.prepare(`INSERT INTO aeep_fence (task_hash, highest_fence, revoked_through) VALUES (?, ?, ?)
+      ON CONFLICT (task_hash) DO UPDATE SET highest_fence = MAX(highest_fence, excluded.highest_fence),
+      revoked_through = MAX(revoked_through, excluded.revoked_through)`).run(taskHash, highest, revokedThrough);
+  }
+
+  /** The acknowledged revocation write: one immediate transaction that raises the fence, spends the nonce and
+   * reads whether an effect for the task at or below generation N may have started. The raise is applied on every authenticated
+   * message, because it is monotonic and so repeating it is harmless; the nonce only sets the `replayed` flag. A
+   * nonce reused for another task or generation therefore still revokes. The caller must have authenticated the
+   * message already. */
+  revokeAeepFence(taskId: string, fence: number, nonce: string, nowMs: number): AeepRevocationResult {
+    SqliteJobLedger.checkFence(fence);
+    if (typeof nonce !== 'string' || !nonce.trim() || nonce.length > 256) throw new Error('Invalid nonce');
+    const taskHash = this.aeepTaskHash(taskId);
+    return this.db.transaction((): AeepRevocationResult => {
+      const nonceHash = this.aeepHash(['aeep-revocation-nonce-v1', nonce]);
+      const replay = this.db.prepare('SELECT 1 FROM aeep_revocation_nonce WHERE nonce_hash = ?').get(nonceHash) !== undefined;
+      if (!replay) this.db.prepare('INSERT INTO aeep_revocation_nonce (nonce_hash, seen_at_ms) VALUES (?, ?)').run(nonceHash, nowMs);
+      this.raiseFence(taskHash, fence, fence);
+      // Any started marker for the task at or below the revoked generation counts, whether the gateway's effect row or
+      // the one-shot attempt marker: the ledger keeps one dispatch row per task, and only the read-only observer can
+      // show the effect did not land.
+      const started = this.db.prepare('SELECT 1 FROM aeep_effect WHERE task_hash = ? AND fence <= ?').get(taskHash, fence) !== undefined ||
+        this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_task_hash = ? AND dispatch_fence <= ? AND dispatch_pr_attempt_hash IS NOT NULL').get(taskHash, fence) !== undefined;
+      return { kind: replay ? 'replayed' : 'revoked', effect: started ? 'effect-may-be-in-flight' : 'no-effect-started' };
+    }).immediate();
+  }
+
+  /** Check the fence, then record "started" (ADR 0139 Decision 3, "Started, then mint"), in one immediate
+   * transaction. The fence is copied into the effect row. Nothing is recorded when the fence is refused. */
+  startAeepPrEffect(input: AeepPrIntent, taskId: string, fence: number, nowMs: number): AeepEffectStartResult {
+    SqliteJobLedger.checkFence(fence);
+    const taskHash = this.aeepTaskHash(taskId);
+    return this.db.transaction((): AeepEffectStartResult => {
+      const row = this.db.prepare<[string, string], { dispatch_fence: number | null; dispatch_task_hash: string | null }>(
+        'SELECT dispatch_fence, dispatch_task_hash FROM job_ledger WHERE id = ? AND dispatch_key = ?').get(input.jobId, input.dispatchKey);
+      if (!row || row.dispatch_fence !== fence || row.dispatch_task_hash !== taskHash ||
+          input.dispatchKey !== this.aeepHash(['aeep-dispatch-v1', taskId, fence])) return 'missing';
+      if (this.fenceStatus(taskHash, fence) !== 'ok') return 'fenced';
+      const reservation = this.reserveAeepPrAttempt(input);
+      if (reservation !== 'reserved') return reservation;
+      this.raiseFence(taskHash, fence, 0);
+      this.db.prepare('INSERT INTO aeep_effect (dispatch_key, task_hash, fence, job_id, started_at_ms) VALUES (?, ?, ?, ?, ?)')
+        .run(input.dispatchKey, taskHash, fence, input.jobId, nowMs);
+      return 'started';
+    }).immediate();
+  }
+
+  /** Marks the gateway's calls as ended. It does not say the effect failed or landed: the outcome stays unresolved. */
+  endAeepPrEffect(dispatchKey: string, nowMs: number, reason: AeepEffectEndReason): void {
+    this.db.prepare('UPDATE aeep_effect SET ended_at_ms = ?, end_reason = ? WHERE dispatch_key = ? AND ended_at_ms IS NULL')
+      .run(nowMs, reason, dispatchKey);
+  }
+
+  /** Test and inspection read: the fence copied into the effect row, with how it ended. */
+  readAeepEffect(dispatchKey: string): { fence: number; startedAtMs: number; endedAtMs?: number; endReason?: AeepEffectEndReason } | undefined {
+    const row = this.db.prepare<[string], { fence: number; started_at_ms: number; ended_at_ms: number | null; end_reason: AeepEffectEndReason | null }>(
+      'SELECT fence, started_at_ms, ended_at_ms, end_reason FROM aeep_effect WHERE dispatch_key = ?').get(dispatchKey);
+    return row === undefined ? undefined : { fence: row.fence, startedAtMs: row.started_at_ms,
+      ...(row.ended_at_ms === null ? {} : { endedAtMs: row.ended_at_ms }), ...(row.end_reason === null ? {} : { endReason: row.end_reason }) };
+  }
+
+  /** No ticket payload or internal error text is returned. */
+  lookupAeepDispatch(key: string): AeepDispatchReceipt | undefined {
+    return this.readAeepReceipt('dispatch_key', key);
+  }
+
+  statusAeepDispatch(jobId: string): AeepDispatchReceipt | undefined {
+    return this.readAeepReceipt('id', jobId);
+  }
+
+  private readAeepReceipt(column: 'dispatch_key' | 'id', value: string): AeepDispatchReceipt | undefined {
+    const row = this.db.prepare<[string], { id: string; dispatch_key: string; dispatch_payload_hash: string; state: JobState; dispatch_pr_number: number | null }>(
+      `SELECT id, dispatch_key, dispatch_payload_hash, state, dispatch_pr_number FROM job_ledger WHERE ${column} = ? AND dispatch_key IS NOT NULL`,
+    ).get(value);
+    return row === undefined ? undefined : { dispatchKey: row.dispatch_key, payloadSha256: row.dispatch_payload_hash, jobId: row.id, state: row.state,
+      ...(row.dispatch_pr_number === null ? {} : { pullRequestNumber: row.dispatch_pr_number }) };
+  }
+
+  /**
+   * The repair job's view of every dispatch (ADR 0139). `bound` once the observer recorded a pull request; `revoked`
+   * when the fence was revoked at or above the key's generation (a number stays attached, so a person decides);
+   * `started` while the gateway's calls are open; otherwise `unresolved`. `sinceMs` is the original start time of
+   * the effect and never moves when the key turns `unresolved`. A key with no effect row has no start time.
+   */
+  listAeepRepairJobs(): AeepRepairJobRow[] {
+    const rows = this.db.prepare<[], { dispatch_key: string; dispatch_fence: number; dispatch_pr_attempt_hash: string | null;
+      dispatch_pr_binding_hash: string | null; dispatch_pr_number: number | null; revoked_through: number | null;
+      started_at_ms: number | null; ended_at_ms: number | null; close_claim_open: number }>(
+      `SELECT j.dispatch_key, j.dispatch_fence, j.dispatch_pr_attempt_hash, j.dispatch_pr_binding_hash, j.dispatch_pr_number,
+              f.revoked_through, e.started_at_ms, e.ended_at_ms,
+              EXISTS (SELECT 1 FROM aeep_close_claim c WHERE c.dispatch_key = j.dispatch_key AND c.state IN ('unconfirmed', 'closing')) AS close_claim_open
+       FROM job_ledger j LEFT JOIN aeep_fence f ON f.task_hash = j.dispatch_task_hash
+       LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key WHERE j.dispatch_key IS NOT NULL`).all();
+    return rows.flatMap((row): AeepRepairJobRow[] => {
+      const revoked = row.revoked_through !== null && row.dispatch_fence <= row.revoked_through;
+      // A key nobody has tried to open a pull request for cannot have a stray one.
+      if (row.dispatch_pr_attempt_hash === null && row.dispatch_pr_binding_hash === null && !revoked) return [];
+      const state: AeepRepairJobRow['state'] = revoked ? 'revoked' : row.dispatch_pr_binding_hash !== null ? 'bound'
+        : row.started_at_ms !== null && row.ended_at_ms === null ? 'started' : 'unresolved';
+      return [{ key: row.dispatch_key, state, ...(row.dispatch_pr_number === null ? {} : { boundPullRequestNumber: row.dispatch_pr_number }),
+        ...(row.started_at_ms === null ? {} : { sinceMs: row.started_at_ms }),
+        ...(row.close_claim_open === 1 ? { closeClaimOpen: true as const } : {}) }];
+    });
+  }
+
+
+  /**
+   * The atomic close claim (ADR 0139, Decision 6). In one immediate transaction it checks that the key has an attempt, is
+   * not bound, is not revoked, is `unresolved` (its effect has ended) for at least `windowMs` since it started, that
+   * the pull request number is not bound to any job, and that no live or unconfirmed claim exists; then it records the
+   * claim with the next generation for the key. Only the holder of that generation may confirm, complete or release it.
+   * A `held` claim older than `leaseMs` is dead (the holder crashed or was abandoned) and may be taken over; the takeover voids every other `held` row for the key. A `closing` claim is never taken over (see `beginAeepClose`). A key is
+   * claimed per pull request, so two strays on one key are closed one after the other, never at the same time.
+   * `nowMs` must come from the same clock as the effect's start time.
+   */
+  claimAeepClose(key: string, pullRequestNumber: number, nowMs: number, windowMs: number, leaseMs: number): AeepCloseClaimResult {
+    if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1 || !Number.isFinite(nowMs) ||
+        !Number.isFinite(windowMs) || windowMs < 0 || !Number.isFinite(leaseMs) || leaseMs < 1)
+      throw new Error('Invalid close claim');
+    const refuse = (reason: AeepCloseClaimRefusal): AeepCloseClaimResult => ({ kind: 'refused', reason });
+    return this.db.transaction((): AeepCloseClaimResult => {
+      const row = this.db.prepare<[string], { dispatch_task_hash: string | null; dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null;
+        dispatch_pr_binding_hash: string | null; started_at_ms: number | null; ended_at_ms: number | null }>(
+        `SELECT j.dispatch_task_hash, j.dispatch_fence, j.dispatch_pr_attempt_hash, j.dispatch_pr_binding_hash, e.started_at_ms, e.ended_at_ms
+         FROM job_ledger j LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key WHERE j.dispatch_key = ?`).get(key);
+      if (row === undefined || row.dispatch_pr_attempt_hash === null) return refuse('unknown-key');
+      if (row.dispatch_pr_binding_hash !== null) return refuse('bound');
+      if (row.dispatch_task_hash !== null && row.dispatch_fence !== null && this.fenceStatus(row.dispatch_task_hash, row.dispatch_fence) === 'revoked') return refuse('revoked');
+      if (row.started_at_ms === null || row.ended_at_ms === null) return refuse('in-flight');
+      if (!(nowMs - row.started_at_ms >= windowMs)) return refuse('within-window');
+      if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_number = ?').get(pullRequestNumber) !== undefined) return refuse('number-bound-elsewhere');
+      const claims = this.db.prepare<[string], { pull_request_number: number; generation: number; state: AeepCloseClaimState; claimed_at_ms: number }>(
+        'SELECT pull_request_number, generation, state, claimed_at_ms FROM aeep_close_claim WHERE dispatch_key = ?').all(key);
+      // A `closing` claim is one whose close request may have been sent. Inside its lease it is as live as a `held` one. Past
+      // its lease the holder crashed or lost its answer after sending, so it counts as `unconfirmed` and is never taken over.
+      if (claims.some(c => (c.state === 'held' || c.state === 'closing') && nowMs - c.claimed_at_ms < leaseMs)) return refuse('live-claim');
+      if (claims.some(c => (c.state === 'unconfirmed' || c.state === 'closing') && c.pull_request_number === pullRequestNumber)) return refuse('unconfirmed');
+      // A takeover: every other `held` row for this key is stale (the live-claim check above found none inside its lease). Void
+      // them in this transaction, so a holder replaced on one pull request is refused on every pull request.
+      this.db.prepare("UPDATE aeep_close_claim SET state = 'voided' WHERE dispatch_key = ? AND state = 'held' AND pull_request_number <> ?").run(key, pullRequestNumber);
+      const generation = claims.reduce((highest, c) => Math.max(highest, c.generation), 0) + 1;
+      this.db.prepare(`INSERT INTO aeep_close_claim (dispatch_key, pull_request_number, generation, state, claimed_at_ms, settled_at_ms) VALUES (?, ?, ?, 'held', ?, NULL)
+        ON CONFLICT (dispatch_key, pull_request_number) DO UPDATE SET generation = excluded.generation, state = 'held', claimed_at_ms = excluded.claimed_at_ms, settled_at_ms = NULL`)
+        .run(key, pullRequestNumber, generation, nowMs);
+      return { kind: 'claimed', claim: { key, pullRequestNumber, generation } };
+    }).immediate();
+  }
+
+  /**
+   * Asked immediately before the close request, and it moves the claim from `held` to `closing` in the same transaction. True
+   * only while this exact claim is still `held` and inside its lease, the key is still unbound and the number is not bound to
+   * any job. A bind after the claim voids it, so this answers false. After a true answer the close request may be sent, so a
+   * claim that is not settled (a crash, or a failed write) stays `closing`: it is never taken over, and only a person clears it.
+   */
+  beginAeepClose(claim: AeepCloseClaimHandle, nowMs: number, leaseMs: number): boolean {
+    return this.db.transaction((): boolean => {
+      const row = this.db.prepare<[string, number], { generation: number; state: AeepCloseClaimState; claimed_at_ms: number }>(
+        'SELECT generation, state, claimed_at_ms FROM aeep_close_claim WHERE dispatch_key = ? AND pull_request_number = ?').get(claim.key, claim.pullRequestNumber);
+      if (row === undefined || row.generation !== claim.generation || row.state !== 'held' || !(nowMs - row.claimed_at_ms < leaseMs)) return false;
+      if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_key = ? AND dispatch_pr_binding_hash IS NOT NULL').get(claim.key) !== undefined) return false;
+      if (this.db.prepare('SELECT 1 FROM job_ledger WHERE dispatch_pr_number = ?').get(claim.pullRequestNumber) !== undefined) return false;
+      return this.db.prepare("UPDATE aeep_close_claim SET state = 'closing' WHERE dispatch_key = ? AND pull_request_number = ? AND generation = ? AND state = 'held'")
+        .run(claim.key, claim.pullRequestNumber, claim.generation).changes === 1;
+    }).immediate();
+  }
+
+  private settleAeepCloseClaim(claim: AeepCloseClaimHandle, state: 'completed' | 'released' | 'unconfirmed', nowMs: number): boolean {
+    return this.db.prepare("UPDATE aeep_close_claim SET state = ?, settled_at_ms = ? WHERE dispatch_key = ? AND pull_request_number = ? AND generation = ? AND state IN ('held', 'closing')")
+      .run(state, nowMs, claim.key, claim.pullRequestNumber, claim.generation).changes === 1;
+  }
+
+  /** The close was made. Only the holder of the current generation, while the claim is `held` or `closing`, can complete it. */
+  completeAeepCloseClaim(claim: AeepCloseClaimHandle, nowMs: number): boolean { return this.settleAeepCloseClaim(claim, 'completed', nowMs); }
+
+  /** Nothing was closed (the provider refused, nothing was sent, or the claim was not begun), so the key may be claimed again. */
+  releaseAeepCloseClaim(claim: AeepCloseClaimHandle, nowMs: number): boolean { return this.settleAeepCloseClaim(claim, 'released', nowMs); }
+
+  /** The close was asked for and the answer was lost, so it may have happened. No new claim is granted for this pull request. */
+  markAeepCloseUnconfirmed(claim: AeepCloseClaimHandle, nowMs: number): boolean { return this.settleAeepCloseClaim(claim, 'unconfirmed', nowMs); }
+
+  /**
+   * Deletes spent revocation nonces first seen more than `retainMs` before `nowMs`, oldest first, at most `limit` per call.
+   * A nonce first seen at or after `nowMs - retainMs` is never deleted, so a replay inside the retention window still
+   * reads as a replay. The caller picks `retainMs`; it must cover the longest time a message carrying the nonce can still
+   * be accepted (twice the message-age limit: a message may be accepted up to one limit before its issue time and replayed
+   * up to one limit after it). `nowMs` is the injected clock. Returns how many rows it deleted.
+   */
+  pruneAeepRevocationNonces(nowMs: number, retainMs: number, limit: number): number {
+    SqliteJobLedger.checkPrune(nowMs, retainMs, limit);
+    return this.db.prepare(`DELETE FROM aeep_revocation_nonce WHERE nonce_hash IN (
+      SELECT nonce_hash FROM aeep_revocation_nonce WHERE seen_at_ms < ? ORDER BY seen_at_ms LIMIT ?)`).run(nowMs - retainMs, limit).changes;
+  }
+
+  /**
+   * Deletes close claims in a final state (`completed`, `released` or `voided`) settled more than `retainMs` before `nowMs`
+   * (a `voided` row has no settle time, so its claim time counts), oldest first, at most `limit` per call. A `held`,
+   * `closing` or `unconfirmed` claim is never deleted: `held` and `closing` may still be in use, and `unconfirmed` (and a
+   * `closing` one past its lease) blocks a second close of that pull request until a person deals with it. A claim is
+   * re-claimable once final, so deleting one changes no decision; it only restarts the key's generation counter, which
+   * is safe because a holder cannot outlive the lease, far shorter than any retention the caller passes.
+   */
+  pruneAeepCloseClaims(nowMs: number, retainMs: number, limit: number): number {
+    SqliteJobLedger.checkPrune(nowMs, retainMs, limit);
+    return this.db.prepare(`DELETE FROM aeep_close_claim WHERE rowid IN (
+      SELECT rowid FROM aeep_close_claim WHERE state IN ('completed', 'released', 'voided') AND COALESCE(settled_at_ms, claimed_at_ms) < ?
+      ORDER BY COALESCE(settled_at_ms, claimed_at_ms) LIMIT ?)`).run(nowMs - retainMs, limit).changes;
+  }
+
+  private static checkPrune(nowMs: number, retainMs: number, limit: number): void {
+    if (!Number.isFinite(nowMs) || !Number.isFinite(retainMs) || retainMs < 1 || !Number.isSafeInteger(limit) || limit < 1)
+      throw new Error('Invalid prune request');
+  }
+
+  /** Test and inspection count of the spent nonces. */
+  countAeepRevocationNonces(): number {
+    return (this.db.prepare<[], { n: number }>('SELECT COUNT(*) AS n FROM aeep_revocation_nonce').get() as { n: number }).n;
+  }
+
+  /** Test and inspection read of one claim row. */
+  readAeepCloseClaim(key: string, pullRequestNumber: number): { generation: number; state: AeepCloseClaimState; claimedAtMs: number; settledAtMs?: number } | undefined {
+    const row = this.db.prepare<[string, number], { generation: number; state: AeepCloseClaimState; claimed_at_ms: number; settled_at_ms: number | null }>(
+      'SELECT generation, state, claimed_at_ms, settled_at_ms FROM aeep_close_claim WHERE dispatch_key = ? AND pull_request_number = ?').get(key, pullRequestNumber);
+    return row === undefined ? undefined : { generation: row.generation, state: row.state, claimedAtMs: row.claimed_at_ms, ...(row.settled_at_ms === null ? {} : { settledAtMs: row.settled_at_ms }) };
+  }
+
   /**
    * Writes a row that is already finished, for a run made outside the gateway's queue (`factory resume`). It is never
    * `queued` or `running`, so the gateway's start-up recovery never picks it up and runs the ticket a second time.
@@ -226,12 +720,12 @@ export class SqliteJobLedger implements JobLedgerPort {
   }
 
   claim(id: string): boolean {
-    const result = this.db.prepare(`UPDATE job_ledger SET state = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued'`).run(this.now().toISOString(), id);
+    const result = this.db.prepare(`UPDATE job_ledger SET state = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND state = 'queued' AND dispatch_key IS NULL`).run(this.now().toISOString(), id);
     return result.changes === 1;
   }
 
   finish(id: string, state: FinalJobState, error?: string, result?: string): void {
-    this.db.prepare('UPDATE job_ledger SET state = ?, last_error = ?, result = ?, updated_at = ? WHERE id = ?').run(state, error === undefined ? null : redactJobError(error), result === undefined ? null : redactJobError(result), this.now().toISOString(), id);
+    this.db.prepare('UPDATE job_ledger SET state = ?, last_error = ?, result = ?, updated_at = ? WHERE id = ? AND dispatch_key IS NULL').run(state, error === undefined ? null : redactJobError(error), result === undefined ? null : redactJobError(result), this.now().toISOString(), id);
   }
 
   /**
@@ -241,7 +735,7 @@ export class SqliteJobLedger implements JobLedgerPort {
   recover(): RecoveryResult {
     return this.db.transaction((): RecoveryResult => {
       const at = this.now().toISOString();
-      const rows = this.db.prepare<[], Row>(`SELECT * FROM job_ledger WHERE state IN ('queued', 'running') ORDER BY created_at, id`).all();
+      const rows = this.db.prepare<[], Row>(`SELECT * FROM job_ledger WHERE dispatch_key IS NULL AND state IN ('queued', 'running') ORDER BY created_at, id`).all();
       const requeue = this.db.prepare(`UPDATE job_ledger SET state = 'queued', recoveries = recoveries + ?, updated_at = ? WHERE id = ?`);
       const park = this.db.prepare(`UPDATE job_ledger SET state = 'quarantined', last_error = ?, updated_at = ? WHERE id = ?`);
       const result: RecoveryResult = { requeued: [], abandoned: [] };
@@ -290,7 +784,7 @@ export class SqliteJobLedger implements JobLedgerPort {
       .prepare<[string, string], Omit<Row, 'payload'> & { is_ticket: number }>(
         `SELECT id, job_key, source, summary, state, attempts, recoveries, created_at, updated_at, last_error, result,
            (json_extract(payload, '$.kind') = 'work-item' OR json_extract(payload, '$.event.kind') = 'ticket') AS is_ticket
-         FROM job_ledger WHERE created_at >= ? AND created_at <= ? ORDER BY created_at, id`,
+         FROM job_ledger WHERE dispatch_key IS NULL AND created_at >= ? AND created_at <= ? ORDER BY created_at, id`,
       )
       .all(fromIso, toIso)
       .map((row) => ({ ...toJobSummary(row), ticket: row.is_ticket === 1 }));
@@ -330,10 +824,11 @@ export class SqliteJobLedger implements JobLedgerPort {
     if (!(Number.isInteger(days) && days > 0)) throw new RangeError('retention days must be a positive whole number');
     const cutoff = new Date(this.now().getTime() - days * DAY_MS).toISOString();
     const placeholders = FINISHED.map(() => '?').join(', ');
-    return this.db.prepare(`DELETE FROM job_ledger WHERE state IN (${placeholders}) AND updated_at < ?`).run(...FINISHED, cutoff).changes;
+    return this.db.prepare(`DELETE FROM job_ledger WHERE dispatch_key IS NULL AND state IN (${placeholders}) AND updated_at < ?`).run(...FINISHED, cutoff).changes;
   }
 
   close(): void {
     this.db.close();
   }
 }
+

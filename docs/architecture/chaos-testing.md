@@ -21,7 +21,7 @@ Chaos testing means breaking each link on purpose and checking what the program 
 | Model server (OpenAI-compatible and Anthropic adapters) | 401, 403, 404, 429, 500; a web page instead of JSON; cut-off JSON; empty body; JSON of the wrong shape; no choices; connection reset; nothing listening; no answer at all; headers then a stalled body | `src/chaos/model-chaos.test.ts` |
 | Outgoing call helper | non-JSON 2xx body, timeout, abort, failed connection, unknown error text | `src/lib/http.test.ts` |
 | Webhook door | no signature; invalid JSON; wrong shape; body over the limit; wrong method; `//` path; unknown source; encoded junk path; 300 half-open connections; 1000 requests at once | `src/chaos/webhook-chaos.test.ts` |
-| Startup against the disk | database in a read-only folder; a file where a folder should be; a folder under a read-only parent | `src/chaos/startup-chaos.test.ts` |
+| Startup against the disk | database in a read-only folder; a file where a folder should be; a folder under a read-only parent; the database path is a folder; a path below a file used as a folder. The read-only cases are skipped as root, which ignores folder permissions; the last two cover the same behaviour (a plain line, exit 1) for every user | `src/chaos/startup-chaos.test.ts` |
 | Startup against a full disk | a real 64 KB tmpfs filled to the brim: `SQLITE_FULL` with a plain line (run by hand, see below) | by hand |
 | System error table | ENOSPC, EROFS, EACCES, EEXIST, SQLITE_CANTOPEN, SQLITE_BUSY and others | `src/lib/explain-error.test.ts` |
 

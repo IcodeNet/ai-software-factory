@@ -6,6 +6,7 @@ Living docs for the AI Software Factory. Each page states only what the code doe
 
 ### Start here
 
+- [install-for-another-company.md](install-for-another-company.md): **install it in your own company:** who it is for, prerequisites, local install and first run, the GitHub setup, Docker, and the Azure deploy with each step marked verified or not verified.
 - [software-factory/README.md](software-factory/README.md): **the software factory in six parts:** what a software factory is, how this one is built, what it offers, how to install and monitor it, and the benefits for CTOs, leads, developers, ops, security and finance.
 - [guide/README.md](guide/README.md): **the plain guide.** Every feature in plain English, step by step, one page each.
 - [what-this-repo-is.md](what-this-repo-is.md): what the factory is, what the gateway does, the SingleActionEndpoints, the journey of one ticket, the building blocks, and how to work with the repo, in plain English.
@@ -31,6 +32,9 @@ Living docs for the AI Software Factory. Each page states only what the code doe
 - [architecture/chaos-testing.md](architecture/chaos-testing.md): how each link is broken on purpose, what was found, and what is not tested.
 - [architecture/standins.md](architecture/standins.md): the local model server, git sandbox, ticket sender and UI launcher used to test without a paid service. Start with `npm run standins`.
 - [architecture/risk-capture.md](architecture/risk-capture.md): the two-gate risk workflow, its taxonomy and privacy controls.
+- [architecture/aeep-pr-gateway.md](architecture/aeep-pr-gateway.md): the offline core of the AEEP pull-request gateway: fence, order of operations, grant intake, revocation, the inbound route for both, the 10-minute window. The route is mounted only behind the switch and production passes no host, so it is mounted nowhere; creation stays off.
+- [architecture/aeep-pr-repair-job.md](architecture/aeep-pr-repair-job.md): the offline decision core of the AEEP detect-and-repair job for stray pull requests: its 15-minute interval, what it closes, flags or leaves, and its fail-safe rules.
+- [architecture/mcp-spec-audit.md](architecture/mcp-spec-audit.md): the factory MCP server checked rule by rule against the latest MCP specification revision (2026-07-28): what it meets, what it does not, and the follow-ups.
 - [architecture/factory-definition.md](architecture/factory-definition.md): `factory.json`, one versioned definition of what the factory runs, its fields and the settings each fills. Checked by `definition validate`; the gateway reads it when `FACTORY_DEFINITION` names it.
 
 ### Decisions
