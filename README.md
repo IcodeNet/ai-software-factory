@@ -233,6 +233,9 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `DELIVERY_CHECK_TIMEOUT_MS` | no | `300000` | Time limit for each delivery check command. |
 | `REVIEW_MAX_REASKS` | no | `0` | With `persona-agent`: how many times a reviewer whose answer is malformed or rejects with no findings is asked again (0 to 2). Each ask is another agent run. |
 | `CHANGE_RISK_MODE` | no | `off` | `note` adds the measured change risk (low, medium, high) to the PR body and run event. `hold` also keeps a high-risk change on a branch for a person instead of opening the PR. Uses `HOOK_PROTECTED_PATHS` for protected paths. |
+| `SCORERS_ENABLED` | no | empty | Run-level scorers that grade each finished run ([ADR 0138](docs/decisions/0138-run-level-scorers.md)), comma-separated: `verify-first-try` (verify passed on attempt 1), `review-rejections` (review sent the change back as few times as possible), `attempts-used` (attempts left to spare), `change-size` (low change risk; needs `CHANGE_RISK_MODE`). Grades go on the run's last event and their pass rates on `GET /metrics/summary`, the Dashboard and `factory bench`. Empty is off. |
+| `SCORERS_SAMPLE_RATE` | no | `1` | Share of finished runs the scorers grade, 0 to 1. |
+| `SCORERS_THRESHOLD` | no | `0.5` | A run passes a check when it scores at or above this, 0 to 1. |
 | `REVIEW_PANEL` | no | empty | With `persona-agent`: reviewer personas, comma-separated (`reviewer`, `code-reviewer`, `verifier`). All must approve. `verifier` tries to break the change; give it a different agent runner (`AGENT_RUNNER_REVIEW`) for a second opinion from another model. Blank means `reviewer`. |
 | `DECISION_MIN_CONFIDENCE` | no | `0.5` | Below this, triage flags the ticket for a human. |
 | `MODEL_LOW_PROVIDER` / `MODEL_HIGH_PROVIDER` | no | `ollama` | Model adapter id per tier. |
@@ -267,6 +270,8 @@ Every variable is read once at startup and checked by a zod schema (a typed vali
 | `SCAN_TICKET_PROJECT` | when not a dry run | unset | Tracker project for scan tickets. |
 | `SCAN_TICKET_TYPE` | no | `Task` | Work-item type for scan tickets. |
 | `SELF_IMPROVE_MODE` | no | `draft` | What happens to scan suggestions. `draft`: they become tickets in your tracker, and you send each one on. `auto`: each goes into the factory's own queue and becomes a pull request (never merged by the factory). Switch it on the Pipeline screen. `SCAN_DRY_RUN=true` still sends nothing in either mode. |
+| `IMPROVE_PROPOSE_HOURS` | no | `0` (off) | Run the improvement report (`improve propose`) inside the gateway every this many hours (up to `168`). A proposed change sends one notice through `NOTIFY_ADAPTER` on the channel `factory-improve` (ADR 0135). |
+| `IMPROVE_PROPOSE_OPEN_PR` | no | `false` | With the timer on, open the proposal as a pull request, as `--open-pr` does (never merged). Needs `VCS_PROVIDER` set to a code host. |
 | `DELIVERY_ID_TTL_MINUTES` | no | `0` (off) | Answer a repeated sender delivery id with 200 `duplicate`, or 409 `conflict` when the body differs. Expired ids are deleted at startup and every `JOB_LEDGER_PURGE_HOURS`; an id inside this window is never deleted. |
 | `WEBHOOK_RATE_LIMIT_PER_MINUTE` | no | `0` (off) | Requests per minute per source. Over the limit gets 429. |
 | `WEBHOOK_MAX_AGE_SECONDS` | no | `0` (off) | Refuse old signed deliveries with 401 (incident.io only). |

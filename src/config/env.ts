@@ -7,6 +7,7 @@ import { CHANGE_RISK_MODES } from '../change-risk/modes';
 import { COST_LIMIT_PERIODS } from '../cost/limit-periods';
 import { MAX_REASKS } from '../ports/reviewer';
 import { REVIEW_PANEL_PERSONA_IDS, REVIEWER_ADAPTER_IDS } from '../ports/reviewer';
+import { SCORER_IDS } from '../scorers/scorers';
 
 /**
  * The folder this code runs from, two levels above `src/config` and `dist/config`. It is the default working repository,
@@ -270,6 +271,14 @@ const scanSchema = {
   SELF_IMPROVE_MODE: z.enum(SELF_IMPROVE_MODES).default('draft'),
 };
 
+/** The improvement report (`improve propose`) on a gateway timer (ADR 0135 amendment). Off unless the hours are above 0. */
+const improveTimerSchema = {
+  /** Hours between runs of the report inside the gateway; 0 is off. Capped at a week. */
+  IMPROVE_PROPOSE_HOURS: z.coerce.number().int().min(0).max(168).default(0),
+  /** `true` opens the pull request, as `--open-pr` does; otherwise a proposal only sends a notice. */
+  IMPROVE_PROPOSE_OPEN_PR: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
+};
+
 /** Agent idle limit and the heal loop's no-progress stop. Kept apart so other helpers can add blocks beside it. */
 const agentRunSafetySchema = {
   /** Abandon the implement or verify step after this long with no agent output or finished call. 0 is off. */
@@ -292,6 +301,13 @@ const reviewSchema = {
 const changeRiskSchema = {
   /** `off` measures nothing. `note` adds the result to the PR body and the run event. `hold` also keeps a high-risk change on a branch for a person instead of opening the PR. */
   CHANGE_RISK_MODE: z.enum(CHANGE_RISK_MODES).default('off'),
+};
+
+/** Run-level scorers (ADR 0138): empty is off. Each grades a finished run from its run events. */
+const scorersSchema = {
+  SCORERS_ENABLED: csv('').pipe(z.array(z.enum(SCORER_IDS))),
+  SCORERS_SAMPLE_RATE: probability(1),
+  SCORERS_THRESHOLD: probability(0.5),
 };
 
 /** Commands that make a fresh worktree ready before the agent starts, such as installing dependencies. */
@@ -410,9 +426,11 @@ const configSchema = z.object({
   ...intakeDurabilitySchema,
   ...agentRunSafetySchema,
   ...scanSchema,
+  ...improveTimerSchema,
   ...aeepSchema,
   ...reviewSchema,
   ...changeRiskSchema,
+  ...scorersSchema,
   ...prepareSchema,
   ...agentRolesSchema,
   ...resilienceCostSchema,
@@ -487,6 +505,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const usesAzureDevOps = result.data.VCS_PROVIDER === 'azure_devops';
   const hasAdoTarget = Boolean(result.data.VCS_ORG_URL && result.data.VCS_PROJECT && result.data.VCS_REPOSITORY);
   if (usesAzureDevOps && !hasAdoTarget) issues.push('VCS_ORG_URL, VCS_PROJECT and VCS_REPOSITORY are required when VCS_PROVIDER=azure_devops');
+  if (result.data.IMPROVE_PROPOSE_HOURS > 0 && result.data.IMPROVE_PROPOSE_OPEN_PR && result.data.VCS_PROVIDER === 'none') issues.push('VCS_PROVIDER must name a code host when IMPROVE_PROPOSE_OPEN_PR=true');
   if (result.data.AGENT_RUNNER === 'scripted' && !result.data.AGENT_RUNNER_SCRIPT_DIR) issues.push('AGENT_RUNNER_SCRIPT_DIR is required when AGENT_RUNNER=scripted');
   if (result.data.EVENTS_READ_TOKEN !== undefined && result.data.EVENTS_READ_TOKEN === result.data.WEBHOOK_SECRET) issues.push('EVENTS_READ_TOKEN must differ from WEBHOOK_SECRET');
   const gateToken = result.data.GATE_APPROVE_TOKEN;
@@ -518,6 +537,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (result.data.SCAN_ADAPTERS.includes('agent') && result.data.PERSONAS_DIR === undefined) issues.push('SCAN_ADAPTERS=agent needs PERSONAS_DIR: the persona guard is what keeps the improver from editing files');
   if (!usesAgentReview && result.data.REVIEW_PANEL.length > 0) issues.push('REVIEW_PANEL needs REVIEWER_ADAPTER=persona-agent');
   if (new Set(result.data.REVIEW_PANEL).size !== result.data.REVIEW_PANEL.length) issues.push('REVIEW_PANEL lists the same reviewer twice');
+  if (new Set(result.data.SCORERS_ENABLED).size !== result.data.SCORERS_ENABLED.length) issues.push('SCORERS_ENABLED lists the same scorer twice');
   if (issues.length > 0) throw new ConfigError(issues);
 
   const data = withDefaultScanner(result.data);

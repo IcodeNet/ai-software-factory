@@ -253,4 +253,15 @@ describe('summariseMetrics', () => {
   it('should echo the window when a summary is made', () => {
     expect(summariseMetrics(EMPTY).window).toEqual({ from: '2026-11-03T00:00:00.000Z', to: '2026-12-03T00:00:00.000Z', days: 30 });
   });
+
+  it('should give each scorer its pass rate when finished runs carry scores', () => {
+    const graded = (seq: number, runId: string, label: string) => makeMockRunEvent({ seq, runId, type: 'run.finished', step: undefined, outcome: 'succeeded', payload: { scores: [{ id: 'verify-first-try', label, score: label === 'pass' ? 1 : 0, reason: 'verify passed on attempt 1' }] } });
+    const summary = summariseMetrics({ ...EMPTY, events: [graded(1, 'ticket-to-pr:ACME-1:a1', 'pass'), graded(2, 'ticket-to-pr:ACME-2:b2', 'fail'), ...CLEAN_RUN.slice(0, 1)] });
+
+    expect(summary.scorers).toEqual([{ id: 'verify-first-try', graded: 2, passed: 1, passRate: 0.5 }]);
+  });
+
+  it('should list no scorers when no run carries scores', () => {
+    expect(summariseMetrics({ ...EMPTY, events: HEALED_RUN }).scorers).toEqual([]);
+  });
 });

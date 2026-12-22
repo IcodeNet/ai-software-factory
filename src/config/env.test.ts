@@ -325,6 +325,18 @@ describe('loadConfig intake durability settings', () => {
     expect(() => loadConfig({ ...BASE, JOB_LEDGER_PURGE_HOURS: '169' })).toThrow(/JOB_LEDGER_PURGE_HOURS/);
   });
 
+  it('should leave the improvement report timer off when IMPROVE_PROPOSE_HOURS is unset', () => {
+    expect(loadConfig(BASE)).toMatchObject({ IMPROVE_PROPOSE_HOURS: 0, IMPROVE_PROPOSE_OPEN_PR: false });
+  });
+
+  it('should reject a gap longer than a week when IMPROVE_PROPOSE_HOURS is 169', () => {
+    expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_HOURS: '169' })).toThrow(/IMPROVE_PROPOSE_HOURS/);
+  });
+
+  it('should refuse IMPROVE_PROPOSE_OPEN_PR when the timer is on and VCS_PROVIDER is none', () => {
+    expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_HOURS: '24', IMPROVE_PROPOSE_OPEN_PR: 'true', VCS_PROVIDER: 'none' })).toThrow(/VCS_PROVIDER must name a code host when IMPROVE_PROPOSE_OPEN_PR=true/);
+  });
+
   it('should treat a blank ledger flag as on (the default) when JOB_LEDGER_ENABLED is empty', () => {
     expect(loadConfig({ ...BASE, JOB_LEDGER_ENABLED: '' }).JOB_LEDGER_ENABLED).toBe(true);
   });
@@ -379,6 +391,26 @@ describe('loadConfig review settings', () => {
 
   it('should refuse the same reviewer twice', () => {
     expect(() => loadConfig({ ...BASE, REVIEWER_ADAPTER: 'persona-agent', PERSONAS_DIR: './personas', REVIEW_PANEL: 'reviewer,reviewer' })).toThrow(/same reviewer twice/);
+  });
+});
+
+describe('loadConfig scorer settings', () => {
+  it('should leave the scorers off and grade every run at 0.5 when nothing is set', () => {
+    const config = loadConfig(BASE);
+
+    expect({ enabled: config.SCORERS_ENABLED, rate: config.SCORERS_SAMPLE_RATE, threshold: config.SCORERS_THRESHOLD }).toEqual({ enabled: [], rate: 1, threshold: 0.5 });
+  });
+
+  it('should refuse a scorer that does not exist', () => {
+    expect(() => loadConfig({ ...BASE, SCORERS_ENABLED: 'vibes' })).toThrow(/SCORERS_ENABLED/);
+  });
+
+  it('should refuse the same scorer twice', () => {
+    expect(() => loadConfig({ ...BASE, SCORERS_ENABLED: 'change-size,change-size' })).toThrow(/same scorer twice/);
+  });
+
+  it('should refuse a sample rate above 1', () => {
+    expect(() => loadConfig({ ...BASE, SCORERS_SAMPLE_RATE: '1.5' })).toThrow(/SCORERS_SAMPLE_RATE/);
   });
 });
 

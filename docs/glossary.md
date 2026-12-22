@@ -359,6 +359,10 @@ Plain definitions of the words these docs and the code use. Each entry says what
 
 **TTL (time to live).** How long a stored item stays valid before it expires. In this project: delivery ids (`DELIVERY_ID_TTL_MINUTES`), the dedupe window (`DEDUPE_WINDOW_MINUTES`) and gate expiry (`GATE_EXPIRY_HOURS`, default 72).
 
+**Run-level scorer (run check).** A rule that grades one finished run from its run events: a label (`pass` or `fail`), a score from 0 to 1 and a short reason built from counts only, for example "verify passed on attempt 2". A run passes when its score is at or above the threshold. The Dashboard calls them "Run checks". In this project: `src/scorers/scorers.ts` (`verify-first-try`, `review-rejections`, `attempts-used`, `change-size`), turned on by `SCORERS_ENABLED`, with `SCORERS_SAMPLE_RATE` and `SCORERS_THRESHOLD`; the grades are stored as `payload.scores` on the run's `run.finished` event. See [ADR 0138](decisions/0138-run-level-scorers.md).
+
+**Pass rate.** For one run-level scorer, the runs that passed divided by the runs it graded over the window, from 0 to 1 (shown as a percentage). A run the scorer had nothing to grade is not counted. In this project: `tallyScores` in `src/scorers/scorers.ts`, given as `scorers[].passRate` by `GET /metrics/summary`. See [ADR 0138](decisions/0138-run-level-scorers.md).
+
 ## Status words
 
 These are the exact words the code returns. Each entry names the file that defines them.
