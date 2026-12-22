@@ -77,6 +77,13 @@ check 0 '//registry.npmjs.org/:_authToken=${NPM_TOKEN}' 'an _authToken line that
 npm_path='settings.registry.authToken'
 check 0 "  const npm = { authToken: $npm_path };" 'an authToken code path passes in a .ts file'
 
+# Yarn 2 and later keep the npm token in .yarnrc.yml as npmAuthToken: a letter comes before `Auth`, so it is listed on its own.
+yarn_value="npm_$(printf 'Hy63Vb18Nc%.0s' 1 2 3)"
+check 1 "npmAuthToken: $yarn_value" 'a Yarn npmAuthToken line is blocked' '.yarnrc.yml'
+check 0 'npmAuthToken: "${NPM_TOKEN}"' 'a Yarn npmAuthToken line that reads an environment variable passes' '.yarnrc.yml'
+yarn_path='config.npm.token'
+check 0 "  const yarn = { npmAuthToken: $yarn_path };" 'an npmAuthToken code path passes in a .ts file'
+
 if [ "$failures" -ne 0 ]; then
   echo "secret-scan.test: $failures failed."
   exit 1
