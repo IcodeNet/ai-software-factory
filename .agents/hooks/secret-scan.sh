@@ -10,7 +10,7 @@ ALLOWLIST=".agents/hooks/secret-allowlist.txt"
 TOKEN_PATTERN='(-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})'
 # Key names a value is assigned to. `_?authtoken` and `_auth` cover npm's .npmrc lines
 # (//registry.npmjs.org/:_authToken=...), where a letter comes before `token`.
-KEY_NAMES='(api[_-]?key|_?authtoken|_auth|secret|token|password|passwd|pat)'
+KEY_NAMES='(api[_-]?key|_?authtoken|npmauthtoken|_auth|secret|token|password|passwd|pat)'
 BEARER_PATTERN='[Bb]earer [A-Za-z0-9._~+/=-]{20,}'
 ASSIGN_PATTERN='(^|[^A-Za-z])'"$KEY_NAMES"'["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9._~+/=-]{20,}'
 # In a source-code file (.ts, .tsx, .js, .mjs, .cjs) an unquoted value that is a name or a dotted property path
