@@ -1,6 +1,9 @@
 import express from 'express';
 import request from 'supertest';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AeepGrantIntakeCore, canonicalGrantBytes, type AeepGrantMessage } from './aeep-grant-intake';
 import { AEEP_INBOUND_BASE_PATH, AEEP_INBOUND_BODY_LIMIT_BYTES, createAeepInboundRouter, machineSenderCheck } from './aeep-inbound-http';
@@ -19,6 +22,29 @@ const grants = `${AEEP_INBOUND_BASE_PATH}/grants`;
 
 class BrokenClock extends FakeClock {
   override nowMs(): number { throw new Error('clock broke'); }
+}
+
+/**
+ * Sends the headers, waits for the deadline's answer, runs `between`, and only then sends the body, so the route has to
+ * decide what to do with a body that arrives after it has answered. Resolves with the status the route sent.
+ */
+async function sendBodyLate(app: express.Express, path: string, body: string, between: () => void): Promise<number> {
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  try {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'POST',
+      headers: { authorization: bearer, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } });
+    req.flushHeaders();
+    const [res] = await once(req, 'response') as [IncomingMessage];
+    res.resume();
+    between();
+    req.end(body);
+    await once(res, 'end');
+    // Give a route that wrongly carries on time to reach the core.
+    await new Promise<void>(r => setTimeout(r, 50));
+    return res.statusCode ?? 0;
+  } finally { server.close(); }
 }
 
 const ledgers: SqliteJobLedger[] = [];
@@ -87,9 +113,57 @@ describe('AEEP inbound route: authentication', () => {
     expect(f.ledger.readAeepFence('in-task', 1)).toBe('ok');
   });
 
+  it('should never reach the core when the sender check settles after the deadline and the body arrives later', async () => {
+    const f = fixture({ timeoutMs: 20 });
+    let settle!: (value: boolean) => void;
+    f.authenticate.mockImplementationOnce(() => new Promise<boolean>(r => { settle = r; }));
+    const late = await sendBodyLate(f.app, revocations, JSON.stringify(f.revocation()), () => settle(true));
+    expect(late).toBe(503);
+    expect(f.revoke).not.toHaveBeenCalled();
+    expect(f.ledger.readAeepFence('in-task', 1)).toBe('ok');
+  });
+
+  it('should never reach the core when the body arrives after the deadline', async () => {
+    const f = fixture({ timeoutMs: 20 });
+    const late = await sendBodyLate(f.app, revocations, JSON.stringify(f.revocation()), () => undefined);
+    expect(late).toBe(503);
+    expect(f.revoke).not.toHaveBeenCalled();
+    expect(f.ledger.readAeepFence('in-task', 1)).toBe('ok');
+  });
+
   it('should refuse a timeout outside 1 to 30,000 milliseconds when the router is built', () => {
     const f = fixture();
     expect(() => createAeepInboundRouter({ revocations: { revoke: f.revoke }, grants: { observe: f.observe }, authenticate: f.authenticate, timeoutMs: 0 })).toThrow('Invalid inbound timeout');
+  });
+});
+
+describe('AEEP inbound route: the sender check runs before the body is read', () => {
+  it.each([
+    ['no credential', undefined],
+    ['a wrong credential', 'Bearer someone-else'],
+  ])('should answer 401, not 413, for %s with a 9,000-byte body', async (_name, header) => {
+    const f = fixture();
+    const sent = request(f.app).post(revocations).set('Content-Type', 'application/json');
+    await (header === undefined ? sent : sent.set('Authorization', header)).send(JSON.stringify({ ...f.revocation(), signature: 'x'.repeat(9000) }))
+      .expect(401, { status: 'rejected', reason: 'unauthenticated' });
+    expect(f.revoke).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no credential', undefined],
+    ['a wrong credential', 'Bearer someone-else'],
+  ])('should answer 401, not 400, for %s with broken JSON', async (_name, header) => {
+    const f = fixture();
+    const sent = request(f.app).post(grants).set('Content-Type', 'application/json');
+    await (header === undefined ? sent : sent.set('Authorization', header)).send('{"taskId":')
+      .expect(401, { status: 'rejected', reason: 'unauthenticated' });
+    expect(f.observe).not.toHaveBeenCalled();
+  });
+
+  it('should answer 401, not 400, for a wrong credential with an extra field', async () => {
+    const f = fixture();
+    await request(f.app).post(revocations).set('Authorization', 'Bearer someone-else').send({ ...f.revocation(), proof: 'controller' })
+      .expect(401, { status: 'rejected', reason: 'unauthenticated' });
   });
 });
 
@@ -148,14 +222,14 @@ describe('AEEP inbound route: grants', () => {
 });
 
 describe('AEEP inbound route: the request body', () => {
-  it('should answer 413 and never reach the core when the body is over the limit', async () => {
+  it('should answer 413 and never reach the core when an authenticated body is over the limit', async () => {
     const f = fixture();
     expect(AEEP_INBOUND_BODY_LIMIT_BYTES).toBe(8192);
     await request(f.app).post(revocations).set('Authorization', bearer).send({ ...f.revocation(), signature: 'x'.repeat(9000) })
       .expect(413, { status: 'rejected', reason: 'invalid' });
     await request(f.app).post(grants).set('Authorization', bearer).send({ ...f.grant(), signature: 'x'.repeat(9000) })
       .expect(413, { status: 'rejected', reason: 'invalid' });
-    expect(f.authenticate).not.toHaveBeenCalled();
+    expect(f.authenticate).toHaveBeenCalledTimes(2);
     expect(f.revoke).not.toHaveBeenCalled();
     expect(f.observe).not.toHaveBeenCalled();
   });

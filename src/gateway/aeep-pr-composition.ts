@@ -103,7 +103,12 @@ function missingPieces(options: AeepCompositionOptions): string[] {
   if (host.creationAuthority === undefined) missing.push('creation authority check');
   if (host.observationAuthority === undefined) missing.push('observation authority check');
   if (host.orders === undefined) missing.push('order source');
-  if (host.inbound === undefined || !host.inbound.senderSubject?.trim()) missing.push('inbound sender check (revocation and grant routes)');
+  const inbound = host.inbound;
+  if (inbound?.sender === undefined || !inbound.senderSubject?.trim()) missing.push('inbound sender check (revocation and grant routes)');
+  if (inbound?.grants === undefined) missing.push('inbound grant signature check');
+  if (inbound?.revocations === undefined) missing.push('inbound revocation signature check');
+  const timeoutMs = inbound?.timeoutMs;
+  if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000)) missing.push('valid inbound timeout (1 to 30,000 milliseconds)');
   return missing;
 }
 

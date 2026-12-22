@@ -90,6 +90,11 @@ describe('AEEP composition fails closed when the switch is on', () => {
     ['no order source', { host: { orders: undefined } }, 'order source'],
     ['no inbound sender check', { host: { inbound: undefined } }, 'inbound sender check (revocation and grant routes)'],
     ['a blank sender subject', { host: { inbound: { ...fakeInbound(), senderSubject: ' ' } } }, 'inbound sender check (revocation and grant routes)'],
+    ['no inbound sender verifier', { host: { inbound: { ...fakeInbound(), sender: undefined as never } } }, 'inbound sender check (revocation and grant routes)'],
+    ['no inbound grant check', { host: { inbound: { ...fakeInbound(), grants: undefined as never } } }, 'inbound grant signature check'],
+    ['no inbound revocation check', { host: { inbound: { ...fakeInbound(), revocations: undefined as never } } }, 'inbound revocation signature check'],
+    ['an inbound timeout of zero', { host: { inbound: { ...fakeInbound(), timeoutMs: 0 } } }, 'valid inbound timeout (1 to 30,000 milliseconds)'],
+    ['an inbound timeout over 30 seconds', { host: { inbound: { ...fakeInbound(), timeoutMs: 30_001 } } }, 'valid inbound timeout (1 to 30,000 milliseconds)'],
   ])('should log and register nothing with %s', async (_name, opts, missing) => {
     const r = rig(opts);
     expect(r.result).toMatchObject({ status: 'failed-closed' });
