@@ -394,6 +394,26 @@ describe('loadConfig review settings', () => {
   });
 });
 
+describe('loadConfig scorer settings', () => {
+  it('should leave the scorers off and grade every run at 0.5 when nothing is set', () => {
+    const config = loadConfig(BASE);
+
+    expect({ enabled: config.SCORERS_ENABLED, rate: config.SCORERS_SAMPLE_RATE, threshold: config.SCORERS_THRESHOLD }).toEqual({ enabled: [], rate: 1, threshold: 0.5 });
+  });
+
+  it('should refuse a scorer that does not exist', () => {
+    expect(() => loadConfig({ ...BASE, SCORERS_ENABLED: 'vibes' })).toThrow(/SCORERS_ENABLED/);
+  });
+
+  it('should refuse the same scorer twice', () => {
+    expect(() => loadConfig({ ...BASE, SCORERS_ENABLED: 'change-size,change-size' })).toThrow(/same scorer twice/);
+  });
+
+  it('should refuse a sample rate above 1', () => {
+    expect(() => loadConfig({ ...BASE, SCORERS_SAMPLE_RATE: '1.5' })).toThrow(/SCORERS_SAMPLE_RATE/);
+  });
+});
+
 describe('loadConfig change risk setting', () => {
   it('should keep the measure off when nothing is set', () => {
     expect(loadConfig(BASE).CHANGE_RISK_MODE).toBe('off');

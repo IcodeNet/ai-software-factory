@@ -50,9 +50,10 @@ describe('runBench', () => {
         attempts: 0,
         stoppedForPerson: false,
         cost: null,
+        scores: [],
         error: 'persona coder changed files outside its policy: greet.js',
       },
-      { file: 'not-code.json', status: 'ignored', matched: true, differences: [], steps: 1, attempts: 0, stoppedForPerson: false, cost: { amount: 0, currency: 'XTS' } },
+      { file: 'not-code.json', status: 'ignored', matched: true, differences: [], steps: 1, attempts: 0, stoppedForPerson: false, cost: { amount: 0, currency: 'XTS' }, scores: [] },
     ]);
   }, 30_000);
 
@@ -92,8 +93,8 @@ describe('runBench', () => {
     expect(report.ranAt).toBe('2026-12-15T09:00:00.000Z');
     expect(report.live).toBe(false);
     expect(report.configs.map(({ tickets: _tickets, ...row }) => row)).toEqual([
-      { label: 'defaults', source: 'defaults', ignored: [], matched: 2, total: 2, delivered: 1, steps: 7, attempts: 2, stoppedForPerson: 0, failed: 0, cost: { amount: 0, currency: 'XTS' } },
-      { label: 'MAX_ATTEMPTS=1', source: 'overlay', ignored: ['AGENT_RUNNER'], matched: 1, total: 2, delivered: 0, steps: 5, attempts: 1, stoppedForPerson: 0, failed: 0, cost: { amount: 0, currency: 'XTS' } },
+      { label: 'defaults', source: 'defaults', ignored: [], matched: 2, total: 2, delivered: 1, steps: 7, attempts: 2, stoppedForPerson: 0, failed: 0, cost: { amount: 0, currency: 'XTS' }, scorers: [] },
+      { label: 'MAX_ATTEMPTS=1', source: 'overlay', ignored: ['AGENT_RUNNER'], matched: 1, total: 2, delivered: 0, steps: 5, attempts: 1, stoppedForPerson: 0, failed: 0, cost: { amount: 0, currency: 'XTS' }, scorers: [] },
     ]);
     expect(report.configs[1]?.tickets[0]).toEqual({
       file: 'heal-once.json',
@@ -104,7 +105,17 @@ describe('runBench', () => {
       attempts: 1,
       stoppedForPerson: false,
       cost: { amount: 0, currency: 'XTS' },
+      scores: [],
     });
+  }, 30_000);
+
+  it('should give each scorer its passes for the setup when SCORERS_ENABLED is laid over the defaults', async () => {
+    const report = await runBench([{ label: 'scored', source: 'overlay', settings: { SCORERS_ENABLED: 'verify-first-try,attempts-used' } }], files, FIXTURES, fixedNow);
+
+    expect(report.configs[0]?.scorers).toEqual([
+      { id: 'verify-first-try', graded: 1, passed: 0, passRate: 0 },
+      { id: 'attempts-used', graded: 2, passed: 2, passRate: 1 },
+    ]);
   }, 30_000);
 
   it('should count a stop for a person when a hold on change risk blocks the ticket', async () => {

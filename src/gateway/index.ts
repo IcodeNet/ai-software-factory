@@ -47,6 +47,7 @@ import { improveProposeCommand } from '../cli/commands/improve';
 import { resolveEnvFilePath } from '../cli/env-file';
 import { buildNotifyAdapter } from '../adapters/notify';
 import { startImproveTimer } from '../improve/timer';
+import { scoringFor } from '../scorers/sink';
 
 /** Builds every dependency from config. Shared by the server and the offline sample run. */
 export function wire(config: Config, logger: Logger) {
@@ -148,7 +149,7 @@ function main(): void {
   // Off by default: the exporter exists only when OTEL_EXPORT_ENABLED is true and the endpoint is set (ADR 0141). It sits beside the log, never in front of it.
   const otel = otelSinkFromConfig(config, logger);
   const withOtel = (sink: EventSink): EventSink => (otel === undefined ? sink : fanOutSink(sink, otel));
-  const eventedDeps: PipelineDeps = { ...pipelineDeps, events: withOtel(cost.wrapSink(intake.eventLog)), registry };
+  const eventedDeps: PipelineDeps = { ...pipelineDeps, events: withOtel(cost.wrapSink(scoringFor(config)(intake.eventLog))), registry };
   // Off (the default) composes nothing, mounts no inbound route and passes no periodic task, so the tick is exactly as
   // before. No host exists yet, so with the switch on this fails closed and logs what is missing.
   const aeep = composeAeepPrGateway({ enabled: config.AEEP_PR_GATEWAY_ENABLED, gatewayAuthorId: config.AEEP_GATEWAY_AUTHOR_ID,

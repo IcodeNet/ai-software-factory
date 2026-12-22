@@ -296,4 +296,4 @@ td.ok, td.fail, td.warn { white-space: nowrap; }
 /* Last 30 days figures on the Dashboard. */
 .metric-tiles { grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); }
 .metric-tile { background: var(--fx-surface); border: 1px solid var(--fx-border); border-radius: var(--fx-radius); }
-.metric-costly { padding-left: 1.25rem; overflow-wrap: anywhere; }
+.metric-costly, .metric-scorers { padding-left: 1.25rem; overflow-wrap: anywhere; }
