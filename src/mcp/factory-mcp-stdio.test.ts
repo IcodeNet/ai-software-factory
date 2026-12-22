@@ -20,7 +20,7 @@ interface Session {
 async function converse(requests: object[]): Promise<Session> {
   const child = spawn(process.execPath, ['--import', 'tsx', path.join('src', 'cli', 'index.ts'), 'mcp'], {
     cwd: ROOT,
-    env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', EVENTS_READ_TOKEN: 'invented-probe-token-0123456789', GATEWAY_URL: 'http://127.0.0.1:9' },
+    env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', EVENTS_READ_TOKEN: 'test-probe-token-0123456789', GATEWAY_URL: 'http://127.0.0.1:9' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let out = '';
@@ -98,6 +98,6 @@ describe('factory mcp over a pipe (raw JSON-RPC)', () => {
   it('should not print a gateway read token anywhere on stdout or stderr', async () => {
     const session = await converse([{ jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: MODERN_META } }, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'waiting_on_you', arguments: {}, _meta: MODERN_META } }]);
 
-    expect([session.lines.join('\n').includes('invented-probe-token'), session.stderr.includes('invented-probe-token')]).toEqual([false, false]);
+    expect([session.lines.join('\n').includes('test-probe-token'), session.stderr.includes('test-probe-token')]).toEqual([false, false]);
   });
 });
