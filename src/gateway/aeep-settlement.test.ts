@@ -441,3 +441,33 @@ describe('AEEP settlement: later evidence that contradicts it', () => {
     } finally { ledger.close(); }
   });
 });
+
+describe('AEEP operator clearance of a hold that came back after an evidence settlement', () => {
+  const settleEmpty = (ledger: SqliteJobLedger, key: string) => ledger.settleAeepEffect(key, { source: 'observer', observedAtMs: AFTER, pullRequests: [] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS);
+
+  it('should clear a hold that a later binding brought back, record who, when and why, and keep the evidence record', () => {
+    const { ledger, dispatch, intent } = makeHeldLedger();
+    try {
+      settleEmpty(ledger, dispatch.key);
+      ledger.bindAeepPullRequest({ ...intent, pullRequestNumber: 7 });
+      expect(ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'closed draft 7 by hand, asked jane.doe@example.com', AFTER + 2, AEEP_PR_UNRESOLVED_WINDOW_MS))
+        .toEqual({ kind: 'cleared', dispatchKey: dispatch.key, clearedAtMs: AFTER + 2 });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)).toMatchObject({ pullRequestNumber: 7, revokedEffect: 'cleared-by-operator' });
+      expect(ledger.readAeepSettlement(dispatch.key)).toMatchObject({ outcome: 'did-not-land', evidence: 'observer', evidenceAtMs: AFTER, settledAtMs: AFTER + 1,
+        clearance: { operator: 'ops-amy', clearedAtMs: AFTER + 2 } });
+      expect(ledger.readAeepSettlement(dispatch.key)?.clearance?.reason).not.toContain('jane.doe@example.com');
+    } finally { ledger.close(); }
+  });
+
+  it('should clear a hold that contradicting evidence brought back, and answer already-settled to a second clearance', () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      settleEmpty(ledger, dispatch.key);
+      ledger.recordAeepRepairClose(dispatch.key, 9, AFTER + 2, AFTER + 3);
+      expect(ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'pull request 9 was closed by the repair job', AFTER + 4, AEEP_PR_UNRESOLVED_WINDOW_MS)).toMatchObject({ kind: 'cleared' });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('cleared-by-operator');
+      expect(ledger.clearAeepHold(HOLD_JOB, 'ops-bob', 'again', AFTER + 5, AEEP_PR_UNRESOLVED_WINDOW_MS)).toEqual({ kind: 'already-settled', outcome: 'cleared-by-operator' });
+      expect(ledger.readAeepSettlement(dispatch.key)?.clearance).toEqual({ operator: 'ops-amy', reason: 'pull request 9 was closed by the repair job', clearedAtMs: AFTER + 4 });
+    } finally { ledger.close(); }
+  });
+});

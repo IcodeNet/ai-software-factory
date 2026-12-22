@@ -188,6 +188,8 @@ export interface AeepSettlementRecord {
   reason?: string;
   /** The first later evidence that contradicted an evidence settlement: a list of the head, or a repair closing record. */
   contradiction?: { source: 'observer' | 'repair'; seenAtMs: number };
+  /** An operator's clearance of a hold that a binding or a contradiction brought back after an evidence settlement. */
+  clearance?: { operator: string; reason: string; clearedAtMs: number };
 }
 
 /** An operator handle: the same shape as a gate approver. */
@@ -286,6 +288,13 @@ const SCHEMA = `
     source TEXT NOT NULL,
     seen_at_ms INTEGER NOT NULL,
     recorded_at_ms INTEGER NOT NULL
+  );
+  -- An operator's clearance of a hold that came back after an evidence settlement (issue #105): the settlement row is kept as it was.
+  CREATE TABLE IF NOT EXISTS aeep_hold_clearance (
+    dispatch_key TEXT PRIMARY KEY,
+    operator TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    cleared_at_ms INTEGER NOT NULL
   );
 `;
 
@@ -630,10 +639,11 @@ export class SqliteJobLedger implements JobLedgerPort {
   private readAeepReceipt(column: 'dispatch_key' | 'id', value: string): AeepDispatchReceipt | undefined {
     const row = this.db.prepare<[string], { id: string; dispatch_key: string; dispatch_payload_hash: string; state: JobState; dispatch_pr_number: number | null;
       dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null; dispatch_pr_binding_hash: string | null; revoked_through: number | null;
-      effect_key: string | null; outcome: AeepSettlementOutcome | null; contradicted: number }>(
+      effect_key: string | null; outcome: AeepSettlementOutcome | null; contradicted: number; cleared: number }>(
       `SELECT j.id, j.dispatch_key, j.dispatch_payload_hash, j.state, j.dispatch_pr_number, j.dispatch_fence, j.dispatch_pr_attempt_hash,
               j.dispatch_pr_binding_hash, f.revoked_through, e.dispatch_key AS effect_key, s.outcome,
-              EXISTS (SELECT 1 FROM aeep_settlement_contradiction c WHERE c.dispatch_key = j.dispatch_key) AS contradicted
+              EXISTS (SELECT 1 FROM aeep_settlement_contradiction c WHERE c.dispatch_key = j.dispatch_key) AS contradicted,
+              EXISTS (SELECT 1 FROM aeep_hold_clearance h WHERE h.dispatch_key = j.dispatch_key) AS cleared
        FROM job_ledger j LEFT JOIN aeep_fence f ON f.task_hash = j.dispatch_task_hash LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key
        LEFT JOIN aeep_settlement s ON s.dispatch_key = j.dispatch_key WHERE j.${column} = ? AND j.dispatch_key IS NOT NULL`,
     ).get(value);
@@ -642,7 +652,7 @@ export class SqliteJobLedger implements JobLedgerPort {
     const started = row.dispatch_pr_attempt_hash !== null || row.effect_key !== null;
     // A binding or later evidence of a pull request contradicts an evidence settlement, so it reads as landed; an operator's clearance is a person's decision and stands.
     const revokedEffect: AeepRevokedEffect | undefined = !revoked || !started ? undefined
-      : row.outcome === 'cleared-by-operator' ? row.outcome
+      : row.outcome === 'cleared-by-operator' || row.cleared === 1 ? 'cleared-by-operator'
         : row.dispatch_pr_binding_hash !== null ? 'landed-and-bound'
           : row.outcome !== null && row.contradicted === 1 ? 'landed-after-settlement' : row.outcome ?? 'effect-may-be-in-flight';
     return { dispatchKey: row.dispatch_key, payloadSha256: row.dispatch_payload_hash, jobId: row.id, state: row.state,
@@ -736,7 +746,9 @@ export class SqliteJobLedger implements JobLedgerPort {
   /**
    * An operator clears a reassignment hold, with who and why, in one immediate transaction (issue #105). The caller must
    * have authenticated the operator. Refused while the gateway's calls are open and younger than `windowMs`, because
-   * they may still be running; an open row older than that belongs to a process that stopped. The first settlement stands.
+   * they may still be running; an open row older than that belongs to a process that stopped. The first settlement stands:
+   * when a binding or contradicting evidence brought the hold back after an evidence settlement, the clearance goes to
+   * `aeep_hold_clearance` beside it, so the evidence record is kept and the person's decision is recorded separately.
    */
   clearAeepHold(jobId: string, operator: string, reason: string, nowMs: number, windowMs: number): AeepHoldClearResult {
     if (typeof jobId !== 'string' || !jobId.trim() || jobId.length > 256 || typeof operator !== 'string' || !AEEP_OPERATOR_ID.test(operator) ||
@@ -744,17 +756,28 @@ export class SqliteJobLedger implements JobLedgerPort {
       throw new Error('Invalid hold clearance');
     return this.db.transaction((): AeepHoldClearResult => {
       const row = this.db.prepare<[string], { dispatch_key: string; dispatch_task_hash: string | null; dispatch_fence: number | null; dispatch_pr_attempt_hash: string | null;
-        started_at_ms: number | null; ended_at_ms: number | null }>(
-        `SELECT j.dispatch_key, j.dispatch_task_hash, j.dispatch_fence, j.dispatch_pr_attempt_hash, e.started_at_ms, e.ended_at_ms
+        dispatch_pr_binding_hash: string | null; started_at_ms: number | null; ended_at_ms: number | null }>(
+        `SELECT j.dispatch_key, j.dispatch_task_hash, j.dispatch_fence, j.dispatch_pr_attempt_hash, j.dispatch_pr_binding_hash, e.started_at_ms, e.ended_at_ms
          FROM job_ledger j LEFT JOIN aeep_effect e ON e.dispatch_key = j.dispatch_key WHERE j.id = ? AND j.dispatch_key IS NOT NULL`).get(jobId);
       if (row === undefined) return { kind: 'refused', reason: 'unknown-job' };
       const settled = this.db.prepare<[string], { outcome: AeepSettlementOutcome }>('SELECT outcome FROM aeep_settlement WHERE dispatch_key = ?').get(row.dispatch_key);
-      if (settled !== undefined) return { kind: 'already-settled', outcome: settled.outcome };
+      if (settled !== undefined) {
+        if (settled.outcome === 'cleared-by-operator') return { kind: 'already-settled', outcome: settled.outcome };
+        if (this.db.prepare('SELECT 1 FROM aeep_hold_clearance WHERE dispatch_key = ?').get(row.dispatch_key) !== undefined) return { kind: 'already-settled', outcome: 'cleared-by-operator' };
+        const broughtBack = row.dispatch_pr_binding_hash !== null ||
+          this.db.prepare('SELECT 1 FROM aeep_settlement_contradiction WHERE dispatch_key = ?').get(row.dispatch_key) !== undefined;
+        if (!broughtBack) return { kind: 'already-settled', outcome: settled.outcome };
+      }
       const hold = this.aeepHold(row);
       if (hold !== undefined) return { kind: 'refused', reason: hold };
       if (row.started_at_ms !== null && row.ended_at_ms === null && !(nowMs - row.started_at_ms >= windowMs)) return { kind: 'refused', reason: 'in-flight' };
-      this.db.prepare("INSERT INTO aeep_settlement (dispatch_key, outcome, evidence, evidence_at_ms, settled_at_ms, operator, reason) VALUES (?, 'cleared-by-operator', 'operator', ?, ?, ?, ?)")
-        .run(row.dispatch_key, nowMs, nowMs, operator, redactGateText(reason.trim()).slice(0, MAX_CLEAR_REASON_CHARS));
+      const masked = redactGateText(reason.trim()).slice(0, MAX_CLEAR_REASON_CHARS);
+      if (settled === undefined) {
+        this.db.prepare("INSERT INTO aeep_settlement (dispatch_key, outcome, evidence, evidence_at_ms, settled_at_ms, operator, reason) VALUES (?, 'cleared-by-operator', 'operator', ?, ?, ?, ?)")
+          .run(row.dispatch_key, nowMs, nowMs, operator, masked);
+      } else {
+        this.db.prepare('INSERT INTO aeep_hold_clearance (dispatch_key, operator, reason, cleared_at_ms) VALUES (?, ?, ?, ?)').run(row.dispatch_key, operator, masked, nowMs);
+      }
       return { kind: 'cleared', dispatchKey: row.dispatch_key, clearedAtMs: nowMs };
     }).immediate();
   }
@@ -762,12 +785,17 @@ export class SqliteJobLedger implements JobLedgerPort {
   /** Inspection read of a settled hold: the outcome, its evidence and, for an operator clearance, who and why. */
   readAeepSettlement(key: string): AeepSettlementRecord | undefined {
     const row = this.db.prepare<[string], { outcome: AeepSettlementOutcome; evidence: AeepSettlementRecord['evidence']; evidence_at_ms: number; settled_at_ms: number;
-      operator: string | null; reason: string | null; contradiction_source: 'observer' | 'repair' | null; contradiction_at_ms: number | null }>(
-      `SELECT s.outcome, s.evidence, s.evidence_at_ms, s.settled_at_ms, s.operator, s.reason, c.source AS contradiction_source, c.seen_at_ms AS contradiction_at_ms
-       FROM aeep_settlement s LEFT JOIN aeep_settlement_contradiction c ON c.dispatch_key = s.dispatch_key WHERE s.dispatch_key = ?`).get(key);
+      operator: string | null; reason: string | null; contradiction_source: 'observer' | 'repair' | null; contradiction_at_ms: number | null;
+      clearance_operator: string | null; clearance_reason: string | null; cleared_at_ms: number | null }>(
+      `SELECT s.outcome, s.evidence, s.evidence_at_ms, s.settled_at_ms, s.operator, s.reason, c.source AS contradiction_source, c.seen_at_ms AS contradiction_at_ms,
+              h.operator AS clearance_operator, h.reason AS clearance_reason, h.cleared_at_ms
+       FROM aeep_settlement s LEFT JOIN aeep_settlement_contradiction c ON c.dispatch_key = s.dispatch_key
+       LEFT JOIN aeep_hold_clearance h ON h.dispatch_key = s.dispatch_key WHERE s.dispatch_key = ?`).get(key);
     return row === undefined ? undefined : { outcome: row.outcome, evidence: row.evidence, evidenceAtMs: row.evidence_at_ms, settledAtMs: row.settled_at_ms,
       ...(row.operator === null ? {} : { operator: row.operator }), ...(row.reason === null ? {} : { reason: row.reason }),
-      ...(row.contradiction_source === null || row.contradiction_at_ms === null ? {} : { contradiction: { source: row.contradiction_source, seenAtMs: row.contradiction_at_ms } }) };
+      ...(row.contradiction_source === null || row.contradiction_at_ms === null ? {} : { contradiction: { source: row.contradiction_source, seenAtMs: row.contradiction_at_ms } }),
+      ...(row.clearance_operator === null || row.clearance_reason === null || row.cleared_at_ms === null ? {}
+        : { clearance: { operator: row.clearance_operator, reason: row.clearance_reason, clearedAtMs: row.cleared_at_ms } }) };
   }
 
   /**
