@@ -7,6 +7,8 @@ import type { AeepClearHoldResult, AeepSettlementCore } from './aeep-settlement'
  * proven, the same documented default as a gate approver (ADR 0032); a deployment with an identity provider replaces it. */
 export const AEEP_OPERATOR_HEADER = 'x-aeep-operator';
 const OPERATOR_ID = /^[A-Za-z0-9._-]{1,64}$/;
+/** The same pattern the command checks, so a caller who has not authenticated cannot put arbitrary path text in the log. */
+const JOB_ID = /^[A-Za-z0-9._:-]{1,256}$/;
 const MIN_TOKEN_CHARS = 16;
 const bodySchema = z.strictObject({ reason: z.string().trim().min(1).max(500) });
 
@@ -44,7 +46,8 @@ export function createAeepRecoveryRouter(options: AeepRecoveryRouterOptions): ex
       // Checked before the body is read, so an unauthenticated caller cannot make the gateway parse anything.
       const presented = bearerToken(req);
       if (presented === undefined || !secretsMatch(presented, expected)) {
-        options.logger.warn({ jobId: String(req.params.jobId).slice(0, 256) }, 'AEEP hold clearance refused: missing or wrong operator token');
+        const jobId = String(req.params.jobId);
+        options.logger.warn(JOB_ID.test(jobId) ? { jobId } : { jobIdMalformed: true }, 'AEEP hold clearance refused: missing or wrong operator token');
         res.status(401).json({ kind: 'unauthenticated' });
         return;
       }

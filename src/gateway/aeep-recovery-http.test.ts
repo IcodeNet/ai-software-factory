@@ -35,8 +35,17 @@ describe('AEEP operator recovery route: authentication fails closed', () => {
       await request(app).post(ROUTE).set('authorization', TOKEN).set(AEEP_OPERATOR_HEADER, 'ops-amy').send({ reason: 'checked' }).expect(401);
       await request(app).post(ROUTE).set('authorization', `Bearer ${TOKEN}x`).set(AEEP_OPERATOR_HEADER, 'ops-amy').send({ reason: 'checked' }).expect(401);
       expect(logger.warn).toHaveBeenCalledTimes(3);
+      expect(logger.warn).toHaveBeenCalledWith({ jobId: HOLD_JOB }, 'AEEP hold clearance refused: missing or wrong operator token');
       expect(logger.info).not.toHaveBeenCalled();
       expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+
+  it('should log no path text from an unauthenticated caller when the job id is not a job id', async () => {
+    const { app, ledger, logger } = setup(TOKEN);
+    try {
+      await request(app).post('/aeep/v1/operator/holds/%3Cscript%3E%20hello/clear').set(AEEP_OPERATOR_HEADER, 'ops-amy').send({ reason: 'checked' }).expect(401);
+      expect(logger.warn).toHaveBeenCalledWith({ jobIdMalformed: true }, 'AEEP hold clearance refused: missing or wrong operator token');
     } finally { ledger.close(); }
   });
 
