@@ -41,7 +41,7 @@ Rules:
 
 ## 2. Agent-side hooks (for coding agents working on this repo)
 
-Implementation status: built. `.agents/hooks/` holds `secret-scan.sh`, `vendor-name-check.sh`, `docs-sync-check.sh`, `pre-commit-check.sh` and the git hooks; `npm run hooks:install` points git at them. It has not been run against a real hooks path here, because that changes git config for good.
+Implementation status: built. `.agents/hooks/` holds `secret-scan.sh` (with its cases in `secret-scan.test.sh`), `vendor-name-check.sh`, `docs-sync-check.sh`, `pre-commit-check.sh` and the git hooks; `npm run hooks:install` points git at them. It has not been run against a real hooks path here, because that changes git config for good.
 
 These are not part of the gateway. They are the hook features of coding-agent CLIs (for example a pre-tool-use check in Claude Code) used by people and agents while they edit *this* repo. Examples: run `tsc` after an edit, refuse writes to `.env`. They live in each tool's own config, not in `src/`.
 
