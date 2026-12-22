@@ -92,9 +92,21 @@ describe('aeep clear-hold checks before it sends anything', () => {
     const context = makeMockCliContext({ env: { AEEP_OPERATOR_TOKEN: TOKEN } });
     expect((await aeepClearHoldCommand(context, OPTIONS, json(409, { kind: 'refused', reason: 'in-flight' }))).problems[0]?.fix)
       .toBe('wait until 10 minutes after the attempt started, then run the same command again');
-    const offline = vi.fn<typeof fetch>(async () => { throw new Error('ECONNREFUSED'); });
-    expect((await aeepClearHoldCommand(context, OPTIONS, offline)).problems[0]?.message).toBe('the gateway at http://127.0.0.1:3000 did not answer; the hold is unchanged');
-    expect((await aeepClearHoldCommand(context, OPTIONS, json(503, { kind: 'unavailable' }))).problems[0]?.message).toBe('the gateway answered 503 (unavailable); the hold is unchanged');
+    const refused = vi.fn<typeof fetch>(async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }) }); });
+    expect((await aeepClearHoldCommand(context, OPTIONS, refused)).problems[0]?.message).toBe('the gateway at http://127.0.0.1:3000 is not listening, so nothing was sent; the hold is unchanged');
+    expect((await aeepClearHoldCommand(context, OPTIONS, json(400, { kind: 'invalid' }))).problems[0]?.message).toBe('the gateway answered 400 (invalid); the hold is unchanged');
+  });
+
+  it('should say the outcome is unknown when the request may have reached the gateway and the answer was lost or unclear', async () => {
+    const context = makeMockCliContext({ env: { AEEP_OPERATOR_TOKEN: TOKEN } });
+    const lost = vi.fn<typeof fetch>(async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); });
+    const timedOut = await aeepClearHoldCommand(context, OPTIONS, lost);
+    expect(timedOut.problems).toEqual([{ message: 'the gateway at http://127.0.0.1:3000 did not answer in time or the connection broke, so the outcome is unknown: the hold may have been cleared. Check the status before retrying',
+      fix: `npm run factory -- aeep clear-hold --job ${HOLD_JOB} --operator <your handle> --reason "<why>"   # safe to repeat: it answers "already settled as cleared-by-operator" if the clearance was recorded` }]);
+    expect((await aeepClearHoldCommand(context, OPTIONS, json(503, { kind: 'unavailable' }))).problems[0]?.message)
+      .toBe('the gateway answered 503 (unavailable), so the outcome is unknown: the hold may have been cleared. Check the status before retrying');
+    expect((await aeepClearHoldCommand(context, OPTIONS, json(200, { surprise: true }))).problems[0]?.message)
+      .toBe('the gateway answered 200, so the outcome is unknown: the hold may have been cleared. Check the status before retrying');
   });
 
   it('should be reachable as a factory command with the flags', async () => {
