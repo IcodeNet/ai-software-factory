@@ -5,6 +5,8 @@
 
 ## Context
 
+AEEP is the Autonomous Engineering Execution Platform (IcodeNet/icode-aeep): it keeps engineering work running and hands pull-request work to this factory.
+
 The [issue on resource-side atomic authority](https://github.com/IcodeNet/ai-software-factory/issues/47) asks for a receiver that binds seven things in the same mutation decision: the repository, the base and head, the stable dispatch key, the payload digest, the job id, the current fenced authority and a single-use effect. If the resource cannot do that, the receiver must say so with an explicit unsupported or blocked outcome.
 
 [ADR 0139](0139-aeep-pr-effect-authority-unsupported-on-github.md) records that GitHub cannot. Its pull-request call takes branch names only and has no field for a fence, a digest or a job id, and no precondition. ADR 0139 Decision 3 therefore moves the decision into a single-writer gateway, and the offline core of that gateway is built (`src/gateway/aeep-pr-gateway.ts`).
@@ -36,7 +38,7 @@ A refusal, a failed call, a lost reply and a reply after the 10-minute deadline 
 
 | Step | Atomic? | Why |
 | --- | --- | --- |
-| Record (first attempt) or compare (later attempts) the repository, base and head digest, check the fence against the generations the ledger has recorded, and write "started" | **Yes, inside the ledger.** | One immediate SQLite transaction on one ledger file. A second caller waits for the lock and then sees the attempt. The fence check is only as current as the ledger's record of grants and revocations; the intake that records AEEP's grants (`observeAeepGrant`) is not yet wired to AEEP (issue #105). |
+| Record (first attempt) or compare (later attempts) the repository, base and head digest, check the fence against the generations the ledger has recorded, and write "started" | **Yes, inside the ledger.** | One immediate SQLite transaction on one ledger file. A second caller waits for the lock and then sees the attempt. The fence check is only as current as the ledger's record of grants and revocations; the intake that records AEEP's grants (`observeAeepGrant`) is not yet wired to AEEP (issue #105 ("AEEP PR gateway: what must exist before the switch is turned on")). |
 | Revocation against "started" | **Yes, inside the ledger.** | `revokeAeepFence` runs in its own immediate transaction. Either the start wins and the acknowledgement says "an effect may be in flight", or the revocation wins and the start is refused. |
 | Fence read against the next code-host call | **No.** | The read and the call are back to back with no await between them, but the call leaves the process. A revocation that lands after the read and before GitHub acts is not stopped. |
 | The code-host effect itself (branch, then draft pull request) | **No.** | These are separate calls with no transaction across them, and GitHub reads no fence. A stop between them leaves a stray branch, which the repair job removes. |
@@ -47,7 +49,7 @@ The guarantee is therefore: **no new effect starts after a revocation is acknowl
 
 ## Consequences
 
-- **A reassignment hold can stay set.** When an attempt has recorded "started" and its fence is then revoked, the receipt reports that an effect may be in flight. Neither the lookup route nor the status route can report that the effect definitely did not land, or that repair removed it, so waiting or repeating the reads does not clear the hold. Clearing it needs an operator recovery step (owed, issue #105). Until then a person clears it.
+- **A reassignment hold can stay set.** When an attempt has recorded "started" and its fence is then revoked, the revocation's acknowledgement says that an effect may be in flight, and lookup and status show no binding. Neither the lookup route nor the status route can report that the effect definitely did not land, or that repair removed it, so waiting or repeating the reads does not clear the hold. Clearing it needs an operator recovery step (owed, issue #105 ("AEEP PR gateway: what must exist before the switch is turned on")). Until then a person clears it.
 
 - The issue's bar is met where it can be met, in the ledger transaction, and the rest is stated plainly as not atomic. No later change can describe the code host's refusals as the control.
 - AEEP reads every answer other than `denied` and `blocked` as "do not resend". It settles the outcome by the read-only lookup, never by sending again.
@@ -61,4 +63,5 @@ The guarantee is therefore: **no new effect starts after a revocation is acknowl
 - `src/gateway/aeep-pr-entry.ts`: the explicit `blocked` path when the switch is off.
 - `src/adapters/vcs/github-aeep-pr-effect.ts`: the four calls, with the head branch named from the key.
 - `src/gateway/aeep-pr-race.test.ts`: the adversarial tests, including a slow reply after the deadline, a refused second pull request and two gateways on separate ledgers.
+- `src/ledger/job-ledger-claim-processes.test.ts`: two real processes on one ledger file show that `startAeepPrEffect` takes the write lock before it reads. A start that waits on a revocation answers `fenced` instead of failing with "database is locked".
 - `src/gateway/__mocks__/makeMockAeepWiring.mock.ts`: the fake code host. It refuses an existing branch and a second open pull request, and can lose or delay the reply.

@@ -166,7 +166,7 @@ describe('AEEP adversarial races', () => {
     r.ledger.close();
   });
 
-  it('should leave one pull request when the code host refuses a second pull request for the same head and base', async () => {
+  it('should have the effect adapter report an error, leaving one pull request, when the code host refuses a second pull request for the same head and base', async () => {
     const r = rig();
     const effect = createGitHubAeepPrEffect(settings, r.host.runner);
     const intent = { dispatchKey: r.dispatch.key, payloadSha256: r.dispatch.payloadSha256, jobId: 'job-1', repository: REPO, baseSha: BASE_SHA, headSha: HEAD_SHA };

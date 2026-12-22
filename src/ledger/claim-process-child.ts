@@ -3,6 +3,9 @@
  *
  *   claim <db> <key> <pr> <nowMs>   open the ledger, say "ready", wait for a line on stdin, say "calling", claim, print the answer as JSON
  *   hold  <db> <key> <pr> <nowMs>   take the database's write lock, say "locked", wait for a line on stdin, write a claim row, commit
+ *   start <db> <key> <task> <nowMs> open the ledger, say "ready", wait for a line, say "calling", start the pull-request effect
+ *                                   (intent in the AEEP_START_INTENT environment variable, as JSON), print the answer as JSON
+ *   revoke <db> <taskHash> _ _      take the write lock, say "locked", wait for a line, revoke fence 1 for the task, commit
  *
  * Output is one word or one JSON line per message. Invented values only.
  */
@@ -37,6 +40,29 @@ async function main(): Promise<void> {
     await nextLine();
     raw.prepare("INSERT INTO aeep_close_claim (dispatch_key, pull_request_number, generation, state, claimed_at_ms, settled_at_ms) VALUES (?, ?, 1, 'held', ?, NULL)")
       .run(key, Number(pr), Number(now));
+    raw.exec('COMMIT');
+    say('committed');
+    raw.close();
+  } else if (mode === 'start') {
+    const ledger = new SqliteJobLedger(db);
+    const intent = JSON.parse(process.env.AEEP_START_INTENT ?? '{}') as Parameters<SqliteJobLedger['startAeepPrEffect']>[0];
+    say('ready');
+    await nextLine();
+    say('calling');
+    try {
+      say(JSON.stringify({ answer: ledger.startAeepPrEffect(intent, pr, 1, Number(now)) }));
+    } catch (error) {
+      say(JSON.stringify({ threw: error instanceof Error ? error.message : 'unknown' }));
+    }
+    ledger.close();
+  } else if (mode === 'revoke') {
+    const raw = new Database(db);
+    raw.pragma('busy_timeout = 5000');
+    raw.exec('BEGIN IMMEDIATE');
+    say('locked');
+    await nextLine();
+    raw.prepare('INSERT INTO aeep_fence (task_hash, highest_fence, revoked_through) VALUES (?, 1, 1) ON CONFLICT(task_hash) DO UPDATE SET revoked_through = 1')
+      .run(key);
     raw.exec('COMMIT');
     say('committed');
     raw.close();
