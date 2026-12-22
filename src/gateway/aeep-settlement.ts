@@ -1,4 +1,4 @@
-import type { AeepHoldClearResult, AeepSettlementResult, SqliteJobLedger } from '../ledger/job-ledger';
+import type { AeepHoldClearResult, AeepOpenObservationResult, AeepSettlementResult, SqliteJobLedger } from '../ledger/job-ledger';
 import { AEEP_PR_UNRESOLVED_WINDOW_MS } from './aeep-pr-repair';
 import { parseAeepDispatch } from './aeep-receipt';
 
@@ -76,11 +76,19 @@ export interface AeepCloseRecordSettlement { observer: AeepSettlementObserver; r
  * state, after the close, and settle only from that list. The list proves the pull request is still closed (a reopen is
  * refused as `pull-request-open`) and that the head had no other pull request the repair job did not close
  * (`closed-elsewhere`). Without the read, or when it is unreadable, the record is kept and the hold waits for a later
- * read or a person.
+ * read or a person. `observeOpen` passes the job's own listing of an open pull request to the ledger before any close,
+ * so a reopen on a key that is already settled brings the hold back even when the job then closes it again.
  */
-export function createLedgerCloseRecords(ledger: Pick<SqliteJobLedger, 'recordAeepRepairClose' | 'settleAeepEffect'>, nowMs: () => number,
-  settlement?: AeepCloseRecordSettlement, logger?: AeepSettlementLogger): { record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<AeepSettlementResult> } {
-  return { async record(key, pullRequestNumber, listedAtMs) {
+export function createLedgerCloseRecords(ledger: Pick<SqliteJobLedger, 'recordAeepRepairClose' | 'settleAeepEffect'> & Partial<Pick<SqliteJobLedger, 'recordAeepOpenObservation'>>,
+  nowMs: () => number, settlement?: AeepCloseRecordSettlement, logger?: AeepSettlementLogger): {
+    record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<AeepSettlementResult>;
+    observeOpen?(key: string, pullRequestNumber: number, listedAtMs: number): Promise<AeepOpenObservationResult> } {
+  const recordOpen = ledger.recordAeepOpenObservation;
+  return { ...(recordOpen === undefined ? {} : { async observeOpen(key: string, pullRequestNumber: number, listedAtMs: number) {
+    const seen = recordOpen.call(ledger, key, pullRequestNumber, listedAtMs, nowMs());
+    if (seen.kind === 'contradicts-settlement') logger?.warn({ jobId: seen.jobId, outcome: seen.outcome, source: 'repair-listing' }, CONTRADICTION_WARNING);
+    return seen;
+  } }), async record(key, pullRequestNumber, listedAtMs) {
     const recorded = ledger.recordAeepRepairClose(key, pullRequestNumber, listedAtMs, nowMs());
     if (recorded.kind === 'contradicts-settlement') {
       logger?.warn({ jobId: recorded.jobId, outcome: recorded.outcome, source: 'repair' }, CONTRADICTION_WARNING);

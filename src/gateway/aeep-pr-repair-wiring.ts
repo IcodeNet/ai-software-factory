@@ -111,7 +111,7 @@ export interface AeepRepairWiringOptions {
   /** `AEEP_PR_GATEWAY_ENABLED`. Off registers nothing: no task is added to the tick, so the job never runs. */
   enabled: boolean;
   ledger: Pick<SqliteJobLedger, 'listAeepRepairJobs'> & AeepCloseClaimLedger & Partial<Pick<SqliteJobLedger, 'pruneAeepRevocationNonces' | 'pruneAeepCloseClaims'>>
-    & Partial<Pick<SqliteJobLedger, 'recordAeepRepairClose' | 'settleAeepEffect'>>;
+    & Partial<Pick<SqliteJobLedger, 'recordAeepRepairClose' | 'settleAeepEffect' | 'recordAeepOpenObservation'>>;
   /** Removes stray `aeep/<key>` branches with no open pull request. Without it the job never touches a branch. */
   branches?: RemoteBranchPort;
   /** The read-only settlement read of a whole head in any state. Without it a closing record is kept but settles nothing. */
@@ -148,7 +148,8 @@ export function wireAeepRepair(options: AeepRepairWiringOptions): { tick: () => 
     // A ledger that can record a close gets the closing record; with the settlement read, a revoked key's hold can then settle (issue #105).
     ...(options.ledger.recordAeepRepairClose === undefined || options.ledger.settleAeepEffect === undefined ? {}
       : { closeRecords: createLedgerCloseRecords({ recordAeepRepairClose: options.ledger.recordAeepRepairClose.bind(options.ledger),
-        settleAeepEffect: options.ledger.settleAeepEffect.bind(options.ledger) }, nowMs,
+        settleAeepEffect: options.ledger.settleAeepEffect.bind(options.ledger),
+        ...(options.ledger.recordAeepOpenObservation === undefined ? {} : { recordAeepOpenObservation: options.ledger.recordAeepOpenObservation.bind(options.ledger) }) }, nowMs,
         options.settlementObserver === undefined ? undefined : { observer: options.settlementObserver, repository: options.policy.repository }, options.logger) }),
     policy: options.policy satisfies Omit<AeepRepairPolicy, 'nowMs' | 'reconciledKeys'>, nowMs,
   }, result => {

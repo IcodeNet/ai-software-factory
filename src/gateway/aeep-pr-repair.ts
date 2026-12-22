@@ -586,10 +586,14 @@ export interface AeepRepairJobDeps {
   approvedHeadSha?: (key: string) => Promise<string | undefined>;
   /** Prunes old spent nonces and settled claims at the start of each run, using `nowMs`. */
   housekeeping?: AeepRepairHousekeeping;
-  /** The closing record for a revoked key: called after each confirmed `revoked-or-cancelled` close, for that one pull
-   * request, with `listedAtMs` the time before this run's listing. It settles a reassignment hold (issue #105) only
-   * through a later listing of the whole head in any state. A failure is ignored: the hold stays, which is the safe side. */
-  closeRecords?: { record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<unknown> };
+  /** The closing record for a revoked key: `record` is called after each confirmed `revoked-or-cancelled` close, for that
+   * one pull request, with `listedAtMs` the time before this run's listing, unless the run was told to stop. It settles a
+   * reassignment hold (issue #105) only through a later listing of the whole head in any state. A failure is ignored: the
+   * hold stays, which is the safe side. `observeOpen` is called first, before any close or flag, for every open pull
+   * request on a revoked key's head (`openOnRevokedKeys`), so a key that is already settled sees the reopen before a
+   * re-close can hide it. A pull request whose observation fails is not closed in this run. */
+  closeRecords?: { record(key: string, pullRequestNumber: number, listedAtMs: number): Promise<unknown>;
+    observeOpen?(key: string, pullRequestNumber: number, listedAtMs: number): Promise<unknown> };
 }
 
 export interface AeepRepairRunResult {
@@ -604,6 +608,31 @@ export interface AeepRepairRunResult {
   pruned?: { revocationNonces: number; closeClaims: number };
   /** Present when the job was given a branch port and the run reached the branch step. */
   branches?: AeepBranchRunResult;
+}
+
+/**
+ * The open pull requests in a listing that sit on the head of a key the ledger shows revoked, in the pinned repository
+ * (head and base), by any author and in any draft state: what the observer's settlement read of that head would show
+ * open. A fork is left out, as the settlement read leaves it out. Pure.
+ */
+export function openOnRevokedKeys(ledger: AeepRepairLedgerSnapshot, pullRequests: readonly AeepRepairPullRequest[],
+  policy: Pick<AeepRepairPolicy, 'repository' | 'repositoryId'>): Array<{ key: string; number: number }> {
+  if (!ledger.ok) return [];
+  const revoked = new Set(ledger.jobs.filter(j => j.state === 'revoked').map(j => j.key));
+  const seen = new Set<number>();
+  const out: Array<{ key: string; number: number }> = [];
+  for (const pr of pullRequests) {
+    try {
+      if (pr.malformed === true || !isUsableNumber(pr.number) || seen.has(pr.number) || pr.state !== 'open' || !headPattern.test(pr.head.ref)) continue;
+      if (pr.head.repositoryId !== policy.repositoryId || pr.base.repositoryId !== policy.repositoryId ||
+          pr.head.repository !== policy.repository || pr.base.repository !== policy.repository) continue;
+      const key = pr.head.ref.slice('aeep/'.length);
+      if (!revoked.has(key)) continue;
+      seen.add(pr.number);
+      out.push({ key, number: pr.number });
+    } catch { /* a malformed entry is flagged by the plan */ }
+  }
+  return out;
 }
 
 /** Reconcile first, then repair: the job closes only what reconciliation could not bind. */
@@ -636,11 +665,21 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
   const plan = planAeepPrRepair(ledger, pullRequests, { ...deps.policy, nowMs: deps.nowMs(), reconciledKeys: looked });
   const result: AeepRepairRunResult = { outcome: 'completed', plan, reconciled, closed: [], skipped: [], flagged: [], failed: [], ...(pruned === undefined ? {} : { pruned }) };
   const stopped = (): boolean => signal?.aborted === true;
+  const unreported = new Set<number>();
+  const observeOpen = deps.closeRecords?.observeOpen?.bind(deps.closeRecords);
+  if (observeOpen !== undefined) {
+    // Before any close: a key already settled must see the reopen, because a re-close would turn it back into a closed pull request.
+    for (const seen of openOnRevokedKeys(ledger, pullRequests, deps.policy)) {
+      if (stopped()) break;
+      try { await observeOpen(seen.key, seen.number, listedAtMs); } catch { unreported.add(seen.number); }
+    }
+  }
   for (const action of plan.actions) {
     if (stopped()) break;
     if (action.kind === 'leave') continue;
     try {
       if (action.kind === 'flag') { await deps.sink.flag(action.number, action.reason); result.flagged.push(action.number); continue; }
+      if (unreported.has(action.number)) { result.failed.push(action.number); continue; }
       let fresh: AeepRepairLedgerSnapshot;
       try { fresh = await deps.ledger.read(); } catch { fresh = { ok: false }; }
       if (stopped()) break;
@@ -706,7 +745,8 @@ export async function runAeepPrRepair(deps: AeepRepairJobDeps, signal?: { readon
       result.closed.push(action.number);
       const key = action.key;
       // Only the pull request this run closed is recorded: the open-only listing says nothing about closed ones, so the whole key settles only from a listing of the head in any state.
-      if (action.reason === 'revoked-or-cancelled' && key !== undefined && deps.closeRecords !== undefined) {
+      // A run told to stop may have been overtaken by a newer one, whose listing is then older than this close: it records nothing.
+      if (action.reason === 'revoked-or-cancelled' && key !== undefined && deps.closeRecords !== undefined && !stopped()) {
         await deps.closeRecords.record(key, action.number, listedAtMs).catch(() => undefined);
       }
     } catch { result.failed.push(action.number); }

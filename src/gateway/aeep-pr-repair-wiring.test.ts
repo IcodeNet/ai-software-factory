@@ -310,15 +310,16 @@ describe('AEEP repair wiring: housekeeping and stray branches', () => {
 
 describe('AEEP repair wiring: the closing record settles a reassignment hold (issue #105)', () => {
   const AFTER = HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS;
-  const wire = (ledger: ReturnType<typeof makeHeldLedger>['ledger'], key: string, extra: { settlementObserver?: AeepSettlementObserver }) => {
-    const stray = { number: 7, state: 'open', draft: true, headSha: HOLD_HEAD, author: { id: 9001, type: 'Bot', login: 'widgets-gateway[bot]' },
+  const wire = (ledger: ReturnType<typeof makeHeldLedger>['ledger'], key: string, extra: { settlementObserver?: AeepSettlementObserver }, draft = true) => {
+    const stray = { number: 7, state: 'open', draft, headSha: HOLD_HEAD, author: { id: 9001, type: 'Bot', login: 'widgets-gateway[bot]' },
       base: { ref: 'main', repositoryId: 123, repository: REPO }, head: { ref: `aeep/${key}`, repositoryId: 123, repository: REPO } };
     const close = vi.fn(async () => 'closed' as const);
-    const wired = wireAeepRepair({ enabled: true, ledger, sink: { close, reopen: async () => true, flag: async () => undefined },
+    const flag = vi.fn(async () => undefined);
+    const wired = wireAeepRepair({ enabled: true, ledger, sink: { close, reopen: async () => true, flag },
       reconcileSource: { pending: async () => [], reconcile: async () => 'unresolved' as const }, pullRequests: { listOpenAeepPullRequests: async () => [stray] },
       policy: { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 }, tickEveryMs: CHECK_EVERY_MS,
       nowMs: () => AFTER + 1_000, logger: { warn: vi.fn() }, ...extra });
-    return { wired, close };
+    return { wired, close, flag };
   };
 
   it('should close the stray of a revoked key, record it, read the whole head and report closed-by-repair on the status read', async () => {
@@ -349,5 +350,33 @@ describe('AEEP repair wiring: the closing record settles a reassignment hold (is
       expect(without.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
       expect(reopened.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
     } finally { without.ledger.close(); reopened.ledger.close(); }
+  });
+
+  it('should bring the hold back when the job lists a pull request settled as closed-by-repair open again, even though it closes it again', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.recordAeepRepairClose(dispatch.key, 7, AFTER, AFTER + 1);
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 2, pullRequests: [{ number: 7, open: false }] }, AFTER + 2, AEEP_SETTLEMENT_QUIET_MS);
+      const { wired, close } = wire(ledger, dispatch.key, { settlementObserver: { listForSettlement: async () => [{ number: 7, open: false }] } });
+      await wired.tick();
+      wired.stop();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+      expect(ledger.readAeepSettlement(dispatch.key)?.contradiction).toEqual({ source: 'repair-listing', seenAtMs: AFTER + 1_000 });
+    } finally { ledger.close(); }
+  });
+
+  it('should bring the hold back when the reopened pull request is no longer a draft, so the job only flags it', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.recordAeepRepairClose(dispatch.key, 7, AFTER, AFTER + 1);
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 2, pullRequests: [{ number: 7, open: false }] }, AFTER + 2, AEEP_SETTLEMENT_QUIET_MS);
+      const { wired, close, flag } = wire(ledger, dispatch.key, {}, false);
+      await wired.tick();
+      wired.stop();
+      expect(close).not.toHaveBeenCalled();
+      expect(flag).toHaveBeenCalledWith(7, 'not-a-draft');
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+    } finally { ledger.close(); }
   });
 });
