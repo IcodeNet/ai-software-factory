@@ -450,6 +450,13 @@ describe('AEEP inbound route: the body receive limit', () => {
     expect(f.ledger.readAeepFence('in-task', 1)).toBe('ok');
   });
 
+  it('should keep the connection open after a normal answer, so it can be reused', async () => {
+    // Only a stalled body closes the connection. The caller asks to keep it open, as a reusing client would.
+    const f = fixture();
+    const res = await request(f.app).post(grants).set('Authorization', bearer).set('Connection', 'keep-alive').send(f.grant()).expect(200, { status: 'recorded' });
+    expect(res.headers.connection).toBe('keep-alive');
+  });
+
   it('should refuse a receive limit longer than the deadline, or under 1 millisecond, when the router is built', () => {
     const f = fixture();
     const build = (receiveTimeoutMs: number) => () => createAeepInboundRouter({ revocations: { revoke: f.revoke }, grants: { observe: f.observe }, authenticate: f.authenticate, timeoutMs: 100, receiveTimeoutMs });
