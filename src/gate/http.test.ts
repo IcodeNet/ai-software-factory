@@ -7,7 +7,7 @@ import { makeMockGateInput } from './__mocks__/makeMockGateInput.mock';
 import { createGateRouter, type GateRouterOptions } from './http';
 import { SqliteGateStore } from './sqlite-gate-store';
 
-const TOKEN = 'gate-token-for-tests-only';
+const TOKEN = 'test-gate-approve-token-value';
 const GATE_ID = 'defect-responder:DEF-1:abcd1234';
 const GATE_PATH = `/gates/${encodeURIComponent(GATE_ID)}`;
 
