@@ -55,7 +55,7 @@ const nodePublicKeyExport: unknown = Object.getPrototypeOf(generateKeyPairSync('
  * `export` can be faked (an object made from `KeyObject.prototype`, a proxy, a key with its own `type` or `export`, or
  * a subclass that overrides them), so the check asks Node whether this is a real key object, refuses proxies, reads
  * the key's type with Node's own getter, and exports the key with Node's own method as a JWK (JSON Web Key): `kty`
- * 'OKP' with `crv` 'Ed25519' is an Ed25519 key, and no `d` field means it holds no private part. Anything that throws
+ * 'OKP' (octet key pair, the JWK key type for Ed25519 and X25519 keys) with `crv` 'Ed25519' is an Ed25519 key, and no `d` field means it holds no private part. Anything that throws
  * on the way (a DSA key, for example, cannot be exported as a JWK) counts as no. */
 function isEd25519PublicKey(key: unknown): boolean {
   try {
@@ -85,13 +85,16 @@ function isEd25519PublicKey(key: unknown): boolean {
 export class Ed25519GrantAuthenticator implements AeepGrantAuthenticator {
   /** A fresh key made from Node's own export of the key passed in, so nothing about that object (its prototype, or
    * its own `type`, which Node 22's `crypto.verify` reads from the object itself) can change how grants are checked
-   * after start-up. */
-  private readonly publicKey: KeyObject;
+   * after start-up. It is a JavaScript private field (`#`), not a TypeScript `private` one: TypeScript's `private` is
+   * only checked when the code is compiled, so other code could still read or replace that copy at run time, and on
+   * Node 22 setting the copy's own `type` to 'secret' would make every grant refused. A `#` field cannot be reached
+   * from outside the class at all. */
+  readonly #publicKey: KeyObject;
 
   constructor(publicKey: KeyObject) {
     if (!isEd25519PublicKey(publicKey)) throw new Error('The grant check needs an Ed25519 public key');
     const jwk = Reflect.apply(nodePublicKeyExport as (options: { format: 'jwk' }) => JsonWebKey, publicKey, [{ format: 'jwk' }]);
-    this.publicKey = createPublicKey({ key: jwk, format: 'jwk' });
+    this.#publicKey = createPublicKey({ key: jwk, format: 'jwk' });
   }
 
   /** The check itself is synchronous, so the signal is honoured only before it starts: an aborted request is not checked. */
@@ -103,7 +106,7 @@ export class Ed25519GrantAuthenticator implements AeepGrantAuthenticator {
       const bytes = Buffer.from(signature, 'base64url');
       if (bytes.length !== 64 || bytes.toString('base64url') !== signature) return false;
       const signed = Buffer.from(canonicalGrantBytes({ taskId: message.taskId, fence: message.fence, issuedAtMs: message.issuedAtMs }), 'utf8');
-      return verifySignature(null, signed, this.publicKey, bytes) === true;
+      return verifySignature(null, signed, this.#publicKey, bytes) === true;
     } catch { return false; }
   }
 }

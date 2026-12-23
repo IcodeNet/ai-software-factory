@@ -372,6 +372,25 @@ describe('the Ed25519 grant signature check, matching AEEP\'s sender', () => {
     }
   });
 
+  it('should keep its key copy where other code cannot reach it, so replacing or altering `publicKey` on it changes nothing', async () => {
+    const pair = generateKeyPairSync('ed25519');
+    const auth = new Ed25519GrantAuthenticator(pair.publicKey);
+    const grant = { ...fields, signature: aeepSign(pair.privateKey, canonicalGrantBytes(fields)) };
+    // A TypeScript `private` field is an ordinary property at run time; a JavaScript `#` field is not.
+    expect('publicKey' in auth).toBe(false);
+    expect(Object.getOwnPropertyNames(auth)).toEqual([]);
+    expect((auth as unknown as { publicKey?: unknown }).publicKey).toBeUndefined();
+    // Setting `publicKey` to another key, or to a copy whose own `type` reads 'secret' (which Node 22's crypto.verify
+    // reads from the object itself), adds a new property that the check never uses.
+    (auth as unknown as { publicKey: KeyObject }).publicKey = generateKeyPairSync('ed25519').publicKey;
+    expect(await auth.verify(grant)).toBe(true);
+    const secretType = generateKeyPairSync('ed25519').publicKey;
+    Object.defineProperty(secretType, 'type', { value: 'secret' });
+    (auth as unknown as { publicKey: KeyObject }).publicKey = secretType;
+    expect(await auth.verify(grant)).toBe(true);
+    expect(await auth.verify({ ...grant, fence: 3 })).toBe(false);
+  });
+
   it('should be built when the key is a real Ed25519 public KeyObject', () => {
     expect(aeep.publicKey).toBeInstanceOf(KeyObject);
     expect(new Ed25519GrantAuthenticator(aeep.publicKey)).toBeInstanceOf(Ed25519GrantAuthenticator);

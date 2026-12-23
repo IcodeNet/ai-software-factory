@@ -439,6 +439,17 @@ describe('AEEP inbound route: the body receive limit', () => {
     expect(f.ledger.readAeepFence('in-task', 1)).toBe('ok');
   });
 
+  it('should still close the connection when the receive limit equals the deadline and the deadline answers first', async () => {
+    // Both are 40 ms; the deadline's timer starts first, so it answers while the body is still owed.
+    const f = fixture({ timeoutMs: 40, receiveTimeoutMs: 40 });
+    let connection: string | undefined;
+    const late = await sendBodyLate(f.app, grants, JSON.stringify(f.grant()), () => undefined, (h) => { connection = h.connection; });
+    expect(late).toBe(503);
+    expect(connection).toBe('close');
+    expect(f.observe).not.toHaveBeenCalled();
+    expect(f.ledger.readAeepFence('in-task', 1)).toBe('ok');
+  });
+
   it('should refuse a receive limit longer than the deadline, or under 1 millisecond, when the router is built', () => {
     const f = fixture();
     const build = (receiveTimeoutMs: number) => () => createAeepInboundRouter({ revocations: { revoke: f.revoke }, grants: { observe: f.observe }, authenticate: f.authenticate, timeoutMs: 100, receiveTimeoutMs });
@@ -465,6 +476,17 @@ describe('AEEP inbound route: the embedding server\'s receive and request timeou
   it('should refuse limits where the headers may take longer than the whole request', () => {
     expect(() => limitAeepInboundServerTimes({ headersTimeout: 0, requestTimeout: 0 }, { headersTimeoutMs: 20, requestTimeoutMs: 10 })).toThrow('Invalid inbound server timeouts');
     expect(() => limitAeepInboundServerTimes({ headersTimeout: 0, requestTimeout: 0 }, { headersTimeoutMs: 0, requestTimeoutMs: 10 })).toThrow('Invalid inbound server timeouts');
+  });
+
+  it('should refuse limits above the defaults, so a huge value cannot in effect switch the limits off', () => {
+    const server = { headersTimeout: 0, requestTimeout: 0 };
+    expect(() => limitAeepInboundServerTimes(server, { headersTimeoutMs: 10, requestTimeoutMs: Number.MAX_SAFE_INTEGER })).toThrow('Invalid inbound server timeouts');
+    expect(() => limitAeepInboundServerTimes(server, { headersTimeoutMs: 30_000, requestTimeoutMs: 30_000 })).toThrow('Invalid inbound server timeouts');
+    expect(() => limitAeepInboundServerTimes(server, { headersTimeoutMs: 10_000, requestTimeoutMs: 30_001 })).toThrow('Invalid inbound server timeouts');
+    // Nothing was changed by the refused calls.
+    expect(server).toEqual({ headersTimeout: 0, requestTimeout: 0 });
+    limitAeepInboundServerTimes(server, { headersTimeoutMs: 10_000, requestTimeoutMs: 30_000 });
+    expect(server).toEqual({ headersTimeout: 10_000, requestTimeout: 30_000 });
   });
 
   /** Opens a raw connection, writes `sent` and never finishes, and resolves with what the server wrote before closing. */
