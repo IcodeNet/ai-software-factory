@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { generateKeyPairSync, sign as signBytes, type KeyObject } from 'node:crypto';
+import { KeyObject, generateKeyPairSync, sign as signBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AEEP_GRANT_MAX_SKEW_MS, AeepGrantIntakeCore, Ed25519GrantAuthenticator, canonicalGrantBytes, type AeepGrantMessage } from './aeep-grant-intake';
 import { AeepPrGateway, canonicalRevocationBytes, type AeepEffectPort, type AeepEffectStep } from './aeep-pr-gateway';
@@ -304,6 +304,24 @@ describe('the Ed25519 grant signature check, matching AEEP\'s sender', () => {
     expect(() => new Ed25519GrantAuthenticator(aeep.privateKey)).toThrow('Ed25519 public key');
     expect(() => new Ed25519GrantAuthenticator(generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey)).toThrow('Ed25519 public key');
     expect(() => new Ed25519GrantAuthenticator(undefined as unknown as KeyObject)).toThrow('Ed25519 public key');
+  });
+
+  it('should refuse to be built when the key only looks like an Ed25519 public key', () => {
+    const lookAlike = { type: 'public', asymmetricKeyType: 'ed25519' } as unknown as KeyObject;
+    expect(() => new Ed25519GrantAuthenticator(lookAlike)).toThrow('The grant check needs an Ed25519 public key');
+    expect(() => new Ed25519GrantAuthenticator(Object.create(KeyObject.prototype) as KeyObject)).toThrow('The grant check needs an Ed25519 public key');
+  });
+
+  it('should be built when the key is a real Ed25519 public KeyObject', () => {
+    expect(aeep.publicKey).toBeInstanceOf(KeyObject);
+    expect(new Ed25519GrantAuthenticator(aeep.publicKey)).toBeInstanceOf(Ed25519GrantAuthenticator);
+  });
+
+  it('should fail closed, answering false and not throwing, when building the signed text throws inside the check', async () => {
+    // A BigInt generation cannot be written as JSON, so the check throws inside its own try; the catch must answer false.
+    const bigFence = signed({ fence: 1n as unknown as number });
+    expect(() => canonicalGrantBytes(bigFence)).toThrow(TypeError);
+    await expect(check.verify(bigFence)).resolves.toBe(false);
   });
 
   it('should make the fence refuse the older generation once an AEEP-signed grant is recorded through the core', async () => {

@@ -1,4 +1,4 @@
-import { verify as verifySignature, type KeyObject } from 'node:crypto';
+import { KeyObject, verify as verifySignature } from 'node:crypto';
 import { AEEP_REVOCATION_MAX_SKEW_MS, systemGatewayClock, type GatewayClock } from './aeep-pr-gateway';
 import { AEEP_MAX_FENCE, type SqliteJobLedger } from '../ledger/job-ledger';
 
@@ -42,6 +42,12 @@ export interface AeepGrantAuthenticator {
 /** An Ed25519 signature is 64 bytes, which is exactly 86 base64url characters with no padding. */
 const ED25519_SIGNATURE_BASE64URL = /^[A-Za-z0-9_-]{86}$/;
 
+/** True only for a real Node.js `KeyObject` holding an Ed25519 public key. Reading the fields of an object that only
+ * borrows the `KeyObject` prototype can throw, so that counts as no. */
+function isEd25519PublicKey(key: unknown): boolean {
+  try { return key instanceof KeyObject && key.type === 'public' && key.asymmetricKeyType === 'ed25519'; } catch { return false; }
+}
+
 /**
  * The real grant signature check, matching AEEP's sender (IcodeNet/icode-aeep, `ed25519Signer` in
  * `src/host/factory-sender-wiring.ts` and `canonicalGrantBytes` in `src/execution/factory-inbound-sender.ts`): an
@@ -51,11 +57,13 @@ const ED25519_SIGNATURE_BASE64URL = /^[A-Za-z0-9_-]{86}$/;
  * supplies the key (owed: where the trial host reads it from). Only the strict form is accepted: exactly 86 base64url
  * characters that decode to 64 bytes and encode back to the same text, so no padded, standard-alphabet or otherwise
  * altered copy of a valid signature is let through. A key that is not an Ed25519 public key is refused when the check
- * is built, so a private key, or a key of another kind, can never be configured by mistake.
+ * is built, so a private key, or a key of another kind, can never be configured by mistake. The key must be a real
+ * Node.js `KeyObject`: a plain object that only copies its `type` and `asymmetricKeyType` is refused at start-up too,
+ * because it would otherwise build, refuse every grant, and the 401 Unauthorized answers would stop AEEP's sender.
  */
 export class Ed25519GrantAuthenticator implements AeepGrantAuthenticator {
   constructor(private readonly publicKey: KeyObject) {
-    if (publicKey?.type !== 'public' || publicKey.asymmetricKeyType !== 'ed25519') throw new Error('The grant check needs an Ed25519 public key');
+    if (!isEd25519PublicKey(publicKey)) throw new Error('The grant check needs an Ed25519 public key');
   }
 
   async verify(message: AeepGrantMessage): Promise<boolean> {
