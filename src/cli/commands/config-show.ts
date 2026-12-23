@@ -73,6 +73,9 @@ const KNOWN_HOOKS: readonly string[] = BUILT_IN_HOOK_IDS;
 
 const listItems = (value: string | undefined): string[] => (value ?? '').split(',').map((item) => item.trim()).filter((item) => item.length > 0);
 
+/** A name that differs from a known hook only in case is that hook; startup still rejects it, so only the Fix uses this. */
+const knownSpelling = (id: string): string | undefined => KNOWN_HOOKS.find((known) => known.toLowerCase() === id.toLowerCase());
+
 /** Hooks in the value in use that env.ts would reject; the definition only adds known ones, so they come from the shell or the file. */
 function unknownHooks(merged: Record<string, string | undefined>): string[] {
   return [...new Set(listItems(merged.HOOKS_ENABLED).filter((id) => !KNOWN_HOOKS.includes(id)))];
@@ -80,7 +83,8 @@ function unknownHooks(merged: Record<string, string | undefined>): string[] {
 
 /**
  * The gateway refuses to start on an unknown hook, so `config show` says so next to the row. The Fix keeps the known
- * hooks of the local value, and names the settings file only when `--file` chose one the plain command would not read.
+ * hooks of the local value, written in the right case, and names the settings file only when `--file` chose one the
+ * plain command would not read.
  */
 function unknownHookNotes(context: CliContext, file: EnvFile, merged: Record<string, string | undefined>, source: ValueSource): Problem[] {
   const unknown = unknownHooks(merged);
@@ -89,14 +93,16 @@ function unknownHookNotes(context: CliContext, file: EnvFile, merged: Record<str
   const fromShell = source === 'shell' || source === 'shell+definition';
   const where = fromShell ? 'the shell' : `the settings file, ${fileName}`;
   const withDefinition = source.endsWith('+definition') ? ", together with the factory definition's hooks" : '';
-  const keep = listItems(fromShell ? context.env.HOOKS_ENABLED : file.values.HOOKS_ENABLED).filter((id) => KNOWN_HOOKS.includes(id));
-  const kept = [...new Set(keep)].join(',');
+  const local = listItems(fromShell ? context.env.HOOKS_ENABLED : file.values.HOOKS_ENABLED);
+  const kept = [...new Set(local.map(knownSpelling).filter((id) => id !== undefined))].join(',');
+  const recased = unknown.flatMap((id) => { const known = knownSpelling(id); return known === undefined ? [] : [`${id} is written ${known}`]; });
+  const caseClause = recased.length === 0 ? '' : ` Hook names must match in case, so ${recased.join(', ')}.`;
   const fileFlag = file.path === resolveEnvFilePath(undefined, context.env, context.cwd) ? '' : ` --file ${shellQuote(file.path)}`;
   const fix = fromShell
-    ? kept === '' ? `unset HOOKS_ENABLED   # in this shell; lets the settings file (${fileName}) or the factory definition decide` : `export HOOKS_ENABLED=${kept}   # in this shell; keeps only the known hooks`
+    ? kept === '' ? `unset HOOKS_ENABLED   # in this shell; lets the settings file (${fileName}) or the factory definition decide` : `export HOOKS_ENABLED=${kept}   # in this shell; keeps only the known hooks${recased.length === 0 ? '' : ', in the right case'}`
     : `${kept === '' ? unsetFix('HOOKS_ENABLED') : setFix('HOOKS_ENABLED', kept)}${fileFlag}`;
   const hooks = unknown.length === 1 ? 'a hook' : 'hooks';
-  const message = `HOOKS_ENABLED (set in ${where}${withDefinition}) lists ${hooks} the factory does not know: ${unknown.join(', ')}. The known hooks are: ${KNOWN_HOOKS.join(', ')}. The gateway refuses to start until it is fixed, and npm run factory -- config check fails`;
+  const message = `HOOKS_ENABLED (set in ${where}${withDefinition}) lists ${hooks} the factory does not know: ${unknown.join(', ')}. The known hooks are: ${KNOWN_HOOKS.join(', ')}.${caseClause} The gateway refuses to start until it is fixed, and npm run factory -- config check fails`;
   return [{ key: 'HOOKS_ENABLED', message, fix }];
 }
 
@@ -122,6 +128,6 @@ export function configShow(context: CliContext): CommandResult<ConfigShowData> {
     };
   });
   const definition = definitionFindings(layer, context.env);
-  const problems: Problem[] = [...(file.error === undefined ? [] : [{ message: `cannot read ${file.path} (${file.error})`, fix: `ls -l ${file.path}` }]), ...definition.problems];
+  const problems: Problem[] = [...(file.error === undefined ? [] : [{ message: `cannot read ${file.path} (${file.error})`, fix: `ls -l ${shellQuote(file.path)}` }]), ...definition.problems];
   return { command: 'config show', exitCode: problems.length > 0 ? 1 : 0, data: { envFile: { path: file.path, exists: file.exists }, settings }, problems, notes: [...definition.notes, ...emptyShellNotes(context, file, sourceFor), ...unknownHookNotes(context, file, merged, sourceFor('HOOKS_ENABLED'))] };
 }
