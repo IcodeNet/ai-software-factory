@@ -37,7 +37,8 @@ export function canonicalGrantBytes(message: Omit<AeepGrantMessage, 'signature'>
  * gives it AEEP's public key. Any other check must compare a secret in constant time (`secretsMatch` in
  * `src/lib/secret-compare.ts`) or use a signature scheme. */
 export interface AeepGrantAuthenticator {
-  verify(message: AeepGrantMessage): Promise<boolean>;
+  /** `signal` is the inbound request's abort signal; a check that waits on anything must stop when it aborts. */
+  verify(message: AeepGrantMessage, signal?: AbortSignal): Promise<boolean>;
 }
 
 /** An Ed25519 signature is 64 bytes, which is exactly 86 base64url characters with no padding. */
@@ -93,7 +94,9 @@ export class Ed25519GrantAuthenticator implements AeepGrantAuthenticator {
     this.publicKey = createPublicKey({ key: jwk, format: 'jwk' });
   }
 
-  async verify(message: AeepGrantMessage): Promise<boolean> {
+  /** The check itself is synchronous, so the signal is honoured only before it starts: an aborted request is not checked. */
+  async verify(message: AeepGrantMessage, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false;
     try {
       const signature = message?.signature;
       if (typeof signature !== 'string' || !ED25519_SIGNATURE_BASE64URL.test(signature)) return false;
@@ -123,13 +126,17 @@ export class AeepGrantIntakeCore {
     private readonly clock: GatewayClock = systemGatewayClock,
   ) {}
 
-  async observe(message: AeepGrantMessage): Promise<AeepGrantResponse> {
+  /** `signal` is the inbound request's: once it aborts, the caller has been answered `unavailable`, so the check is not
+   * started and nothing is recorded. AEEP sends the grant again. */
+  async observe(message: AeepGrantMessage, signal?: AbortSignal): Promise<AeepGrantResponse> {
     const shaped = typeof message?.taskId === 'string' && message.taskId.trim() !== '' && message.taskId.length <= 128 &&
       message.taskId === message.taskId.trim() && Number.isSafeInteger(message.fence) && message.fence >= 1 &&
       message.fence <= AEEP_MAX_FENCE && Number.isSafeInteger(message.issuedAtMs) && typeof message.signature === 'string';
     if (!shaped) return { status: 'rejected', reason: 'invalid' };
+    if (signal?.aborted) return { status: 'unavailable' };
     let authentic = false;
-    try { authentic = await this.authenticator.verify(message) === true; } catch { authentic = false; }
+    try { authentic = await this.authenticator.verify(message, signal) === true; } catch { authentic = false; }
+    if (signal?.aborted) return { status: 'unavailable' };
     if (!authentic) return { status: 'rejected', reason: 'unauthenticated' };
     // A clock that throws is an outage, not a record, so AEEP sends the grant again.
     let now: number;
