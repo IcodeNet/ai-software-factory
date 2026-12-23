@@ -310,6 +310,21 @@ describe('the Ed25519 grant signature check, matching AEEP\'s sender', () => {
     const lookAlike = { type: 'public', asymmetricKeyType: 'ed25519' } as unknown as KeyObject;
     expect(() => new Ed25519GrantAuthenticator(lookAlike)).toThrow('The grant check needs an Ed25519 public key');
     expect(() => new Ed25519GrantAuthenticator(Object.create(KeyObject.prototype) as KeyObject)).toThrow('The grant check needs an Ed25519 public key');
+    // An object made from the KeyObject prototype with its own copied fields.
+    const branded = Object.create(KeyObject.prototype, { type: { value: 'public' }, asymmetricKeyType: { value: 'ed25519' } }) as KeyObject;
+    expect(branded instanceof KeyObject && branded.type === 'public' && branded.asymmetricKeyType === 'ed25519').toBe(true);
+    expect(() => new Ed25519GrantAuthenticator(branded)).toThrow('The grant check needs an Ed25519 public key');
+    // A proxy (an object standing in for another) that claims the KeyObject prototype.
+    const proxied = new Proxy({ type: 'public', asymmetricKeyType: 'ed25519' }, { getPrototypeOf: () => KeyObject.prototype }) as unknown as KeyObject;
+    expect(proxied instanceof KeyObject).toBe(true);
+    expect(() => new Ed25519GrantAuthenticator(proxied)).toThrow('The grant check needs an Ed25519 public key');
+    // A proxy around a real public key.
+    expect(() => new Ed25519GrantAuthenticator(new Proxy(aeep.publicKey, {}))).toThrow('The grant check needs an Ed25519 public key');
+    // A real Ed25519 private key whose own `type` field is set to 'public'.
+    const shadowed = generateKeyPairSync('ed25519').privateKey;
+    Object.defineProperty(shadowed, 'type', { value: 'public' });
+    expect(shadowed.type).toBe('public');
+    expect(() => new Ed25519GrantAuthenticator(shadowed)).toThrow('The grant check needs an Ed25519 public key');
   });
 
   it('should be built when the key is a real Ed25519 public KeyObject', () => {

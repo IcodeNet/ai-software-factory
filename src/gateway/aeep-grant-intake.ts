@@ -1,4 +1,5 @@
-import { KeyObject, verify as verifySignature } from 'node:crypto';
+import { type KeyObject, verify as verifySignature } from 'node:crypto';
+import { types } from 'node:util';
 import { AEEP_REVOCATION_MAX_SKEW_MS, systemGatewayClock, type GatewayClock } from './aeep-pr-gateway';
 import { AEEP_MAX_FENCE, type SqliteJobLedger } from '../ledger/job-ledger';
 
@@ -42,10 +43,17 @@ export interface AeepGrantAuthenticator {
 /** An Ed25519 signature is 64 bytes, which is exactly 86 base64url characters with no padding. */
 const ED25519_SIGNATURE_BASE64URL = /^[A-Za-z0-9_-]{86}$/;
 
-/** True only for a real Node.js `KeyObject` holding an Ed25519 public key. Reading the fields of an object that only
- * borrows the `KeyObject` prototype can throw, so that counts as no. */
+/** True only for a real Node.js `KeyObject` holding an Ed25519 public key. `instanceof` and the `type` fields can be
+ * faked (an object made from `KeyObject.prototype`, a proxy, or a private key with its own `type` set to 'public'), so
+ * the check asks Node whether this is a real key object, refuses proxies, and reads the key's kind from the key itself
+ * by exporting it as a JWK (JSON Web Key): `kty` 'OKP' with `crv` 'Ed25519' is an Ed25519 key, and no `d` field means
+ * it holds no private part. Anything that throws on the way counts as no. */
 function isEd25519PublicKey(key: unknown): boolean {
-  try { return key instanceof KeyObject && key.type === 'public' && key.asymmetricKeyType === 'ed25519'; } catch { return false; }
+  try {
+    if (!types.isKeyObject(key) || types.isProxy(key)) return false;
+    const jwk = (key as KeyObject).export({ format: 'jwk' });
+    return jwk.kty === 'OKP' && jwk.crv === 'Ed25519' && jwk.d === undefined;
+  } catch { return false; }
 }
 
 /**
