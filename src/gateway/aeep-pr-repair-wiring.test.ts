@@ -1,3 +1,7 @@
+import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { HEAD_SHA, REPO, makeDispatch } from './__mocks__/makeMockAeepWiring.mock';
 import type { AeepPrReconcileResult } from './aeep-pr-binding';
@@ -378,5 +382,42 @@ describe('AEEP repair wiring: the closing record settles a reassignment hold (is
       expect(flag).toHaveBeenCalledWith(7, 'not-a-draft');
       expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
     } finally { ledger.close(); }
+  });
+
+  it('should bring the hold back over two full repair runs when a reopen lands between the settlement read and its commit', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aeep-two-runs-'));
+    const file = path.join(dir, 'ledger.db');
+    const { ledger, dispatch } = makeHeldLedger({ file });
+    try {
+      const stray = { number: 7, state: 'open', draft: true, headSha: HOLD_HEAD, author: { id: 9001, type: 'Bot', login: 'widgets-gateway[bot]' },
+        base: { ref: 'main', repositoryId: 123, repository: REPO }, head: { ref: `aeep/${dispatch.key}`, repositoryId: 123, repository: REPO } };
+      let now = AFTER + 1_000;
+      const close = vi.fn(async () => 'closed' as const);
+      // Each settlement read answers "closed": in the first run the reopen lands just after that answer, before the settlement is written.
+      const listForSettlement = vi.fn(async () => [{ number: 7, open: false }]);
+      const wired = wireAeepRepair({ enabled: true, ledger, sink: { close, reopen: async () => true, flag: vi.fn(async () => undefined) },
+        reconcileSource: { pending: async () => [], reconcile: async () => 'unresolved' as const }, pullRequests: { listOpenAeepPullRequests: async () => [stray] },
+        policy: { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 }, tickEveryMs: CHECK_EVERY_MS,
+        nowMs: () => now, logger: { warn: vi.fn() }, settlementObserver: { listForSettlement } });
+      // Run 1: the job lists the stray open, closes it, records the close, reads the head as closed and settles.
+      await wired.tick();
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('closed-by-repair');
+      // Run 2, one tick later: the reopened pull request is listed open before anything is closed, so the hold comes back,
+      // and the job closes it again. The second close is kept as a later close and does not settle the hold a second time.
+      now += CHECK_EVERY_MS;
+      await wired.tick();
+      wired.stop();
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(listForSettlement).toHaveBeenCalledTimes(2);
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+      const read = ledger.readAeepSettlement(dispatch.key);
+      expect(read).toMatchObject({ outcome: 'closed-by-repair', evidenceAtMs: AFTER + 1_000, contradiction: { source: 'repair-listing', seenAtMs: AFTER + 1_000 + CHECK_EVERY_MS } });
+      ledger.close();
+      const raw = new Database(file, { readonly: true });
+      try {
+        expect(raw.prepare<[], { closed_at_ms: number }>('SELECT closed_at_ms FROM aeep_repair_close').all()).toEqual([{ closed_at_ms: AFTER + 1_000 }]);
+        expect(raw.prepare<[], { closed_at_ms: number }>('SELECT closed_at_ms FROM aeep_repair_reclose ORDER BY id').all()).toEqual([{ closed_at_ms: AFTER + 1_000 + CHECK_EVERY_MS }]);
+      } finally { raw.close(); }
+    } finally { ledger.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 });

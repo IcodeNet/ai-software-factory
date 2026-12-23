@@ -706,8 +706,9 @@ export class SqliteJobLedger implements JobLedgerPort {
       ...(revokedEffect === undefined ? {} : { revokedEffect }) };
   }
 
-  /** The repair job's closing record for a revoked key (issue #105). The first record for a pull request stands; a later
-   * close of the same pull request (after a reopen) goes to `aeep_repair_reclose`, so its time is kept too. It settles
+  /** The repair job's closing record for a revoked key (issue #105). The first record for a pull request stands; every later
+   * close of the same pull request goes to `aeep_repair_reclose`, so its time is kept too. No reopen is checked for here: the
+   * job closes only a pull request its listing shows open, so in practice a later close follows a reopen. It settles
    * nothing alone: a listing of the whole head, taken after the latest close, must show the pull request still closed (`settleAeepEffect`). */
   recordAeepRepairClose(key: string, pullRequestNumber: number, listedAtMs: number, closedAtMs: number): AeepRepairCloseResult {
     if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1 ||
