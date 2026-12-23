@@ -22,11 +22,23 @@ export function resolveEnvFilePath(flag: string | undefined, env: NodeJS.Process
   return path.resolve(cwd, chosen);
 }
 
+/**
+ * dotenv's own reading takes time that grows with the square of a run of blank lines that no setting follows, and one
+ * `config set` reads the file several times, so the last text read and its values are kept. A copy goes out each time.
+ * The last file's text and values stay in memory until the next read, which replaces them when its text differs.
+ */
+let lastParsed: { text: string; values: Record<string, string> } | undefined;
+
+function parseSettings(text: string): Record<string, string> {
+  if (lastParsed?.text !== text) lastParsed = { text, values: parse(text) };
+  return { ...lastParsed.values };
+}
+
 /** A missing or unreadable file is recorded, not thrown, so `config show` and `help` still work. */
 export function readEnvFile(file: string): EnvFile {
   if (!fs.existsSync(file)) return { path: file, exists: false, values: {} };
   try {
-    return { path: file, exists: true, values: parse(fs.readFileSync(file, 'utf8')) };
+    return { path: file, exists: true, values: parseSettings(fs.readFileSync(file, 'utf8')) };
   } catch (error) {
     const reason = error instanceof Error && 'code' in error ? String(error.code) : 'unreadable';
     return { path: file, exists: true, values: {}, error: reason };
@@ -78,6 +90,43 @@ export function readableByOthers(file: string): boolean {
  */
 export const DOTENV_LINE = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/dgm;
 
+/**
+ * The matches `text.matchAll(DOTENV_LINE)` finds, in time that grows with the length of the text. matchAll tries the
+ * pattern at the start of every line, and from a line in a run of blank lines its `\s*` reads to the end of the run;
+ * when no assignment follows, every line of the run fails the same way, so a long run takes time that grows with the
+ * square of its length. From any start in a run of blank space the key can only begin at the first character that is
+ * not blank space, so once one start fails, every later start up to that character fails too and is skipped.
+ */
+export function dotenvAssignments(text: string): RegExpExecArray[] {
+  const line = new RegExp(DOTENV_LINE.source, 'dmy');
+  const notSpace = /\S/g;
+  const found: RegExpExecArray[] = [];
+  let at = lineStartFrom(text, 0);
+  while (at !== -1) {
+    line.lastIndex = at;
+    const match = line.exec(text);
+    if (match !== null) {
+      found.push(match);
+      at = lineStartFrom(text, match.index + match[0].length);
+      continue;
+    }
+    notSpace.lastIndex = at;
+    const word = notSpace.exec(text);
+    if (word === null) break;
+    at = lineStartFrom(text, word.index + 1);
+  }
+  return found;
+}
+
+/** The first place at or after `from` where `^` matches in multiline mode, or -1 when there is none. */
+function lineStartFrom(text: string, from: number): number {
+  if (from === 0 || /[\n\r\u2028\u2029]/.test(text[from - 1] ?? '')) return from;
+  const lineBreak = /[\n\r\u2028\u2029]/g;
+  lineBreak.lastIndex = from;
+  const found = lineBreak.exec(text);
+  return found === null ? -1 : found.index + 1;
+}
+
 /** Where one assignment sits in the text: from the start of its key's line to the end of the line its value ends on. */
 interface Span {
   start: number;
@@ -88,7 +137,7 @@ interface Span {
 function assignmentSpans(text: string, key: string): Span[] {
   const scanned = text.replace(/\r\n/g, ' \n').replace(/\r/g, '\n');
   const spans: Span[] = [];
-  for (const match of scanned.matchAll(DOTENV_LINE)) {
+  for (const match of dotenvAssignments(scanned)) {
     if (match[1] !== key) continue;
     const keyAt = match.index + match[0].indexOf(key);
     // The pattern's tail (`\s*(?:#.*)?`) runs on over blank lines and the comment line after the setting, so the span

@@ -4,8 +4,9 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { makeMockCliContext } from './__mocks__/makeMockCliContext.mock';
 import { createRequire } from 'node:module';
+import { dotenvMatchesOracle, makeDotenvTexts, summariseMatches } from './__mocks__/dotenvLineProbe.mock';
 import { makeMockOddFolder } from './__mocks__/makeMockOddFolder.mock';
-import { DOTENV_LINE, effectiveEnv, formatValue, readableByOthers, readEnvFile, retiredEnvFile, removeLine, resolveEnvFilePath, upsertLine, writeFileAtomic } from './env-file';
+import { DOTENV_LINE, dotenvAssignments, effectiveEnv, formatValue, readableByOthers, readEnvFile, retiredEnvFile, removeLine, resolveEnvFilePath, upsertLine, writeFileAtomic } from './env-file';
 
 describe('resolveEnvFilePath', () => {
   it('should use ./.env against cwd when no flag or variable is given', () => {
@@ -90,6 +91,25 @@ describe('formatValue', () => {
   });
 });
 
+describe('readEnvFile', () => {
+  it('should give the new values when the file changes to text of the same length after a read', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'PORT=1\n');
+    readEnvFile(context.envFile);
+    fs.writeFileSync(context.envFile, 'PORT=2\n');
+
+    expect(readEnvFile(context.envFile).values).toEqual({ PORT: '2' });
+  });
+
+  it('should give each caller its own values when one caller changes what it was given', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'PORT=1\n');
+    readEnvFile(context.envFile).values.PORT = '9';
+
+    expect(readEnvFile(context.envFile).values).toEqual({ PORT: '1' });
+  });
+});
+
 describe('upsertLine', () => {
   it('should append the key when the text does not have it', () => {
     expect(upsertLine('A=1\n', 'B', '2')).toBe('A=1\nB=2\n');
@@ -153,6 +173,37 @@ describe('DOTENV_LINE', () => {
   });
 });
 
+describe('dotenvAssignments', () => {
+  it('should find the same assignments as dotenv\'s own pattern when the file mixes blank runs, comments, quotes and other lines', () => {
+    const differing = makeDotenvTexts(84, 3000).filter((text) => JSON.stringify(summariseMatches(dotenvAssignments(text))) !== JSON.stringify(dotenvMatchesOracle(text)));
+
+    expect(differing).toEqual([]);
+  });
+
+  it('should find the assignment after a long run of blank lines when the run is followed by one', () => {
+    expect(summariseMatches(dotenvAssignments('# c\n\n  \n\nPORT=1\n'))).toEqual([{ index: 4, text: '\n  \n\nPORT=1\n', key: 'PORT', value: '1', indices: [[4, 16], [9, 13], [14, 15]] }]);
+  });
+
+  it('should find nothing when the file holds only blank lines and lines that are not assignments', () => {
+    expect([...dotenvAssignments('\n \n!!!\n\t\n# c\n\n')]).toEqual([]);
+  });
+
+  /** One million lines each, timed on their own, so a scan whose time grows with the square of the run fails loudly. */
+  it.each([
+    ['blank lines', '\n'.repeat(1_000_000)],
+    ['blank Windows lines', '\r\n'.repeat(1_000_000)],
+    ['lines of spaces', '   \n'.repeat(1_000_000)],
+    ['blank lines after a comment', `PORT=1\n# c\n${'\n'.repeat(1_000_000)}`],
+    ['blank lines before a line that is not an assignment', `PORT=1\n# c\n${'\n'.repeat(1_000_000)}!!!\n`],
+    ['blank lines after an assignment', `PORT=1\n${'\n'.repeat(1_000_000)}`],
+  ])('should change and remove a setting quickly when the file has a long run of %s', (_shape, text) => {
+    const started = Date.now();
+    upsertLine(text, 'LOG_LEVEL', 'info');
+    removeLine(text, 'PORT');
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+});
+
 describe('removeLine', () => {
   it('should not touch a key that only shares a prefix when removing one', () => {
     expect(removeLine('PORT=1\nPORTAL=2\n', 'PORT')).toEqual({ text: 'PORTAL=2\n', removed: true });
@@ -166,6 +217,20 @@ describe('removeLine', () => {
     expect([removeLine("PORT=3000\nVERIFY_COMMANDS='echo ready\nPORT=7777\n'\n", 'VERIFY_COMMANDS'), removeLine('A=1\nPORT: 2\nexport PORT=3', 'PORT')]).toEqual([
       { text: 'PORT=3000\n', removed: true },
       { text: 'A=1\n', removed: true },
+    ]);
+  });
+
+  it('should keep runs of blank, space-only and Windows blank lines around the setting when it removes or changes it', () => {
+    expect([
+      removeLine('# c\n\n \n\t\nPORT=1\n\n\n', 'PORT'),
+      removeLine('# c\r\n\r\n\r\nPORT=1\r\n\r\n', 'PORT'),
+      upsertLine('# c\n\n   \n!!!\n\n', 'PORT', '9'),
+      upsertLine('\n\n\nPORT=1\n   \n# c\n\n', 'PORT', '9'),
+    ]).toEqual([
+      { text: '# c\n\n \n\t\n\n\n', removed: true },
+      { text: '# c\r\n\r\n\r\n\r\n', removed: true },
+      '# c\n\n   \n!!!\n\nPORT=9\n',
+      '\n\n\nPORT=9\n   \n# c\n\n',
     ]);
   });
 
