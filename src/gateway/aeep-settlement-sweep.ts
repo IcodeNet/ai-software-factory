@@ -10,7 +10,7 @@ export type AeepSettlementSweepLedger = Pick<SqliteJobLedger, 'listAeepRepairJob
 
 /** Logged when every settlement read in a run had no evidence: often a lasting repository mismatch, not a passing outage. */
 export const AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING =
-  'AEEP settlement sweep read no held head this run; check that the repository setting matches the code host\'s spelling, letter case included, and that the repository was not renamed or transferred';
+  'AEEP settlement sweep read no held head this run; check that the repository setting matches the code host\'s spelling, letter case included, and that the repository was not renamed or transferred. A code host that was unavailable for the whole run, or a head with a full page of pull requests, gives the same warning';
 
 /** What one sweep did. Ids are job ids, never request text. `deferred` counts held keys left for the next sweep by the cap. */
 export type AeepSettlementSweepResult =
@@ -71,21 +71,22 @@ export function createAeepSettlementSweep(deps: AeepSettlementSweepDeps): { run(
   // In memory only: after a restart every key is read again in age order, which is safe and rotates from there.
   const lastRead = new Map<string, number>();
   let reads = 0;
-  // How many heads the current run has read, whatever the answer, so the warning below compares against every read.
-  let readThisRun = 0;
 
-  const sweep = async (signal: AbortSignal): Promise<AeepSettlementSweepResult> => {
+  // `read` counts the heads this run read, whatever the answer, so the no-evidence warning compares against every read.
+  const sweep = async (signal: AbortSignal): Promise<{ outcome: AeepSettlementSweepResult; read: number }> => {
     let held: HeldKey[];
-    try { held = heldKeys(deps.ledger, deps.nowMs()); } catch { return { kind: 'ledger-unreadable' }; }
+    try { held = heldKeys(deps.ledger, deps.nowMs()); } catch { return { outcome: { kind: 'ledger-unreadable' }, read: 0 }; }
     const stillHeld = new Set(held.map(h => h.key));
+    // A key that leaves the held set (a close claim opens on it) and comes back counts as never read, so it is read first.
     for (const key of lastRead.keys()) if (!stillHeld.has(key)) lastRead.delete(key);
     held.sort(byTurn(lastRead));
     const result = { kind: 'swept' as const, settled: [] as Array<{ jobId: string; outcome: AeepSettlementOutcome }>,
       refused: [] as Array<{ jobId: string; reason: AeepSettlementRefusal }>, contradicted: [] as string[], failed: [] as string[], deferred: Math.max(0, held.length - max) };
+    let read = 0;
     for (const { key, jobId } of held.slice(0, max)) {
       if (signal.aborted) break;
       lastRead.set(key, ++reads);
-      readThisRun += 1;
+      read += 1;
       try {
         const answer = await settleHeadFromObserver(deps.ledger, deps.settlement, key, deps.nowMs, deps.logger, signal);
         if (answer.kind === 'settled') result.settled.push({ jobId, outcome: answer.outcome });
@@ -93,25 +94,25 @@ export function createAeepSettlementSweep(deps: AeepSettlementSweepDeps): { run(
         else if (answer.kind === 'contradicts-settlement') result.contradicted.push(jobId);
       } catch { result.failed.push(jobId); }
     }
-    return result;
+    return { outcome: result, read };
   };
 
   return { async run() {
     if (running) return { kind: 'busy' };
     running = true;
-    readThisRun = 0;
     const controller = new AbortController();
     let timer: { cancel(): void } | undefined;
     try {
       const timeout = new Promise<'timeout'>(resolve => { timer = deps.after(AEEP_PR_REPAIR_RUN_TIMEOUT_MS, () => resolve('timeout')); });
-      const outcome = await Promise.race([sweep(controller.signal), timeout]);
-      if (outcome === 'timeout') { controller.abort(); deps.logger.warn({}, 'AEEP settlement sweep timed out; the holds it had not read stay in place'); return { kind: 'timeout' }; }
+      const ran = await Promise.race([sweep(controller.signal), timeout]);
+      if (ran === 'timeout') { controller.abort(); deps.logger.warn({}, 'AEEP settlement sweep timed out; the holds it had not read stay in place'); return { kind: 'timeout' }; }
+      const { outcome, read } = ran;
       if (outcome.kind === 'ledger-unreadable') deps.logger.warn({}, 'AEEP settlement sweep could not read the ledger, so it settled nothing this run');
       if (outcome.kind === 'swept') {
         if (outcome.failed.length > 0) deps.logger.warn({ failed: outcome.failed }, 'AEEP settlement sweep could not write some settlements; those holds stay in place');
         const noEvidence = outcome.refused.filter(r => r.reason === 'no-evidence').length;
-        if (readThisRun > 0 && noEvidence === readThisRun)
-          deps.logger.warn({ read: readThisRun, repository: deps.settlement.repository }, AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING);
+        if (read > 0 && noEvidence === read)
+          deps.logger.warn({ read, repository: deps.settlement.repository }, AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING);
         if (outcome.deferred > 0) deps.logger.warn({ deferred: outcome.deferred, maxPerRun: max }, 'AEEP settlement sweep left some held keys for later runs, least recently read first');
         if (outcome.settled.length > 0) deps.logger.info?.({ settled: outcome.settled }, 'AEEP settlement sweep settled reassignment holds from the code host');
       }

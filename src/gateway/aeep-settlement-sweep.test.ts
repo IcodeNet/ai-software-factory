@@ -237,7 +237,22 @@ describe('AEEP settlement sweep: a run with no evidence at all (issue #128)', ()
       const warn = vi.fn();
       await sweepOver(ledger, listing('unreadable'), AFTER, { warn }).run();
       expect(warn).toHaveBeenCalledWith({ read: 2, repository: 'example/widgets' }, AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING);
-      expect(AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING).toBe('AEEP settlement sweep read no held head this run; check that the repository setting matches the code host\'s spelling, letter case included, and that the repository was not renamed or transferred');
+      expect(AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING).toBe('AEEP settlement sweep read no held head this run; check that the repository setting matches the code host\'s spelling, letter case included, and that the repository was not renamed or transferred. A code host that was unavailable for the whole run, or a head with a full page of pull requests, gives the same warning');
+    } finally { ledger.close(); }
+  });
+
+  it('should warn again on every later run while the mismatch lasts', async () => {
+    const { ledger } = makeHeldLedger();
+    try {
+      const warn = vi.fn();
+      const sweep = sweepOver(ledger, listing('unreadable'), AFTER, { warn });
+      await sweep.run();
+      await sweep.run();
+      await sweep.run();
+      expect(warn.mock.calls.filter(call => call[1] === AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING)).toEqual([
+        [{ read: 1, repository: 'example/widgets' }, AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING],
+        [{ read: 1, repository: 'example/widgets' }, AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING],
+        [{ read: 1, repository: 'example/widgets' }, AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING]]);
     } finally { ledger.close(); }
   });
 
@@ -293,6 +308,26 @@ describe('AEEP settlement sweep: the cap and the order', () => {
       expect(second).toMatchObject({ kind: 'swept', settled: [{ jobId: 'job-11', outcome: 'did-not-land' }], deferred: 1 });
       expect(ledger.statusAeepDispatch('job-11')?.revokedEffect).toBe('did-not-land');
       expect(ledger.statusAeepDispatch('job-1')?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+
+  it('should read a key first again when it left the held set for a run and came back, as if never read', async () => {
+    const { ledger, keys } = makeManyHeldLedger(3);
+    try {
+      const head = (n: number) => `refs/heads/aeep/${keys[n - 1]}`;
+      // Stands in for a close claim that is open on key 1 during the second run only.
+      const hidden = new Set<string>();
+      const leaving = { listAeepRepairJobs: () => ledger.listAeepRepairJobs().filter(job => !hidden.has(job.key)),
+        lookupAeepDispatch: (key: string) => ledger.lookupAeepDispatch(key), readAeepEffect: (key: string) => ledger.readAeepEffect(key),
+        settleAeepEffect: ledger.settleAeepEffect.bind(ledger) };
+      const list = listing([{ number: 8, open: false }]);
+      const sweep = sweepOver(leaving, list, AFTER, { maxPerRun: 1 });
+      await sweep.run();
+      hidden.add(keys[0] ?? '');
+      await sweep.run();
+      hidden.clear();
+      await sweep.run();
+      expect(list.mock.calls.map(call => call[1])).toEqual([head(1), head(2), head(1)]);
     } finally { ledger.close(); }
   });
 

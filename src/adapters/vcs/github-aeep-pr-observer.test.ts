@@ -268,6 +268,12 @@ describe('Pinned provider settlement read (issue #105)', () => {
     expect(runner).toHaveBeenCalledTimes(1);
   });
 
+  it('should be unreadable when the repository read answers more than a million characters, even with a matching body', async () => {
+    const runner = host(response([]), { exitCode: 0, stdout: JSON.stringify({ id: 123, full_name: 'example/widgets' }) + ' '.repeat(1_000_000), stderr: '' });
+    expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toBe('unreadable');
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
   it('should be unreadable when a listed pull request targets another repository', async () => {
     const runner = host(response([{ ...pr, state: 'closed', base: { ...pr.base, repo: { id: 999, full_name: 'other/widgets' } } }]));
     expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toBe('unreadable');
