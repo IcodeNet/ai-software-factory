@@ -40,9 +40,14 @@ describe('gateway: the inbound AEEP route\'s server timeouts', () => {
   const source = readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
 
   it('should apply the timeouts to the listening server only when the AEEP composition is on', () => {
-    const line = "if (aeep.status === 'on') limitAeepInboundServerTimes(server);";
-    expect(source.split(line).length - 1).toBe(1);
+    // Anchored to the start of a line (after indentation), so a commented-out copy does not count.
+    const line = /^[ \t]*if \(aeep\.status === 'on'\) limitAeepInboundServerTimes\(server\);/gm;
+    const found = [...source.matchAll(line)];
+    expect(found).toHaveLength(1);
     expect(source.match(/limitAeepInboundServerTimes\(/g)).toHaveLength(1);
-    expect(source.indexOf(line)).toBeGreaterThan(source.indexOf('const server = app.listen('));
+    // The server must be found first, or the order check below would compare against -1 and check nothing.
+    const listen = source.indexOf('const server = app.listen(');
+    expect(listen).toBeGreaterThanOrEqual(0);
+    expect(found[0]?.index).toBeGreaterThan(listen);
   });
 });

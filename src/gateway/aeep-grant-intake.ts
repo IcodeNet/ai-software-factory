@@ -55,8 +55,9 @@ const nodePublicKeyExport: unknown = Object.getPrototypeOf(generateKeyPairSync('
  * `export` can be faked (an object made from `KeyObject.prototype`, a proxy, a key with its own `type` or `export`, or
  * a subclass that overrides them), so the check asks Node whether this is a real key object, refuses proxies, reads
  * the key's type with Node's own getter, and exports the key with Node's own method as a JWK (JSON Web Key): `kty`
- * 'OKP' (octet key pair, the JWK key type for Ed25519 and X25519 keys) with `crv` 'Ed25519' is an Ed25519 key, and no `d` field means it holds no private part. Anything that throws
- * on the way (a DSA key, for example, cannot be exported as a JWK) counts as no. */
+ * 'OKP' (octet key pair, the JWK key type for Ed25519 and X25519 keys) with `crv` 'Ed25519' is an Ed25519 key, and
+ * no `d` field means it holds no private part. Anything that throws on the way (a DSA key, for example, cannot be
+ * exported as a JWK) counts as no. */
 function isEd25519PublicKey(key: unknown): boolean {
   try {
     if (!types.isKeyObject(key) || types.isProxy(key)) return false;
