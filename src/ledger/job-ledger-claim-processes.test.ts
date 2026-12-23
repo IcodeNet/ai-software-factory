@@ -24,7 +24,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 interface Child { process: ChildProcessWithoutNullStreams; lines: string[]; waitFor(line: (text: string) => boolean): Promise<string>; send(): void; exited: Promise<number | null> }
 
-function start(mode: 'claim' | 'hold' | 'start' | 'revoke', db: string, pr: number | string, key = KEY, env: Record<string, string> = {}): Child {
+function start(mode: 'claim' | 'hold' | 'start' | 'revoke' | 'settle' | 'bind', db: string, pr: number | string, key = KEY, env: Record<string, string> = {}): Child {
   const child = spawn(process.execPath, ['--import', 'tsx', CHILD, mode, db, key, String(pr), String(NOW_MS)], { cwd: ROOT, stdio: 'pipe', env: { ...process.env, ...env } });
   const lines: string[] = [];
   const waiters: Array<{ match: (text: string) => boolean; resolve: (text: string) => void; reject: (error: Error) => void }> = [];
@@ -128,6 +128,53 @@ describe('AEEP pull-request effect start across real processes', () => {
       const answer = JSON.parse(await starter.waitFor(l => l.startsWith('{'))) as unknown;
       expect(answer).toEqual({ answer: 'fenced' });
       expect(await Promise.all([starter.exited, revoker.exited])).toEqual([0, 0]);
+    } finally {
+      for (const child of children) child.process.kill();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+/**
+ * `settleAeepEffect` must take the write lock before it reads (issue #105). Here the observer binds a pull request to the
+ * held key in a second process while holding the lock, racing a settlement from an observer read that found nothing.
+ * With the immediate lock the settling process waits, then sees the binding and refuses as `bound`, so a hold is never
+ * settled as "did not land" for a key that has a bound pull request. With a deferred transaction it reads the key as
+ * unbound and then fails at its first write with "database is locked".
+ */
+describe('AEEP hold settlement across real processes', () => {
+  it('should wait for the write lock and refuse as bound, not throw, when another process binds the key', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-settle-procs-'));
+    const db = path.join(dir, 'ledger.db');
+    const children: Child[] = [];
+    try {
+      const setup = new SqliteJobLedger(db, { newId: () => 'job-1' });
+      setup.reserveAeepDispatch({ taskId: 'process-task', fence: 1, payloadSha256: 'a'.repeat(64), key: KEY });
+      const intent = { dispatchKey: KEY, payloadSha256: 'a'.repeat(64), jobId: 'job-1', repository: 'example/widgets', baseSha: 'b'.repeat(40), headSha: 'c'.repeat(40) };
+      expect(setup.startAeepPrEffect(intent, 'process-task', 1, START_MS)).toBe('started');
+      setup.endAeepPrEffect(KEY, START_MS + 1_000, 'revoked');
+      expect(setup.revokeAeepFence('process-task', 1, 'nonce-1', START_MS + 1_000).effect).toBe('effect-may-be-in-flight');
+      setup.close();
+
+      const settler = start('settle', db, '_');
+      children.push(settler);
+      await settler.waitFor(l => l === 'ready');
+      const binder = start('bind', db, 7);
+      children.push(binder);
+      await binder.waitFor(l => l === 'locked');
+
+      settler.send();
+      await settler.waitFor(l => l === 'calling');
+      await new Promise(resolve => setTimeout(resolve, 500));
+      binder.send();
+      await binder.waitFor(l => l === 'committed');
+
+      const answer = JSON.parse(await settler.waitFor(l => l.startsWith('{'))) as unknown;
+      expect(answer).toEqual({ kind: 'refused', reason: 'bound' });
+      expect(await Promise.all([settler.exited, binder.exited])).toEqual([0, 0]);
+      const check = new SqliteJobLedger(db);
+      expect(check.readAeepSettlement(KEY)).toBeUndefined();
+      check.close();
     } finally {
       for (const child of children) child.process.kill();
       fs.rmSync(dir, { recursive: true, force: true });

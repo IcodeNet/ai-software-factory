@@ -59,6 +59,12 @@ describe('definitionToSettings', () => {
     expect(config.COST_LIMIT).toBe(12.5);
   });
 
+  it('should give scorer settings loadConfig accepts when the definition names scorers', () => {
+    const config = loadConfig({ WEBHOOK_SECRET: 'test-webhook-value-0001', ...definitionToSettings({ schemaVersion: 1, name: 'acme-widgets', scorers: { enabled: ['verify-first-try', 'change-size'], sampleRate: 0.25, threshold: 0.75 } }) });
+
+    expect({ enabled: config.SCORERS_ENABLED, rate: config.SCORERS_SAMPLE_RATE, threshold: config.SCORERS_THRESHOLD }).toEqual({ enabled: ['verify-first-try', 'change-size'], rate: 0.25, threshold: 0.75 });
+  });
+
   it('should leave the hook off when protectedPaths is empty', () => {
     expect(definitionToSettings({ schemaVersion: 1, name: 'acme-widgets', limits: { protectedPaths: [] } })).toEqual({ HOOK_PROTECTED_PATHS: '' });
   });

@@ -69,6 +69,19 @@ describe('readEvidence', () => {
     expect({ notes: evidence.notes.length, tables }).toEqual({ notes: 2, tables: [] });
   });
 
+  it('should read a WAL database in place when the gateway has it open, as the timed report does', () => {
+    const file = tempDb();
+    const gateway = new SqliteJobLedger(file, { journalMode: 'WAL', now: () => new Date('2026-12-10T00:00:00.000Z'), newId: () => 'job-a' });
+    gateway.recordFinished('ACME-1', { source: 'file', summary: 'Acme widget', payload: {} }, 'quarantined', 'held (AGENT_TIMED_OUT): agent run timed out');
+    const copies = vi.spyOn(fs, 'mkdtempSync');
+
+    const evidence = readEvidence(file, '2026-12-01T00:00:00.000Z', '2026-12-15T00:00:00.000Z');
+    copies.mockRestore();
+    gateway.close();
+
+    expect({ jobs: evidence.jobs.map((job) => job.id), copies: copies.mock.calls.length }).toEqual({ jobs: ['job-a'], copies: 0 });
+  });
+
   it('should leave no -wal or -shm file next to a WAL database when the gateway is stopped', () => {
     const file = tempDb();
     new SqliteJobLedger(file, { journalMode: 'WAL' }).close();

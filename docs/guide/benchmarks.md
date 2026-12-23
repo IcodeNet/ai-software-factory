@@ -40,6 +40,15 @@ MAX_ATTEMPTS=1  3/5             1          18     4         0                   
 - **STOPPED FOR A PERSON**: tickets that waited at a human gate or ended blocked, so a person must act: a change-risk hold, a hook that blocked, or a setup check that failed.
 - **COST**: from the price list in `COST_PRICING_PATH`. The example list prices the offline model at 0 in XTS, a test currency code that is not real money.
 
+With run-level scorers on (`--overlay 'SCORERS_ENABLED=verify-first-try,attempts-used'`, or `scorers` in a definition; see [ADR 0138](../decisions/0138-run-level-scorers.md)), a line per setup says how many of its runs each check graded and passed:
+
+```
+Run checks (scorers, ADR 0138): runs each scorer graded, and how many passed (scored at or above SCORERS_THRESHOLD).
+  SCORERS_ENABLED=verify-first-try,attempts-used: verify-first-try passed 1 of 4, attempts-used passed 4 of 5
+```
+
+`verify-first-try` means verify (tests, build and review) passed on the first attempt; `attempts-used` passes a run that left attempts to spare. The benchmark grades every run, whatever `SCORERS_SAMPLE_RATE` says (unless it is 0). In the saved report each row has `scorers` and each ticket has `scores`.
+
 A `failed` ticket shows like this under the table:
 
 ```
