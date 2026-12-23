@@ -188,7 +188,7 @@ export function validateValue(name: string, value: string): string | undefined {
  *   `#` is hidden. Any other value can hold several addresses (a command, a list): an address starts at a scheme or
  *   `//` anywhere in a piece (`--url=https://…`, `"https://…"`), or at `/\`, `\/` or `\\`, which a browser reads as
  *   `//`, but not at the slashes after a drive letter (`--dir=C:\\work\\a?b`), and its query and fragment are hidden up to the next address that has a host and stands at the start of a piece or behind a flag or a quote; that next address has its
- *   path hidden too when the query or fragment before it holds text, and so does every address after it. When
+ *   path hidden too when the query or fragment before it holds text (a list separator after a bare `?` or `#` counts), and so does every address after it. When
  *   `new URL()` cannot read it, everything after its first `?` or `#` is hidden. After a `jdbc:sqlserver:`, `jdbc:jtds:sqlserver:` or
  *   `mssql:` scheme, everything after the first `;` is hidden too (`;password=…`).
  */
@@ -392,9 +392,11 @@ function markPieces(value: string, mark: Mark): void {
     let next = -1;
     for (; end < parts.length; end += 2) {
       const piece = parts[end] ?? '';
+      // The separator counts as query text, as `new URL()` reads it: `?; https://…` is a filled query, not a bare `?`.
+      tail = readTail(tail, parts[end - 1] ?? '');
       next = addressStart(piece);
       if (next !== -1 && startsNewAddress(tail, piece, next, parts[end - 2] ?? '')) break;
-      tail = readTail(readTail(tail, parts[end - 1] ?? ''), piece);
+      tail = readTail(tail, piece);
       next = -1;
     }
     const from = (offsets[index] ?? 0) + start;
