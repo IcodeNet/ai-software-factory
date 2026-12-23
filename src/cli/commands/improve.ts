@@ -56,13 +56,13 @@ function definitionPath(context: CliContext, env: Record<string, string | undefi
  * Reads failed and held runs and lesson outcomes, groups repeated causes and proposes changes to factory.json. A dry
  * run by default; with --open-pr it opens one pull request that changes only the definition file, and never merges.
  */
-export async function improveProposeCommand(context: CliContext, options: { days?: string | undefined; openPr: boolean }, deps: ImproveDeps = DEFAULT_DEPS): Promise<CommandResult<ImproveData>> {
+export async function improveProposeCommand(context: CliContext, options: { days?: string | undefined; openPr: boolean; database?: string }, deps: ImproveDeps = DEFAULT_DEPS): Promise<CommandResult<ImproveData>> {
   const days = parseDays(options.days);
   const env = contextEnv(context);
   const to = deps.now();
   const from = new Date(to.getTime() - days * DAY_MS);
-  // The gateway resolves a relative path from the package folder, where `npm start` runs it.
-  const database = path.resolve(FACTORY_CHECKOUT_PATH, env.SQLITE_DB_PATH ?? './data/factory-memory.db');
+  // The gateway's timer passes the file it has open; typed, a relative path resolves from the package folder, where `npm start` runs the gateway.
+  const database = options.database ?? path.resolve(FACTORY_CHECKOUT_PATH, env.SQLITE_DB_PATH ?? './data/factory-memory.db');
   let evidence: Evidence = { jobs: [], lessons: [], notes: [] };
   let fileProblem: Problem | undefined;
   try {

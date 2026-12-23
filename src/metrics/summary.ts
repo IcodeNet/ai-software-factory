@@ -4,6 +4,7 @@ import { isDeliveredJob } from '../gateway/job-result';
 import { JOB_STATES, type JobState, type WindowJob } from '../ledger/job-ledger';
 import { RESUME_SOURCE } from '../ledger/resumed-run';
 import { eventIdOf, type RunEvent } from '../ports/run-event';
+import { runScoresSchema, type ScorerTally, tallyScores } from '../scorers/scorers';
 
 export const DEFAULT_METRIC_DAYS = 30;
 export const MAX_METRIC_DAYS = 365;
@@ -72,6 +73,8 @@ export interface MetricsSummary {
   autonomy: { finished: number; handsOff: number; rate: number | null } | null;
   /** How often a person stepped in, by kind; null when its source is off or not stored. */
   interventions: { gateDecisions: number | null; steers: number | null; quarantines: number | null; resumes: number | null; resends: number | null };
+  /** Per run-level scorer (ADR 0138), how many finished runs it graded and passed; empty when no scorer is enabled. */
+  scorers: ScorerTally[];
   /** Plain lines saying why `partial` is true and what that does to the figures; empty when it is false. */
   partialBecause: string[];
   /** Why a figure is null or partial, keyed by its path in this object. */
@@ -301,6 +304,10 @@ export function summariseMetrics(input: MetricsInput): MetricsSummary {
       resumes: input.jobs?.filter((job) => job.source === RESUME_SOURCE).length ?? null,
       resends: input.jobs === undefined ? null : resendsOf(input.jobs),
     },
+    scorers: tallyScores([...runs.values()].flatMap((events) => {
+      const scores = runScoresSchema.safeParse(events.find((event) => event.type === 'run.finished')?.payload.scores);
+      return scores.success ? scores.data : [];
+    })),
     partialBecause,
     reasons,
   };

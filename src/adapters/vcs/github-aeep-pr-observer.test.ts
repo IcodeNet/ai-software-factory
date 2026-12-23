@@ -3,7 +3,7 @@ import { AeepPrBinding } from '../../gateway/aeep-pr-binding';
 import { parseAeepDispatch } from '../../gateway/aeep-receipt';
 import { SqliteJobLedger } from '../../ledger/job-ledger';
 import { describe, expect, it, vi } from 'vitest';
-import { createGitHubAeepPrObserver } from './github-aeep-pr-observer';
+import { createGitHubAeepPrObserver, createGitHubAeepSettlementObserver } from './github-aeep-pr-observer';
 import type { CommandRunner } from '../../lib/run-command';
 
 const settings = { repository: 'example/widgets', repositoryId: 123, gatewayAuthorId: 9001, baseBranch: 'main', trustedDirectory: '/trusted',
@@ -200,4 +200,43 @@ it('should leave the job unbound when the observed pull request is not the gatew
     runner.mockResolvedValueOnce(response([genuine]));
     expect(await binding.reconcile(dispatch, 'job-1', pr.head.sha)).toBe('bound');
   } finally { ledger.close(); }
+});
+
+describe('Pinned provider settlement read (issue #105)', () => {
+  it('should list every pull request on the exact head in any state, by any author, with isolated credentials', async () => {
+    const runner = vi.fn<CommandRunner>().mockResolvedValue(response([pr, { ...pr, number: 13, state: 'closed', user: { id: 7, type: 'User' } }]));
+    const observer = createGitHubAeepSettlementObserver(settings, runner, { PATH: '/bin', HOME: '/trusted', GH_TOKEN: 'ambient' });
+    expect(await observer.listForSettlement(settings.repository, ref)).toEqual([{ number: 12, open: true }, { number: 13, open: false }]);
+    expect(runner).toHaveBeenCalledWith('gh', ['api', '--hostname', 'github.com', '--method', 'GET',
+      'repos/example/widgets/pulls?state=all&per_page=10&head=example%3Aaeep%2F' + 'a'.repeat(64)],
+      { cwd: '/trusted', timeoutMs: 1000, env: { PATH: '/bin', HOME: '/trusted', GH_TOKEN: 'fixture-only',
+        GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } });
+  });
+
+  it('should answer an empty list only when the code host listed none', async () => {
+    const runner = vi.fn<CommandRunner>().mockResolvedValue(response([]));
+    expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toEqual([]);
+  });
+
+  it('should be unreadable for another repository or ref, a failed call, a full page, bad JSON or an entry that does not parse', async () => {
+    const runner = vi.fn<CommandRunner>().mockResolvedValue(response([pr]));
+    const observer = createGitHubAeepSettlementObserver(settings, runner);
+    expect(await observer.listForSettlement('other/widgets', ref)).toBe('unreadable');
+    expect(await observer.listForSettlement(settings.repository, 'refs/heads/main')).toBe('unreadable');
+    expect(runner).not.toHaveBeenCalled();
+    runner.mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'error' });
+    expect(await observer.listForSettlement(settings.repository, ref)).toBe('unreadable');
+    runner.mockResolvedValueOnce(response(Array.from({ length: 10 }, (_, i) => ({ ...pr, number: i + 1 }))));
+    expect(await observer.listForSettlement(settings.repository, ref)).toBe('unreadable');
+    runner.mockResolvedValueOnce({ exitCode: 0, stdout: 'not json', stderr: '' });
+    expect(await observer.listForSettlement(settings.repository, ref)).toBe('unreadable');
+    runner.mockResolvedValueOnce(response([{ ...pr, state: 'merged' }]));
+    expect(await observer.listForSettlement(settings.repository, ref)).toBe('unreadable');
+    runner.mockRejectedValueOnce(new Error('timeout'));
+    expect(await observer.listForSettlement(settings.repository, ref)).toBe('unreadable');
+  });
+
+  it('should refuse the same invalid configuration as the observer', () => {
+    expect(() => createGitHubAeepSettlementObserver({ ...settings, token: ' ' }, vi.fn<CommandRunner>())).toThrow('Invalid PR observation configuration');
+  });
 });

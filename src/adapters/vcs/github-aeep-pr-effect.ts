@@ -39,6 +39,10 @@ export function aeepPrMarker(intent: Pick<AeepPrIntent, 'dispatchKey' | 'payload
  * stray draft. The gateway checks authority and the fence before each call, so this adapter holds no decision logic.
  * Nothing mounts it unless the switch `AEEP_PR_GATEWAY_ENABLED` is on.
  */
+/** The longest one code-host call may run. A call started before the deadline may outlive it by at most this much, so
+ * the settlement quiet period (`AEEP_SETTLEMENT_QUIET_MS`) must stay well above it; a test pins that. */
+export const AEEP_EFFECT_MAX_CALL_TIMEOUT_MS = 30_000;
+
 export function createGitHubAeepPrEffect(settings: GitHubAeepEffectSettings, runner: CommandRunner,
   env: NodeJS.ProcessEnv = process.env): AeepEffectPort {
   if (!slug.test(settings.repository) || settings.repository.split('/').some(s => s === '.' || s === '..') ||
@@ -46,7 +50,7 @@ export function createGitHubAeepPrEffect(settings: GitHubAeepEffectSettings, run
       typeof settings.baseBranch !== 'string' || !/^[A-Za-z0-9_./-]{1,255}$/.test(settings.baseBranch) ||
       settings.baseBranch.includes('..') || !path.isAbsolute(settings.trustedDirectory) ||
       typeof settings.token !== 'string' || !settings.token.trim() ||
-      !Number.isSafeInteger(settings.timeoutMs) || settings.timeoutMs < 1 || settings.timeoutMs > 30_000)
+      !Number.isSafeInteger(settings.timeoutMs) || settings.timeoutMs < 1 || settings.timeoutMs > AEEP_EFFECT_MAX_CALL_TIMEOUT_MS)
     throw new Error('Invalid PR effect configuration');
   const scope = Object.freeze({ ...settings });
   const childEnv = Object.freeze({ ...cliEnv({ provider: 'github', token: scope.token }, env),

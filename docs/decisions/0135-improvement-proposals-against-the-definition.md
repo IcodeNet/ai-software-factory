@@ -30,8 +30,8 @@ Other software factory platforms open "self-improvement" pull requests against t
 
 ## Not covered (part 2)
 
-- Running it on a timer, or from the gateway after a run is held.
-- A model for `UNCLASSIFIED` causes, and changes to personas or workflows.
+- Running it on a timer: done in part 2a (amendment below). Running it from the gateway right after a run is held is still not covered.
+- A model for `UNCLASSIFIED` causes, and changes to personas or workflows: part 2b.
 - Linking the pull request back from the runs (a comment on the quarantine branch or ticket).
 
 ## Proved by running it
@@ -45,6 +45,24 @@ Other software factory platforms open "self-improvement" pull requests against t
 - A run of `npm run factory -- improve propose` against a seeded SQLite file printed the report with the proposed change and listed a single held ticket (whose reason held an instruction) as rare, without its text.
 - `--open-pr` with real git against a local bare repository and a stand-in `gh` on `PATH`: the branch `factory-improve/<hash>` reached the remote holding only the changed `factory.json` (`timeoutMs` 1800000), the stand-in received the title and body, and the worktree and local branch were removed. With a stand-in `gh` that lists the open pull request and refuses a second one, a second run reported "already proposed" and pushed nothing; after the pull request was closed, a third run refused the leftover branch; after the branch was deleted on the remote, a fourth run opened a new pull request. A `FACTORY_DEFINITION` reached through a link into a second repository was refused. Not run against a real code host, and the Azure Repos lookup was not run at all.
 
+## Amendment (2026-12-16): part 2a, the report on a gateway timer
+
+1. **Off by default.** `IMPROVE_PROPOSE_HOURS` (default `0`, off; at most `168`, a week) runs the same report inside the gateway every that many hours, over the default 30-day window. The first run is one interval after the gateway starts, not at start, so a gateway that restarts often does not report on every restart.
+2. **The same command, in process.** The timer calls `improveProposeCommand` with the gateway's own database path (`SQLITE_DB_PATH` as the gateway opened it, resolved from its working folder). No temporary copy is made, and none is needed: the copy exists only so a stopped WAL database does not get new `-wal` and `-shm` files. (WAL, write-ahead log, is the SQLite journal mode the gateway uses by default: SQLite writes changes to a `-wal` file next to the database and keeps a shared-memory index in a `-shm` file.) While the gateway runs, its own connections hold those files open for as long as the process lives, so `readEvidence` finds the `-wal` file and reads in place; a DELETE-mode database never has them. The connection is still opened read-only, so the report adds no table or column, and it runs as the gateway's own user. Settings are read as the command reads them: the shell and `.env` as they were before the definition was layered in, so a value only `factory.json` sets is still proposed as a change to `factory.json`.
+3. **What a run does.** Every run logs one line, `timed improvement report ran`, with the run count, the repeated fault codes and the changed field names; never run text. A run whose report has problems (a bad definition, an unreadable file, no code host) logs `timed improvement report found problems` at warn with the problem lines and sends nothing. When a change is proposed:
+   - by default (a) it only sends a notice through the configured notify adapter (`NOTIFY_ADAPTER`, channel `factory-improve`, level `action_needed`) naming the change, the fault code, the ticket count and the two commands to read it and to open it as a pull request;
+   - with `IMPROVE_PROPOSE_OPEN_PR=true` (b) it opens the pull request through the same `--open-pr` path, with every rule of item 5: one branch per proposal, "already proposed" when one is open, a leftover branch refused, no force push, no merge. The notice then names the pull request. `loadConfig` refuses this setting with the timer on and `VCS_PROVIDER=none`.
+   A proposal already announced is not announced again on the next run, nor one already waiting in an open pull request. That memory is in the process only, so a restart can send one repeat notice.
+4. **Same safety as a timer purge.** The timer is unref'd: Node does not count it as work still to do, so the timer alone never keeps the gateway process running. A run that throws is logged at warn as `timed improvement report failed` and the next run still happens (`startPurgeTimer`, which now also catches a rejected promise). A run still going when the next is due is skipped, not overlapped. On shutdown the timer stops and the gateway waits, up to `SHUTDOWN_TIMEOUT_MS`, for a run in progress, so a pull request's worktree is removed before the process exits.
+5. **Notice text follows item 6.** It holds only factory-made values: setting names, numbers, fault codes and the pull request reference.
+6. **A proposal's worktree cannot clash with a ticket's.** With `IMPROVE_PROPOSE_OPEN_PR=true` the timer makes a git worktree in the factory's repository while tickets may be running there too. A git worktree is a second working folder of the same repository, with its own checked-out branch and its own index (git's list of staged changes). The two never share one:
+   - **Folder.** The proposal's worktree is a new, empty temporary folder (`factory-proposal-` and a random suffix under the system temporary folder). A ticket's worktree is a folder named after the ticket inside the repository (`.scion/agents/<ticket>`, `workspacePathFor` in `src/adapters/agent/workspace-path.ts`).
+   - **Branch.** The proposal's branch is `factory-improve/<hash>`. A ticket's branches are `ai-factory/<ticket>` and `quarantine/<ticket>` (`branchNames` in `src/workflows/ticket-to-pr.ts`). Git refuses to check out one branch in two worktrees, and no name can match.
+   - **Tidying.** Each worktree is made after `git worktree prune`, which removes only entries whose folder no longer exists. Git marks a worktree as locked while it is being added, so a prune started by a ticket at that moment leaves the proposal's entry alone, and the other way round.
+   - **The main checkout.** The proposal never writes to the repository's main checkout or its index. It changes only `factory.json` inside its own worktree, and the worktree and its local branch are removed when the run ends (item 5 of the decision).
+
+Proved by: `src/improve/timer.test.ts` with fake timers, a fake report and a fake notify adapter (the summary line, one notice per new proposal, none for an already-open pull request, problems at warn, a skipped overlapping run, no run at start, a thrown run logged, stop waiting for a run in progress); `src/lib/purge-timer.test.ts` (a rejected promise logged); `src/improve/evidence.test.ts` (a WAL database held open by another connection is read in place with no copy made); `src/config/env.test.ts` (the defaults, the cap, the code host rule); `src/cli/commands/improve.test.ts` (the database the gateway passes is the one read). Not run inside a live gateway for a full interval.
+
 ## Where it lives in code
 
 - `src/improve/evidence.ts`: `readEvidence`, the read-only SQLite reader.
@@ -52,4 +70,5 @@ Other software factory platforms open "self-improvement" pull requests against t
 - `src/improve/open-pr.ts`: `openProposalPr`, `gitProposalVcs`.
 - `src/vcs/pull-request.ts`: `createOpenPullRequestFinder`.
 - `src/cli/commands/improve.ts`: the command, its report and the pull request body.
+- `src/improve/timer.ts`: `startImproveTimer`, `createImproveTick` (part 2a); wired in `src/gateway/index.ts`.
 - `src/fault/taxonomy.ts`: `faultForCode`.
