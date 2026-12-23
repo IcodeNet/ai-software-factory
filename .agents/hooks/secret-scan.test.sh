@@ -84,6 +84,15 @@ check 0 'npmAuthToken: "${NPM_TOKEN}"' 'a Yarn npmAuthToken line that reads an e
 yarn_path='config.npm.token'
 check 0 "  const yarn = { npmAuthToken: $yarn_path };" 'an npmAuthToken code path passes in a .ts file'
 
+# Yarn's npmAuthIdent is a base64 user:password (its form of npm's _auth): a letter comes before `Auth`, so it is listed on its own.
+ident_value="YWxpY2U6$(printf 'Tm90UmVhbDk%.0s' 1 2 3)="
+check 1 "npmAuthIdent: \"$ident_value\"" 'a quoted Yarn npmAuthIdent line is blocked' '.yarnrc.yml'
+check 1 "npmAuthIdent: $ident_value" 'an unquoted Yarn npmAuthIdent line is blocked' '.yarnrc.yml'
+check 0 'npmAuthIdent: "${NPM_AUTH_IDENT}"' 'a Yarn npmAuthIdent line that reads an environment variable passes' '.yarnrc.yml'
+check 0 'npmAuthIdent: ${NPM_AUTH_IDENT}' 'an unquoted npmAuthIdent environment variable reference passes' '.yarnrc.yml'
+ident_path='config.npm.ident'
+check 0 "  const yarn = { npmAuthIdent: $ident_path };" 'an npmAuthIdent code path passes in a .ts file'
+
 if [ "$failures" -ne 0 ]; then
   echo "secret-scan.test: $failures failed."
   exit 1
