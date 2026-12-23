@@ -135,6 +135,9 @@ export function createAeepInboundRouter(deps: AeepInboundRouterDeps): express.Ro
       let timer: ReturnType<typeof setTimeout> | undefined;
       let onAbort: (() => void) | undefined;
       let closeConnection = false;
+      /** True while the body is still being read. If the deadline answers then (it wins when the receive limit equals
+       * it, because its timer started first), the rest of the body is still owed, so the connection is closed too. */
+      let readingBody = false;
       try {
         const deadline = new Promise<Answer>((resolve) => {
           onAbort = () => resolve(answer(unavailable));
@@ -151,7 +154,9 @@ export function createAeepInboundRouter(deps: AeepInboundRouterDeps): express.Ro
             // A sender check that outlived the deadline must not let the message reach the core afterwards.
             if (controller.signal.aborted) return answer(unavailable);
             if (!allowed) return answer(unauthenticated);
+            readingBody = true;
             const read = await readBody(req, res);
+            readingBody = false;
             if (controller.signal.aborted) return answer(unavailable);
             if (!read.ok) {
               // A stalled body: close the connection after answering, so the rest of it is not waited for.
@@ -164,7 +169,7 @@ export function createAeepInboundRouter(deps: AeepInboundRouterDeps): express.Ro
         })();
         const result = await Promise.race([work, deadline]);
         if (!res.destroyed && !res.headersSent) {
-          if (closeConnection) res.set('Connection', 'close');
+          if (closeConnection || readingBody) res.set('Connection', 'close');
           res.status(result.code).json(result.reply);
         }
       } finally {
@@ -204,12 +209,15 @@ export const AEEP_INBOUND_SERVER_REQUEST_TIMEOUT_MS = 30_000;
  * answers such a request itself with 408 Request Timeout and closes the connection, so it never reaches the route (fails
  * closed). The limits cover the whole listener, so a limit already lower is kept, never raised. Node.js checks them on its
  * connection sweep (`connectionsCheckingInterval`, 30 seconds by default), so a slow caller can be cut off up to that much
- * later than the limit.
+ * later than the limit. The defaults are also the most it accepts: limits above 10 seconds for the headers or 30 seconds
+ * for the whole request (the route's own longest deadline is 30 seconds too) are refused with an error when it is called,
+ * never clamped, so a caller in code cannot in effect switch the limits off with a huge value.
  */
 export function limitAeepInboundServerTimes(server: Pick<Server, 'headersTimeout' | 'requestTimeout'>,
   limits: { headersTimeoutMs: number; requestTimeoutMs: number } = { headersTimeoutMs: AEEP_INBOUND_SERVER_HEADERS_TIMEOUT_MS, requestTimeoutMs: AEEP_INBOUND_SERVER_REQUEST_TIMEOUT_MS }): void {
   const { headersTimeoutMs, requestTimeoutMs } = limits;
-  if (!Number.isSafeInteger(headersTimeoutMs) || !Number.isSafeInteger(requestTimeoutMs) || headersTimeoutMs < 1 || headersTimeoutMs > requestTimeoutMs)
+  if (!Number.isSafeInteger(headersTimeoutMs) || !Number.isSafeInteger(requestTimeoutMs) || headersTimeoutMs < 1 || headersTimeoutMs > requestTimeoutMs
+    || headersTimeoutMs > AEEP_INBOUND_SERVER_HEADERS_TIMEOUT_MS || requestTimeoutMs > AEEP_INBOUND_SERVER_REQUEST_TIMEOUT_MS)
     throw new Error('Invalid inbound server timeouts');
   // Zero (or a value that is not a positive number) means "no limit" to Node.js, so it is replaced, never kept.
   const lower = (current: number, limit: number) => (Number.isFinite(current) && current > 0 && current < limit ? current : limit);

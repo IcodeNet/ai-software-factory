@@ -32,3 +32,17 @@ describe('gateway shutdown order', () => {
     expect(at('await otel?.close();')).toBeLessThan(at('memory.close();'));
   });
 });
+
+describe('gateway: the inbound AEEP route\'s server timeouts', () => {
+  // main() cannot be run in a unit test (see above), so this reads the source: it fails if the line that applies the
+  // receive and request timeouts is removed, applied to something other than the listening server, no longer depends
+  // on the composition being on, or moved ahead of the server being created.
+  const source = readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
+
+  it('should apply the timeouts to the listening server only when the AEEP composition is on', () => {
+    const line = "if (aeep.status === 'on') limitAeepInboundServerTimes(server);";
+    expect(source.split(line).length - 1).toBe(1);
+    expect(source.match(/limitAeepInboundServerTimes\(/g)).toHaveLength(1);
+    expect(source.indexOf(line)).toBeGreaterThan(source.indexOf('const server = app.listen('));
+  });
+});
