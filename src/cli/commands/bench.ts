@@ -21,8 +21,6 @@ export type BenchData = Partial<BenchReport> & { savedTo?: string };
 
 const GUIDE = 'docs/guide/benchmarks.md';
 
-/** Single quotes keep a path with spaces as one argument when the Fix line is pasted. */
-
 /** Built from the parsed pairs, with credentials in a URL and token-shaped values masked, so the table and saved report never hold them. */
 function overlayLabel(settings: Record<string, string>): string {
   return Object.entries(settings)
