@@ -356,6 +356,22 @@ describe('the Ed25519 grant signature check, matching AEEP\'s sender', () => {
     expect(() => new Ed25519GrantAuthenticator(dsa)).toThrow('The grant check needs an Ed25519 public key');
   });
 
+  it('should still accept a good grant when the real public key passed in is altered after it passes the check', async () => {
+    // Node 22's crypto.verify reads `type` from the object itself, so the check must verify with its own copy.
+    const noPrototype = generateKeyPairSync('ed25519');
+    Object.setPrototypeOf(noPrototype.publicKey, null);
+    const plainPrototype = generateKeyPairSync('ed25519');
+    Object.setPrototypeOf(plainPrototype.publicKey, Object.prototype);
+    const secretType = generateKeyPairSync('ed25519');
+    Object.defineProperty(secretType.publicKey, 'type', { value: 'secret' });
+    for (const pair of [noPrototype, plainPrototype, secretType]) {
+      const altered = new Ed25519GrantAuthenticator(pair.publicKey);
+      const grant = { ...fields, signature: aeepSign(pair.privateKey, canonicalGrantBytes(fields)) };
+      expect(await altered.verify(grant)).toBe(true);
+      expect(await altered.verify({ ...grant, fence: 3 })).toBe(false);
+    }
+  });
+
   it('should be built when the key is a real Ed25519 public KeyObject', () => {
     expect(aeep.publicKey).toBeInstanceOf(KeyObject);
     expect(new Ed25519GrantAuthenticator(aeep.publicKey)).toBeInstanceOf(Ed25519GrantAuthenticator);

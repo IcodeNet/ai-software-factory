@@ -1,4 +1,4 @@
-import { KeyObject, generateKeyPairSync, verify as verifySignature } from 'node:crypto';
+import { KeyObject, createPublicKey, generateKeyPairSync, verify as verifySignature, type JsonWebKey } from 'node:crypto';
 import { types } from 'node:util';
 import { AEEP_REVOCATION_MAX_SKEW_MS, systemGatewayClock, type GatewayClock } from './aeep-pr-gateway';
 import { AEEP_MAX_FENCE, type SqliteJobLedger } from '../ledger/job-ledger';
@@ -82,8 +82,15 @@ function isEd25519PublicKey(key: unknown): boolean {
  * would stop AEEP's sender.
  */
 export class Ed25519GrantAuthenticator implements AeepGrantAuthenticator {
-  constructor(private readonly publicKey: KeyObject) {
+  /** A fresh key made from Node's own export of the key passed in, so nothing about that object (its prototype, or
+   * its own `type`, which Node 22's `crypto.verify` reads from the object itself) can change how grants are checked
+   * after start-up. */
+  private readonly publicKey: KeyObject;
+
+  constructor(publicKey: KeyObject) {
     if (!isEd25519PublicKey(publicKey)) throw new Error('The grant check needs an Ed25519 public key');
+    const jwk = Reflect.apply(nodePublicKeyExport as (options: { format: 'jwk' }) => JsonWebKey, publicKey, [{ format: 'jwk' }]);
+    this.publicKey = createPublicKey({ key: jwk, format: 'jwk' });
   }
 
   async verify(message: AeepGrantMessage): Promise<boolean> {
