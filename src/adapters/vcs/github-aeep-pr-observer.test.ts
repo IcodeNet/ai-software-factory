@@ -219,8 +219,26 @@ describe('Pinned provider settlement read (issue #105)', () => {
       'repos/example/widgets/pulls?state=all&per_page=10&head=example%3Aaeep%2F' + 'a'.repeat(64)], options);
   });
 
-  it('should answer an empty list only when the pinned repository read back and the code host listed none', async () => {
-    expect(await createGitHubAeepSettlementObserver(settings, host(response([]))).listForSettlement(settings.repository, ref)).toEqual([]);
+  it('should answer an empty list only when the pinned repository read back before and after the code host listed none', async () => {
+    const runner = host(response([]));
+    expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toEqual([]);
+    expect(runner.mock.calls.map(call => call[1].at(-1))).toEqual(['repos/example/widgets',
+      'repos/example/widgets/pulls?state=all&per_page=10&head=example%3Aaeep%2F' + 'a'.repeat(64), 'repos/example/widgets']);
+  });
+
+  it('should be unreadable when the repository changed between the repository read and an empty list', async () => {
+    const transferred = vi.fn<CommandRunner>().mockResolvedValueOnce(pinned).mockResolvedValueOnce(response([]))
+      .mockResolvedValueOnce(response({ id: 123, full_name: 'new-owner/widgets' }));
+    expect(await createGitHubAeepSettlementObserver(settings, transferred).listForSettlement(settings.repository, ref)).toBe('unreadable');
+    const failed = vi.fn<CommandRunner>().mockResolvedValueOnce(pinned).mockResolvedValueOnce(response([]))
+      .mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'Not Found' });
+    expect(await createGitHubAeepSettlementObserver(settings, failed).listForSettlement(settings.repository, ref)).toBe('unreadable');
+  });
+
+  it('should not read the repository again after a list that is not empty', async () => {
+    const runner = host(response([{ ...pr, state: 'closed' }]));
+    expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toEqual([{ number: 12, open: false }]);
+    expect(runner).toHaveBeenCalledTimes(2);
   });
 
   it('should be unreadable, and never an empty list, when the repository reads back with another id', async () => {
@@ -244,9 +262,23 @@ describe('Pinned provider settlement read (issue #105)', () => {
     expect(await createGitHubAeepSettlementObserver(settings, partial).listForSettlement(settings.repository, ref)).toBe('unreadable');
   });
 
+  it('should be unreadable when the repository read exits with an error, even with a matching body', async () => {
+    const runner = host(response([]), { exitCode: 1, stdout: JSON.stringify({ id: 123, full_name: 'example/widgets' }), stderr: 'error' });
+    expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toBe('unreadable');
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it('should be unreadable when the repository read answers more than a million characters, even with a matching body', async () => {
+    const runner = host(response([]), { exitCode: 0, stdout: JSON.stringify({ id: 123, full_name: 'example/widgets' }) + ' '.repeat(1_000_000), stderr: '' });
+    expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toBe('unreadable');
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
   it('should be unreadable when a listed pull request targets another repository', async () => {
     const runner = host(response([{ ...pr, state: 'closed', base: { ...pr.base, repo: { id: 999, full_name: 'other/widgets' } } }]));
     expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toBe('unreadable');
+    const sameIdOtherName = host(response([{ ...pr, state: 'closed', base: { ...pr.base, repo: { id: 123, full_name: 'other/widgets' } } }]));
+    expect(await createGitHubAeepSettlementObserver(settings, sameIdOtherName).listForSettlement(settings.repository, ref)).toBe('unreadable');
   });
 
   it('should be unreadable for another repository or ref, a failed call, a full page, bad JSON or an entry that does not parse', async () => {
