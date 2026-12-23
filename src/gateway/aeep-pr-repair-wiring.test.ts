@@ -421,3 +421,42 @@ describe('AEEP repair wiring: the closing record settles a reassignment hold (is
     } finally { ledger.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe('AEEP repair wiring: the settlement sweep for a hold the repair job did not close (ADR 0144)', () => {
+  const AFTER = HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS;
+  const policy = { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 };
+  const wire = (ledger: ReturnType<typeof makeHeldLedger>['ledger'], extra: { settlementObserver?: AeepSettlementObserver; enabled?: boolean }) =>
+    wireAeepRepair({ enabled: extra.enabled ?? true, ledger, sink: { close: vi.fn(async () => 'closed' as const), reopen: async () => true, flag: vi.fn(async () => undefined) },
+      reconcileSource: { pending: async () => [], reconcile: async () => 'unresolved' as const }, pullRequests: { listOpenAeepPullRequests: async () => [] },
+      policy, tickEveryMs: CHECK_EVERY_MS, nowMs: () => AFTER + 1_000, logger: { warn: vi.fn() },
+      ...(extra.settlementObserver === undefined ? {} : { settlementObserver: extra.settlementObserver }) });
+
+  it('should settle a held key with no pull request on its head as did-not-land on the tick', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      const listForSettlement = vi.fn(async () => []);
+      const wired = wire(ledger, { settlementObserver: { listForSettlement } });
+      await wired.tick();
+      wired.stop();
+      expect(listForSettlement).toHaveBeenCalledWith(REPO, `refs/heads/aeep/${dispatch.key}`, expect.any(AbortSignal));
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('did-not-land');
+    } finally { ledger.close(); }
+  });
+
+  it('should read nothing and keep the hold with the switch off, without a settlement read, or after stop', async () => {
+    const { ledger } = makeHeldLedger();
+    try {
+      const listForSettlement = vi.fn(async () => []);
+      const off = wire(ledger, { settlementObserver: { listForSettlement }, enabled: false });
+      await off.tick();
+      const withoutRead = wire(ledger, {});
+      await withoutRead.tick();
+      withoutRead.stop();
+      const stopped = wire(ledger, { settlementObserver: { listForSettlement } });
+      stopped.stop();
+      await stopped.tick();
+      expect(listForSettlement).not.toHaveBeenCalled();
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+});

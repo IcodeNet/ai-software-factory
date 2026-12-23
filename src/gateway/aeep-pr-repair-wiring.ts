@@ -7,6 +7,7 @@ import { parseAeepDispatch } from './aeep-receipt';
 import { AEEP_REVOCATION_NONCE_RETENTION_MS } from './aeep-pr-gateway';
 import type { RemoteBranchPort } from '../ports/vcs';
 import { createLedgerCloseRecords, type AeepSettlementObserver } from './aeep-settlement';
+import { createAeepSettlementSweep } from './aeep-settlement-sweep';
 
 /**
  * Rides the factory's one existing periodic tick (the 15-minute check in `src/scan/wire.ts`) instead of starting a
@@ -111,10 +112,11 @@ export interface AeepRepairWiringOptions {
   /** `AEEP_PR_GATEWAY_ENABLED`. Off registers nothing: no task is added to the tick, so the job never runs. */
   enabled: boolean;
   ledger: Pick<SqliteJobLedger, 'listAeepRepairJobs'> & AeepCloseClaimLedger & Partial<Pick<SqliteJobLedger, 'pruneAeepRevocationNonces' | 'pruneAeepCloseClaims'>>
-    & Partial<Pick<SqliteJobLedger, 'recordAeepRepairClose' | 'settleAeepEffect' | 'recordAeepOpenObservation'>>;
+    & Partial<Pick<SqliteJobLedger, 'recordAeepRepairClose' | 'settleAeepEffect' | 'recordAeepOpenObservation' | 'lookupAeepDispatch' | 'readAeepEffect'>>;
   /** Removes stray `aeep/<key>` branches with no open pull request. Without it the job never touches a branch. */
   branches?: RemoteBranchPort;
-  /** The read-only settlement read of a whole head in any state. Without it a closing record is kept but settles nothing. */
+  /** The read-only settlement read of a whole head in any state. Without it a closing record is kept but settles nothing,
+   * and no settlement sweep runs. */
   settlementObserver?: AeepSettlementObserver;
   /** The head commit the order approved for a key (the host's order source). Optional: the code host's push record is the other proof. */
   approvedHeadSha?: (key: string) => Promise<string | undefined>;
@@ -136,6 +138,7 @@ export interface AeepRepairWiringOptions {
 export function wireAeepRepair(options: AeepRepairWiringOptions): { tick: () => Promise<void>; stop(): void } {
   if (options.enabled !== true) return { tick: async () => undefined, stop: () => undefined };
   const { scheduler, tick } = createTickScheduler(options.tickEveryMs);
+  let stopped = false;
   const nowMs = options.nowMs ?? (() => Date.now());
   const job = startAeepPrRepairJob(scheduler, {
     ledger: createLedgerRepairReader(options.ledger), closeClaims: createLedgerCloseClaims(options.ledger, nowMs), pullRequests: options.pullRequests, sink: options.sink,
@@ -164,7 +167,18 @@ export function wireAeepRepair(options: AeepRepairWiringOptions): { tick: () => 
     if (branches !== undefined && branches.deleted.length > 0) options.logger.info?.({ deleted: branches.deleted, deletedHeads: branches.deletedHeads }, 'AEEP repair removed stray branches');
     options.onResult?.(result);
   }, () => { options.logger.warn({}, 'AEEP repair run timed out'); options.onTimeout?.(); });
-  return { tick, stop: () => job.stop() };
+  const sweep = settlementSweep(options, scheduler, nowMs);
+  // The sweep runs after the repair run, so it reads a head only once this run's closes and their settlements are written.
+  return { tick: async () => { await tick(); if (!stopped) await sweep?.run().catch(() => undefined); }, stop: () => { stopped = true; job.stop(); } };
+}
+
+/** The settlement sweep for held keys the repair job did not close (ADR 0144), when the ledger and the settlement read allow it. */
+function settlementSweep(options: AeepRepairWiringOptions, scheduler: AeepRepairScheduler, nowMs: () => number) {
+  const { ledger, settlementObserver } = options;
+  if (settlementObserver === undefined || ledger.settleAeepEffect === undefined || ledger.lookupAeepDispatch === undefined || ledger.readAeepEffect === undefined) return undefined;
+  return createAeepSettlementSweep({ ledger: { listAeepRepairJobs: ledger.listAeepRepairJobs.bind(ledger), lookupAeepDispatch: ledger.lookupAeepDispatch.bind(ledger),
+    readAeepEffect: ledger.readAeepEffect.bind(ledger), settleAeepEffect: ledger.settleAeepEffect.bind(ledger) },
+  settlement: { observer: settlementObserver, repository: options.policy.repository }, nowMs, after: (ms, task) => scheduler.after(ms, task), logger: options.logger });
 }
 
 export { AEEP_PR_REPAIR_INTERVAL_MS };
