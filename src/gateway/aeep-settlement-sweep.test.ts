@@ -6,7 +6,7 @@ import { SqliteJobLedger } from '../ledger/job-ledger';
 import { HOLD_END_MS, HOLD_JOB, HOLD_START_MS, HOLD_TASK, makeHeldLedger, makeManyHeldLedger } from './__mocks__/makeMockAeepHold.mock';
 import { AEEP_PR_REPAIR_RUN_TIMEOUT_MS } from './aeep-pr-repair';
 import { AEEP_SETTLEMENT_QUIET_MS, type AeepSettlementObserver } from './aeep-settlement';
-import { AEEP_SETTLEMENT_SWEEP_MAX_PER_RUN, createAeepSettlementSweep, type AeepSettlementSweepLedger } from './aeep-settlement-sweep';
+import { AEEP_SETTLEMENT_SWEEP_MAX_PER_RUN, AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING, createAeepSettlementSweep, type AeepSettlementSweepLedger } from './aeep-settlement-sweep';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -226,6 +226,46 @@ describe('AEEP settlement sweep: refusals leave the hold in place', () => {
       answer([]);
       await new Promise(resolve => setImmediate(resolve));
       expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+});
+
+describe('AEEP settlement sweep: a run with no evidence at all (issue #128)', () => {
+  it('should warn about a lasting repository mismatch when every read in a run has no evidence', async () => {
+    const { ledger } = makeManyHeldLedger(2);
+    try {
+      const warn = vi.fn();
+      await sweepOver(ledger, listing('unreadable'), AFTER, { warn }).run();
+      expect(warn).toHaveBeenCalledWith({ read: 2, repository: 'example/widgets' }, AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING);
+      expect(AEEP_SETTLEMENT_SWEEP_NO_EVIDENCE_WARNING).toBe('AEEP settlement sweep read no held head this run; check that the repository setting matches the code host\'s spelling, letter case included, and that the repository was not renamed or transferred');
+    } finally { ledger.close(); }
+  });
+
+  it('should not warn when at least one read in the run had evidence', async () => {
+    const { ledger, keys } = makeManyHeldLedger(2);
+    try {
+      const warn = vi.fn();
+      const list = vi.fn<AeepSettlementObserver['listForSettlement']>(async (_repo, ref) => (ref === `refs/heads/aeep/${keys[0]}` ? 'unreadable' : []));
+      expect(await sweepOver(ledger, list, AFTER, { warn }).run()).toMatchObject({ settled: [{ jobId: 'job-2', outcome: 'did-not-land' }], refused: [{ jobId: 'job-1', reason: 'no-evidence' }] });
+      expect(warn).not.toHaveBeenCalled();
+    } finally { ledger.close(); }
+  });
+
+  it('should not warn when every read was refused for another reason', async () => {
+    const { ledger } = makeHeldLedger();
+    try {
+      const warn = vi.fn();
+      await sweepOver(ledger, listing([{ number: 7, open: true }]), AFTER, { warn }).run();
+      expect(warn).not.toHaveBeenCalled();
+    } finally { ledger.close(); }
+  });
+
+  it('should not warn when no key was held, so nothing was read', async () => {
+    const { ledger } = makeHeldLedger({ revoke: false });
+    try {
+      const warn = vi.fn();
+      await sweepOver(ledger, listing('unreadable'), AFTER, { warn }).run();
+      expect(warn).not.toHaveBeenCalled();
     } finally { ledger.close(); }
   });
 });
