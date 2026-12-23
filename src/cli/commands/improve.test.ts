@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { SqliteJobLedger } from '../../ledger/job-ledger';
 import { makeMockProposalVcs } from '../../improve/__mocks__/makeMockProposalVcs.mock';
 import { makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
+import { makeMockOddFolder } from '../__mocks__/makeMockOddFolder.mock';
 import { formatText } from '../format';
 import { runCli } from '../run';
 import { proposalBranch } from '../../improve/open-pr';
@@ -14,8 +15,7 @@ const NOW = new Date('2026-12-15T12:00:00.000Z');
 const DEFINITION = '{"schemaVersion":1,"name":"acme-widgets","agents":{"timeoutMs":900000}}';
 
 /** A context whose database holds `held` timed-out tickets, with factory.json in the folder. */
-function contextWithRuns(held: number, extraEnv: Record<string, string> = {}) {
-  const base = makeMockCliContext();
+function contextWithRuns(held: number, extraEnv: Record<string, string> = {}, base = makeMockCliContext()) {
   const db = path.join(base.cwd, 'factory.db');
   let n = 0;
   const ledger = new SqliteJobLedger(db, { journalMode: 'DELETE', now: () => new Date('2026-12-10T00:00:00.000Z'), newId: () => `job-${++n}` });
@@ -30,6 +30,14 @@ function deps(overrides: Partial<ImproveDeps> = {}): ImproveDeps {
 }
 
 describe('improveProposeCommand', () => {
+  it('should read the database the gateway passes when the timed report gives one', async () => {
+    const context = contextWithRuns(3);
+
+    const result = await improveProposeCommand({ ...context, env: { SQLITE_DB_PATH: path.join(context.cwd, 'missing.db') } }, { openPr: false, database: context.env.SQLITE_DB_PATH }, deps());
+
+    expect({ database: result.data.database === context.env.SQLITE_DB_PATH, runsRead: result.data.runsRead }).toEqual({ database: true, runsRead: 3 });
+  });
+
   it('should print a dry-run report with the change and its evidence when a cause repeats', async () => {
     const context = contextWithRuns(3);
 
@@ -197,5 +205,64 @@ describe('prBody', () => {
     const body = prBody(result.data, 'factory.json');
 
     expect({ quotesReason: body.includes('agent run timed out'), names: body.includes('- agent time limit (`agents.timeoutMs`): 900000 to 1800000, that is 15 minutes to 30 minutes') }).toEqual({ quotesReason: false, names: true });
+  });
+});
+
+describe('improveProposeCommand Fix lines for a folder whose name holds a space, a quote and $', () => {
+  const GITHUB = { VCS_PROVIDER: 'github', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' };
+  const oddContext = (extraEnv: Record<string, string> = {}) => {
+    const plain = makeMockCliContext();
+    const cwd = makeMockOddFolder(plain.cwd);
+    return { parent: plain.cwd, context: contextWithRuns(3, extraEnv, { ...plain, cwd, envFile: path.join(cwd, '.env') }) };
+  };
+
+  it('should quote the definition path in the validate Fix when factory.json is not valid', async () => {
+    const { parent, context } = oddContext();
+    fs.writeFileSync(path.join(context.cwd, 'factory.json'), '{"schemaVersion":1,"name":"acme widgets"}');
+
+    const result = await improveProposeCommand(context, { openPr: false }, deps());
+
+    expect(result.problems[0]?.fix).toBe(`npm run factory -- definition validate --file '${parent}/acme widgets o'\\''brien $HOME/factory.json'`);
+  });
+
+  it('should quote the folder in the git status Fix when the definition is not inside a git repository', async () => {
+    const { parent, context } = oddContext(GITHUB);
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 128, stdout: '', stderr: 'not a git repository' }) }));
+
+    expect(result.problems[0]?.fix).toBe(`git -C '${parent}/acme widgets o'\\''brien $HOME' status   # the definition must be checked in to a repository with an origin remote`);
+  });
+
+  it('should quote the whole setting in the config set Fix when the definition resolves outside the repository', async () => {
+    const { parent, context } = oddContext(GITHUB);
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'improve-other-repo-'));
+    fs.writeFileSync(path.join(other, 'factory.json'), DEFINITION);
+    fs.symlinkSync(other, path.join(context.cwd, 'linked'));
+
+    const result = await improveProposeCommand({ ...context, env: { ...context.env, FACTORY_DEFINITION: 'linked/factory.json' } }, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION }).vcs }));
+
+    expect(result.problems[0]?.fix).toBe(`npm run factory -- config set 'FACTORY_DEFINITION=${parent}/acme widgets o'\\''brien $HOME/factory.json'   # a definition file inside the repository, not a link to another one`);
+  });
+
+  it('should quote the whole setting in the config set Fix when a link leads from the named repository into another one', async () => {
+    const { parent, context } = oddContext(GITHUB);
+    fs.mkdirSync(path.join(context.cwd, '.git'));
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'improve-other-repo-'));
+    fs.mkdirSync(path.join(other, '.git'));
+    fs.writeFileSync(path.join(other, 'factory.json'), DEFINITION);
+    fs.symlinkSync(other, path.join(context.cwd, 'linked'));
+
+    const result = await improveProposeCommand({ ...context, env: { ...context.env, FACTORY_DEFINITION: 'linked/factory.json' } }, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${other}\n`, stderr: '' }), vcsFor: () => makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION }).vcs }));
+
+    expect(result.problems[0]?.fix).toBe(`npm run factory -- config set 'FACTORY_DEFINITION=${parent}/acme widgets o'\\''brien $HOME/factory.json'   # a definition file inside the repository, not a link to another one`);
+  });
+
+  it('should quote the repository folder in the branch delete Fix when a leftover branch has no open pull request', async () => {
+    const { parent, context } = oddContext(GITHUB);
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION, remoteBranch: true });
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: () => Promise.resolve({ exitCode: 0, stdout: `${context.cwd}\n`, stderr: '' }), vcsFor: () => fake.vcs }));
+
+    expect(result.problems[0]?.fix).toBe(`git -C '${parent}/acme widgets o'\\''brien $HOME' push origin --delete ${proposalBranch(result.data.proposal)}`);
   });
 });

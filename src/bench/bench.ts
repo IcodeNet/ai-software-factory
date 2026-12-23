@@ -1,4 +1,5 @@
 import { redactText } from '../events/redact';
+import { type ScorerTally, tallyScores } from '../scorers/scorers';
 import { differences, type Golden, type LoadedGolden, PINNED_KEYS, replayGolden, type ReplayResult } from './golden';
 
 /** One factory setup to compare: the defaults, a factory.json, or a few settings laid over the defaults. */
@@ -22,6 +23,8 @@ export interface BenchTicket {
   /** The run waited at a human gate, or ended blocked (a change-risk hold, a hook or a setup check), so a person must act. */
   stoppedForPerson: boolean;
   cost: ReplayResult['cost'];
+  /** Run-level scorer grades (ADR 0138); empty when no scorer is enabled. */
+  scores: ReplayResult['scores'];
   /** Why the run threw, masked; only on a `failed` ticket. */
   error?: string;
 }
@@ -43,6 +46,8 @@ export interface BenchRow {
   failed: number;
   /** Null when no run reported a cost; mixed currencies are not added up and also give null. */
   cost: ReplayResult['cost'];
+  /** Per scorer, how many of this setup's runs passed; empty when no scorer is enabled. */
+  scorers: ScorerTally[];
   tickets: BenchTicket[];
 }
 
@@ -76,7 +81,7 @@ async function benchTicket(name: string, golden: Golden, settings: Record<string
     result = await replayGolden(golden, settings);
   } catch (error) {
     const message = failureMessage(error);
-    return { file: name, status: 'failed', matched: false, differences: [`status: expected ${JSON.stringify(golden.expected.status)}, got "failed"`, `error: ${message}`], steps: 0, attempts: 0, stoppedForPerson: false, cost: null, error: message };
+    return { file: name, status: 'failed', matched: false, differences: [`status: expected ${JSON.stringify(golden.expected.status)}, got "failed"`, `error: ${message}`], steps: 0, attempts: 0, stoppedForPerson: false, cost: null, scores: [], error: message };
   }
   const diff = differences(golden.expected, result.observed);
   return {
@@ -88,6 +93,7 @@ async function benchTicket(name: string, golden: Golden, settings: Record<string
     attempts: result.observed.attempts ?? 0,
     stoppedForPerson: result.gateWaits > 0 || result.observed.status === 'blocked',
     cost: result.cost,
+    scores: result.scores,
   };
 }
 
@@ -110,6 +116,7 @@ export async function runBench(configs: readonly BenchConfig[], files: readonly 
       stoppedForPerson: tickets.filter((ticket) => ticket.stoppedForPerson).length,
       failed: tickets.filter((ticket) => ticket.status === 'failed').length,
       cost: sumCost(tickets),
+      scorers: tallyScores(tickets.flatMap((ticket) => ticket.scores)),
       tickets,
     });
   }

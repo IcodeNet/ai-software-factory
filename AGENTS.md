@@ -21,7 +21,7 @@ npm run hooks:install      # git hooks from .agents/hooks
 npm run build:ui           # the browser pages into dist/ui; `npm run ui` refuses to start without it
 npm run typecheck:ui       # tsc for ui/
 npm run ui                 # the local setup, monitor and cost pages
-npm run ui:check           # drives the pages in a real browser (44 checks); needs Chrome
+npm run ui:check           # drives the pages in a real browser (45 checks); needs Chrome
 npm run standins           # local fake ticket sender, tracker and agent, for testing by hand
 ```
 
@@ -42,7 +42,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | The setup and monitor pages (`factory ui`) | ADRs 0081 and 0083; `ui/src/`, `ui/static/`, `src/ui/server.ts`; `npm run ui:check` |
 | Scheduled gap scans | ADR 0084; `src/scan/`, `src/ports/scanner.ts`; settings `SCAN_*` |
 | Self-improvement (agent scan, draft or auto) | ADR 0107; `src/scan/agent-scanner.ts`, `src/scan/queue-ticket.ts`, `personas/improver.md`; `SELF_IMPROVE_MODE` |
-| Proposals to change `factory.json` from repeated failures (`improve propose`) | ADR 0135; `src/improve/`, `src/cli/commands/improve.ts`; `docs/guide/improvement-proposals.md` |
+| Proposals to change `factory.json` from repeated failures (`improve propose`, and its gateway timer) | ADR 0135; `src/improve/`, `src/cli/commands/improve.ts`; `docs/guide/improvement-proposals.md`; `IMPROVE_PROPOSE_*` |
 | Run cost, agent cost or the spending limit | ADRs 0100, 0101, 0104 and 0106; `src/cost/`, `docs/runbooks/cost-tracking.md`; `COST_*` |
 | The commit author the factory uses | ADR 0102; `src/vcs/git-workspace.ts`; `COMMIT_AUTHOR_NAME`, `COMMIT_AUTHOR_EMAIL` |
 | The look of the pages (colours, logo) | ADR 0105; `ui/static/tokens.css`, `ui/static/app.css`, `src/ui/contrast.test.ts` |
@@ -52,6 +52,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | Which repository the factory works on by default | ADR 0091; `src/config/env.ts` (`REPO_PATH` defaults to the factory's own checkout) |
 | The Docs, Services, Pipeline screens or the ticket form | ADRs 0092, 0093, 0096 and 0097; `src/ui/docs.ts`, `src/ui/services.ts`, `src/ui/ticket-form.ts`, `ui/src/pipeline-page.tsx`, `ui/src/ticket-form.tsx`; `docs/tickets.md` |
 | The metrics summary (`GET /metrics/summary`) and the Dashboard's Last 30 days panel | ADRs 0128 and 0134; `src/metrics/summary.ts`, `src/events/http.ts`, `ui/src/metrics-panel.tsx` |
+| Run-level scorers (grades on each finished run, `SCORERS_*`) | ADR 0138; `src/scorers/`, `src/metrics/summary.ts`, `src/bench/bench.ts` |
 | The "waiting on you" inbox (`GET /inbox`) | ADR 0132; `src/inbox/`, `ui/src/waiting-panel.tsx` |
 | The read-only factory MCP server (`factory mcp`) | ADRs 0133 and 0142 (it serves protocol revisions 2025-11-25 and 2026-07-28); `src/mcp/`, `src/cli/commands/mcp.ts`; `docs/architecture/mcp-spec-audit.md`; `docs/guide/factory-mcp.md` |
 | A check before the agent starts, or what a job produced | ADRs 0094 and 0095; `BASELINE_CHECK`, `src/gateway/job-result.ts`, `src/ledger/job-ledger.ts` |
@@ -65,6 +66,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | The risk-capture workflow | `docs/architecture/risk-capture.md`; `src/risk/` |
 | Stored data or lessons | `docs/architecture/data-model.md`; `src/memory/`, `src/ledger/` |
 | The AEEP pull-request gateway core (fence, in-flight window, and the inbound revocation and grant route: composed behind the switch, off by default, and mounted nowhere until a host is passed) | ADRs 0139 and 0143; `docs/architecture/aeep-pr-gateway.md`; `src/gateway/aeep-pr-gateway.ts`; grant intake `src/gateway/aeep-grant-intake.ts`; the inbound route `src/gateway/aeep-inbound-http.ts`; the GitHub effect `src/adapters/vcs/github-aeep-pr-effect.ts`; the repair job `src/gateway/aeep-pr-repair-wiring.ts`, `src/adapters/vcs/github-aeep-pr-repair.ts` and the shared tick in `src/scan/wire.ts`; stray branch removal and old-row pruning in the same job (`RemoteBranchPort` in `src/ports/vcs.ts`); the switch `AEEP_PR_GATEWAY_ENABLED`, the author id `AEEP_GATEWAY_AUTHOR_ID`, `src/gateway/aeep-pr-entry.ts` and the composition `src/gateway/aeep-pr-composition.ts` |
+| An AEEP reassignment hold after a revoked attempt (settlement from evidence, `aeep clear-hold`; the ledger step, the repair job's closing record and its settlement read of the whole head run with the repair job behind the switch; the recovery route and a caller for the core's settlement read are not mounted yet) | issue #105 ("AEEP PR gateway: what must exist before the switch is turned on"); `docs/architecture/aeep-pr-gateway.md` ("Reassignment hold"); `src/gateway/aeep-settlement.ts`, `src/gateway/aeep-recovery-http.ts`, `src/cli/commands/aeep.ts`; `settleAeepEffect` and `clearAeepHold` in `src/ledger/job-ledger.ts`; `AEEP_OPERATOR_TOKEN` |
 | A design decision | skill `write-adr`; `docs/decisions/` (next free number) |
 | Outside articles and the ideas taken from them | `docs/references/README.md` |
 | A branch named `quarantine/<ticket>` | skill `triage-quarantined-branch` |

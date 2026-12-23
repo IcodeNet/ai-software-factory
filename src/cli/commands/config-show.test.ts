@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { MOCK_SECRET_VALUE, makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
 import { makeMockDefinitionFile } from '../__mocks__/makeMockDefinitionFile.mock';
+import { makeMockOddFolder } from '../__mocks__/makeMockOddFolder.mock';
 import { formatText } from '../format';
 import { configShow } from './config-show';
 
@@ -160,6 +161,48 @@ describe('configShow', () => {
     const text = formatText(configShow(makeMockCliContext({ env: { HOOKS_ENABLED: 'other' } })));
 
     expect(text.split('\n').slice(-2)).toEqual(['NOTE HOOKS_ENABLED (set in the shell) lists a hook the factory does not know: other. The known hooks are: protected-paths. The gateway refuses to start until it is fixed, and npm run factory -- config check fails', '  Fix: unset HOOKS_ENABLED   # in this shell; lets the settings file (.env) or the factory definition decide']);
+  });
+
+  it('should quote the settings file in the ls Fix when it cannot be read and its path holds a space, a quote and $', () => {
+    const context = makeMockCliContext();
+    const envFile = makeMockOddFolder(context.cwd);
+
+    expect(configShow({ ...context, envFile }).problems).toEqual([{ message: `cannot read ${context.cwd}/acme widgets o'brien $HOME (EISDIR)`, fix: `ls -l '${context.cwd}/acme widgets o'\\''brien $HOME'` }]);
+  });
+
+  it('should offer the lower-case hook in an export Fix when the shell sets HOOKS_ENABLED to a known hook in capitals', () => {
+    const context = makeMockCliContext({ env: { HOOKS_ENABLED: 'PROTECTED-PATHS' } });
+
+    expect(configShow(context).notes).toEqual([{ key: 'HOOKS_ENABLED', message: 'HOOKS_ENABLED (set in the shell) lists a hook the factory does not know: PROTECTED-PATHS. The known hooks are: protected-paths. Hook names must match in case, so PROTECTED-PATHS is written protected-paths. The gateway refuses to start until it is fixed, and npm run factory -- config check fails', fix: 'export HOOKS_ENABLED=protected-paths   # in this shell; keeps only the known hooks, in the right case' }]);
+  });
+
+  it('should list both names as unknown and keep only the lower-case hook when the shell mixes a capitalised hook and an unknown one', () => {
+    const context = makeMockCliContext({ env: { HOOKS_ENABLED: 'Protected-Paths, other' } });
+
+    expect(configShow(context).notes).toEqual([{ key: 'HOOKS_ENABLED', message: 'HOOKS_ENABLED (set in the shell) lists hooks the factory does not know: Protected-Paths, other. The known hooks are: protected-paths. Hook names must match in case, so Protected-Paths is written protected-paths. The gateway refuses to start until it is fixed, and npm run factory -- config check fails', fix: 'export HOOKS_ENABLED=protected-paths   # in this shell; keeps only the known hooks, in the right case' }]);
+  });
+
+  it('should offer config set with the lower-case hook when the settings file sets HOOKS_ENABLED to a known hook in capitals', () => {
+    const context = makeMockCliContext();
+    fs.writeFileSync(context.envFile, 'HOOKS_ENABLED=PROTECTED-PATHS\n');
+
+    expect(configShow(context).notes?.[0]?.fix).toBe('npm run factory -- config set HOOKS_ENABLED=protected-paths');
+  });
+
+  it('should quote the --file path in the config set Fix when a capitalised hook sits in a settings file whose path holds a space, a quote and $', () => {
+    const context = makeMockCliContext();
+    const envFile = `${makeMockOddFolder(context.cwd)}/.env`;
+    fs.writeFileSync(envFile, 'HOOKS_ENABLED=PROTECTED-PATHS\n');
+
+    expect(configShow({ ...context, envFile }).notes?.[0]?.fix).toBe(`npm run factory -- config set HOOKS_ENABLED=protected-paths --file '${context.cwd}/acme widgets o'\\''brien $HOME/.env'`);
+  });
+
+  it('should quote the --file path in the config unset Fix when the settings file path holds a space, a quote and $', () => {
+    const context = makeMockCliContext();
+    const envFile = `${makeMockOddFolder(context.cwd)}/.env`;
+    fs.writeFileSync(envFile, 'HOOKS_ENABLED=other-hook\n');
+
+    expect(configShow({ ...context, envFile }).notes?.[0]?.fix).toBe(`npm run factory -- config unset HOOKS_ENABLED --file '${context.cwd}/acme widgets o'\\''brien $HOME/.env'`);
   });
 
   it('should add no note and no extra row fields when HOOKS_ENABLED lists only known hooks', () => {

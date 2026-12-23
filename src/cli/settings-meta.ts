@@ -83,6 +83,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
   VCS_PROJECT: { group: 'vcs', type: 'string', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Project name.' },
   VCS_REPOSITORY: { group: 'vcs', type: 'string', requiredWhen: 'VCS_PROVIDER=azure_devops', description: 'Repository name.' },
   AEEP_PR_GATEWAY_ENABLED: { group: 'vcs', type: 'boolean', description: 'False (default) keeps AEEP pull-request creation blocked and adds no task and no provider call. True composes the gateway and the repair job at start-up, and they start only if every required piece is present and the repair credential matches AEEP_GATEWAY_AUTHOR_ID; otherwise nothing is registered. Keep it false until the required gateway check and the ruleset exist.' },
+  AEEP_OPERATOR_TOKEN: { group: 'vcs', type: 'string', secret: true, description: 'Shared token for `factory aeep clear-hold`, which clears an AEEP reassignment hold with a reason. Unset means no hold can be cleared by a person. 16 to 1017 characters with no whitespace (it is sent as a bearer header), different from the other tokens, and the same value in the gateway and the shell that runs the command.' },
   AEEP_GATEWAY_AUTHOR_ID: { group: 'vcs', type: 'integer', description: 'Numeric id of the gateway bot account (not its login, the App id or the installation id). Read only when AEEP_PR_GATEWAY_ENABLED is true. Only a pull request this account opened is trusted, and the repair credential must act as this account, or the gateway refuses to start the repair job.' },
 
   EVENTS_READ_TOKEN: { group: 'events', type: 'string', secret: true, description: 'Turns on the read-only event routes; differs from WEBHOOK_SECRET.' },
@@ -150,6 +151,9 @@ export const SETTING_META: Record<string, SettingMeta> = {
   BASELINE_CHECK: { group: 'safety', type: 'boolean', description: 'Run the verify commands once on the untouched branch before the agent starts. If they fail, the ticket is held and the agent is not run. Default on; costs one extra check run per ticket.' },
   REVIEW_MAX_REASKS: { group: 'decision', type: 'integer', description: 'With persona-agent: asks again after a malformed reviewer answer (0 to 2).' },
   CHANGE_RISK_MODE: { group: 'safety', type: 'enum', description: 'off, note (PR body and event) or hold (keep high-risk changes for a person).' },
+  SCORERS_ENABLED: { group: 'review', type: 'list', description: 'Run-level scorers that grade each finished run (verify-first-try, review-rejections, attempts-used, change-size). Blank is off.' },
+  SCORERS_SAMPLE_RATE: { group: 'review', type: 'number', description: 'Share of runs the scorers grade, 0 to 1.' },
+  SCORERS_THRESHOLD: { group: 'review', type: 'number', description: 'A scorer passes a run at or above this score, 0 to 1.' },
   REVIEW_PANEL: { group: 'decision', type: 'list', description: 'With persona-agent: reviewer personas that must all approve.' },
   HEAL_STOP_ON_NO_PROGRESS: { group: 'safety', type: 'boolean', description: 'Stop healing when two failures in a row look the same.' },
 
@@ -165,6 +169,8 @@ export const SETTING_META: Record<string, SettingMeta> = {
   SCAN_TICKET_PROJECT: { group: 'scans', type: 'string', requiredWhen: 'SCAN_DRY_RUN is false', description: 'Tracker project key that scan tickets go to.' },
   SCAN_TICKET_TYPE: { group: 'scans', type: 'string', description: 'Tracker work-item type for scan tickets.' },
   SELF_IMPROVE_MODE: { group: 'scans', type: 'enum', description: 'What happens to agent-scan suggestions: draft (a person sends each one on) or auto (each becomes a pull request by itself, never merged).' },
+  IMPROVE_PROPOSE_HOURS: { group: 'scans', type: 'integer', description: 'Hours between runs of the improvement report inside the gateway (up to 168); 0 is off.' },
+  IMPROVE_PROPOSE_OPEN_PR: { group: 'scans', type: 'boolean', description: 'Open the proposal as a pull request (never merged) instead of only sending a notice.' },
 
   CIRCUIT_FAILURE_THRESHOLD: { group: 'resilience', type: 'integer', description: 'Failures in a row before a provider is skipped; 0 is off.' },
   CIRCUIT_COOLDOWN_SECONDS: { group: 'resilience', type: 'integer', description: 'How long a tripped provider is skipped.' },

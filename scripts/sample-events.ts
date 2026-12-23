@@ -13,7 +13,7 @@ import { createApp } from '../src/gateway/app';
 import { createLogger } from '../src/logging/logger';
 import type { RunEventInput } from '../src/ports/run-event';
 
-const READ_TOKEN = 'sample-read-token-not-a-secret';
+const READ_TOKEN = 'test-sample-events-read-token-x';
 const RUN = { runId: 'run-sample-1', workflow: 'ticket-to-pr' };
 
 const FAKE_RUN: RunEventInput[] = [
@@ -21,7 +21,7 @@ const FAKE_RUN: RunEventInput[] = [
   { ...RUN, type: 'step.started', step: 'triage' },
   { ...RUN, type: 'step.finished', step: 'triage', payload: { routing: 'low', confidence: 0.82 } },
   { ...RUN, type: 'step.started', step: 'implement', payload: { attempt: 1 } },
-  { ...RUN, type: 'step.failed', step: 'verify', payload: { attempt: 1, reason: 'check.js failed; retry with token=sample_A1b2C3d4E5f6G7h8I9j0' } },
+  { ...RUN, type: 'step.failed', step: 'verify', payload: { attempt: 1, reason: 'check.js failed; retry with token=test-sample-retry-token-value' } },
   { ...RUN, type: 'step.started', step: 'implement', payload: { attempt: 2, reviewer: 'dana.reviewer@example.test' } },
   { ...RUN, type: 'step.finished', step: 'verify', payload: { attempt: 2, passed: true } },
   { ...RUN, type: 'gate.waiting', step: 'review', payload: { gateId: 'gate-sample-1', requiredRole: 'delivery-lead' } },
@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   const root = fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), 'factory-events-sample-'));
   const logger = createLogger(process.env.LOG_LEVEL ?? 'warn');
   const log = new SqliteEventLog(path.join(root, 'factory.db'), logger);
-  const app = createApp({ logger, webhookSecret: 'sample-only-not-a-secret', bodyLimit: '64kb', isReady: () => true, submit: () => 'accepted', events: { reader: log, readToken: READ_TOKEN } });
+  const app = createApp({ logger, webhookSecret: 'test-sample-webhook-secret', bodyLimit: '64kb', isReady: () => true, submit: () => 'accepted', events: { reader: log, readToken: READ_TOKEN } });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -84,7 +84,7 @@ async function main(): Promise<void> {
     console.log(JSON.stringify(log.getRun(RUN.runId)?.summary, null, 2));
 
     const stored = Buffer.concat(fs.readdirSync(root).filter((name) => name.startsWith('factory.db')).map((name) => fs.readFileSync(path.join(root, name))));
-    const leaked = ['sample_A1b2C3d4E5f6G7h8I9j0', 'dana.reviewer@example.test'].filter((secret) => stored.includes(secret));
+    const leaked = ['test-sample-retry-token-value', 'dana.reviewer@example.test'].filter((secret) => stored.includes(secret));
     console.log(`\nsecrets found in the database file: ${leaked.length === 0 ? 'none' : leaked.join(', ')}`);
     if (leaked.length > 0) process.exitCode = 1;
   } finally {

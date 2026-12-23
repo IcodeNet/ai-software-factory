@@ -6,6 +6,7 @@ import type { AeepPrReconcileResult } from './aeep-pr-binding';
 import { parseAeepDispatch } from './aeep-receipt';
 import { AEEP_REVOCATION_NONCE_RETENTION_MS } from './aeep-pr-gateway';
 import type { RemoteBranchPort } from '../ports/vcs';
+import { createLedgerCloseRecords, type AeepSettlementObserver } from './aeep-settlement';
 
 /**
  * Rides the factory's one existing periodic tick (the 15-minute check in `src/scan/wire.ts`) instead of starting a
@@ -109,9 +110,12 @@ export function createAeepRepairReconciler(source: AeepReconcileSource): AeepRep
 export interface AeepRepairWiringOptions {
   /** `AEEP_PR_GATEWAY_ENABLED`. Off registers nothing: no task is added to the tick, so the job never runs. */
   enabled: boolean;
-  ledger: Pick<SqliteJobLedger, 'listAeepRepairJobs'> & AeepCloseClaimLedger & Partial<Pick<SqliteJobLedger, 'pruneAeepRevocationNonces' | 'pruneAeepCloseClaims'>>;
+  ledger: Pick<SqliteJobLedger, 'listAeepRepairJobs'> & AeepCloseClaimLedger & Partial<Pick<SqliteJobLedger, 'pruneAeepRevocationNonces' | 'pruneAeepCloseClaims'>>
+    & Partial<Pick<SqliteJobLedger, 'recordAeepRepairClose' | 'settleAeepEffect' | 'recordAeepOpenObservation'>>;
   /** Removes stray `aeep/<key>` branches with no open pull request. Without it the job never touches a branch. */
   branches?: RemoteBranchPort;
+  /** The read-only settlement read of a whole head in any state. Without it a closing record is kept but settles nothing. */
+  settlementObserver?: AeepSettlementObserver;
   /** The head commit the order approved for a key (the host's order source). Optional: the code host's push record is the other proof. */
   approvedHeadSha?: (key: string) => Promise<string | undefined>;
   pullRequests: AeepRepairPullRequestSource;
@@ -141,6 +145,12 @@ export function wireAeepRepair(options: AeepRepairWiringOptions): { tick: () => 
     ...(options.ledger.pruneAeepRevocationNonces === undefined || options.ledger.pruneAeepCloseClaims === undefined ? {}
       : { housekeeping: createLedgerHousekeeping({ pruneAeepRevocationNonces: options.ledger.pruneAeepRevocationNonces.bind(options.ledger),
         pruneAeepCloseClaims: options.ledger.pruneAeepCloseClaims.bind(options.ledger) }) }),
+    // A ledger that can record a close gets the closing record; with the settlement read, a revoked key's hold can then settle (issue #105).
+    ...(options.ledger.recordAeepRepairClose === undefined || options.ledger.settleAeepEffect === undefined ? {}
+      : { closeRecords: createLedgerCloseRecords({ recordAeepRepairClose: options.ledger.recordAeepRepairClose.bind(options.ledger),
+        settleAeepEffect: options.ledger.settleAeepEffect.bind(options.ledger),
+        ...(options.ledger.recordAeepOpenObservation === undefined ? {} : { recordAeepOpenObservation: options.ledger.recordAeepOpenObservation.bind(options.ledger) }) }, nowMs,
+        options.settlementObserver === undefined ? undefined : { observer: options.settlementObserver, repository: options.policy.repository }, options.logger) }),
     policy: options.policy satisfies Omit<AeepRepairPolicy, 'nowMs' | 'reconciledKeys'>, nowMs,
   }, result => {
     if (result.outcome === 'listing-failed') options.logger.warn({ reconciled: result.reconciled }, 'AEEP repair could not list pull requests, so it did nothing this run');

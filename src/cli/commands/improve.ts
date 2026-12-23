@@ -7,6 +7,7 @@ import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, typ
 import { buildProposal, MIN_REPEATS, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
 import { contextEnv, effectiveEnv, readEnvFile } from '../env-file';
+import { setFix, shellQuote } from '../fixes';
 import { CLI, UsageError, type CliContext, type CommandResult, type Problem } from '../types';
 import { DEFAULT_DEFINITION_FILE } from './definition';
 
@@ -55,13 +56,13 @@ function definitionPath(context: CliContext, env: Record<string, string | undefi
  * Reads failed and held runs and lesson outcomes, groups repeated causes and proposes changes to factory.json. A dry
  * run by default; with --open-pr it opens one pull request that changes only the definition file, and never merges.
  */
-export async function improveProposeCommand(context: CliContext, options: { days?: string | undefined; openPr: boolean }, deps: ImproveDeps = DEFAULT_DEPS): Promise<CommandResult<ImproveData>> {
+export async function improveProposeCommand(context: CliContext, options: { days?: string | undefined; openPr: boolean; database?: string }, deps: ImproveDeps = DEFAULT_DEPS): Promise<CommandResult<ImproveData>> {
   const days = parseDays(options.days);
   const env = contextEnv(context);
   const to = deps.now();
   const from = new Date(to.getTime() - days * DAY_MS);
-  // The gateway resolves a relative path from the package folder, where `npm start` runs it.
-  const database = path.resolve(FACTORY_CHECKOUT_PATH, env.SQLITE_DB_PATH ?? './data/factory-memory.db');
+  // The gateway's timer passes the file it has open; typed, a relative path resolves from the package folder, where `npm start` runs the gateway.
+  const database = options.database ?? path.resolve(FACTORY_CHECKOUT_PATH, env.SQLITE_DB_PATH ?? './data/factory-memory.db');
   let evidence: Evidence = { jobs: [], lessons: [], notes: [] };
   let fileProblem: Problem | undefined;
   try {
@@ -77,7 +78,7 @@ export async function improveProposeCommand(context: CliContext, options: { days
   const local = effectiveEnv(readEnvFile(context.envFile), context.env);
   const proposal = buildProposal(evidence.jobs, evidence.lessons, definition, { AGENT_TIMEOUT_MS: local.AGENT_TIMEOUT_MS });
   const data: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes: evidence.notes, proposal };
-  const validateFix = `${CLI} definition validate --file '${definitionFile ?? DEFAULT_DEFINITION_FILE}'`;
+  const validateFix = `${CLI} definition validate --file ${shellQuote(definitionFile ?? DEFAULT_DEFINITION_FILE)}`;
   const problems: Problem[] = [
     ...(fileProblem === undefined ? [] : [fileProblem]),
     ...(loaded?.ok === false ? [{ message: `${definitionFile ?? ''} is not a valid factory definition: ${loaded.problems.join('; ')}`, fix: validateFix }] : []),
@@ -105,22 +106,22 @@ async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps)
   try {
     repoPath = (await runOrThrow(deps.runner, 'git', ['rev-parse', '--show-toplevel'], { cwd: path.dirname(file), timeoutMs: 30_000 })).stdout.trim();
   } catch {
-    return failed({ message: `${file} is not inside a git repository, so there is nothing to open a pull request on`, fix: `git -C '${path.dirname(file)}' status   # the definition must be checked in to a repository with an origin remote` });
+    return failed({ message: `${file} is not inside a git repository, so there is nothing to open a pull request on`, fix: `git -C ${shellQuote(path.dirname(file))} status   # the definition must be checked in to a repository with an origin remote` });
   }
   const relativeFile = path.relative(fs.realpathSync(repoPath), fs.realpathSync(file));
   // A link can lead out of the repository the path names (git follows it to another one); the pull request must only touch a file inside the named repository.
   const named = repositoryAbove(path.resolve(path.dirname(file)));
   if (named !== undefined && fs.realpathSync(named) !== fs.realpathSync(repoPath)) {
-    return failed({ message: `${file} is reached through a link from the repository at ${named} into the one at ${repoPath}, so no pull request was opened`, fix: `${CLI} config set FACTORY_DEFINITION=${path.join(named, DEFAULT_DEFINITION_FILE)}   # a definition file inside the repository, not a link to another one` });
+    return failed({ message: `${file} is reached through a link from the repository at ${named} into the one at ${repoPath}, so no pull request was opened`, fix: `${setFix('FACTORY_DEFINITION', path.join(named, DEFAULT_DEFINITION_FILE))}   # a definition file inside the repository, not a link to another one` });
   }
   if (relativeFile === '' || relativeFile.startsWith('..') || path.isAbsolute(relativeFile)) {
-    return failed({ message: `${file} resolves to ${fs.realpathSync(file)}, which is outside the repository at ${repoPath}, so no pull request was opened`, fix: `${CLI} config set FACTORY_DEFINITION=${path.join(repoPath, DEFAULT_DEFINITION_FILE)}   # a definition file inside the repository, not a link to another one` });
+    return failed({ message: `${file} resolves to ${fs.realpathSync(file)}, which is outside the repository at ${repoPath}, so no pull request was opened`, fix: `${setFix('FACTORY_DEFINITION', path.join(repoPath, DEFAULT_DEFINITION_FILE))}   # a definition file inside the repository, not a link to another one` });
   }
   try {
     const opened = await openProposalPr({ relativeFile, proposal: data.proposal, title: prTitle(data.proposal), body: prBody(data, relativeFile) }, deps.vcsFor(config, provider, repoPath));
     return { command: 'improve propose', exitCode: 0, data: { ...data, pullRequest: opened.pullRequest, alreadyProposed: opened.status === 'already_proposed' }, problems: [] };
   } catch (error) {
-    if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}. Delete it to propose the change again; first check it holds nothing you want to keep`, fix: `git -C '${repoPath}' push origin --delete ${error.branch}` });
+    if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}. Delete it to propose the change again; first check it holds nothing you want to keep`, fix: `git -C ${shellQuote(repoPath)} push origin --delete ${error.branch}` });
     return failed({ message: `could not open the pull request: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}`, fix: `${CLI} improve propose   # read the dry-run report, fix the cause, then add --open-pr again` });
   }
 }
