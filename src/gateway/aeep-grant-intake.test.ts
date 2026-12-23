@@ -325,6 +325,35 @@ describe('the Ed25519 grant signature check, matching AEEP\'s sender', () => {
     Object.defineProperty(shadowed, 'type', { value: 'public' });
     expect(shadowed.type).toBe('public');
     expect(() => new Ed25519GrantAuthenticator(shadowed)).toThrow('The grant check needs an Ed25519 public key');
+    // Real keys with their own `export` that claims to be an Ed25519 public key: a private key and an X25519 key.
+    const ed25519Jwk = () => ({ kty: 'OKP', crv: 'Ed25519', x: 'x' });
+    const privateWithExport = generateKeyPairSync('ed25519').privateKey;
+    Object.defineProperty(privateWithExport, 'export', { value: ed25519Jwk });
+    expect(() => new Ed25519GrantAuthenticator(privateWithExport)).toThrow('The grant check needs an Ed25519 public key');
+    const x25519WithExport = generateKeyPairSync('x25519').publicKey;
+    Object.defineProperty(x25519WithExport, 'export', { value: ed25519Jwk });
+    expect(() => new Ed25519GrantAuthenticator(x25519WithExport)).toThrow('The grant check needs an Ed25519 public key');
+    // A private key moved onto a prototype (like a subclass) that overrides `type` and `export`.
+    const overriding = Object.create(Object.getPrototypeOf(generateKeyPairSync('ed25519').privateKey), {
+      type: { get: () => 'public' },
+      export: { value: ed25519Jwk },
+    });
+    const subclassed = generateKeyPairSync('ed25519').privateKey;
+    Object.setPrototypeOf(subclassed, overriding);
+    expect(subclassed.type).toBe('public');
+    expect(() => new Ed25519GrantAuthenticator(subclassed)).toThrow('The grant check needs an Ed25519 public key');
+    // Not a key object at all, but with its own `export` that answers like an Ed25519 public key.
+    const fakeWithExport = Object.create(KeyObject.prototype, { type: { value: 'public' }, asymmetricKeyType: { value: 'ed25519' }, export: { value: ed25519Jwk } }) as KeyObject;
+    expect(() => new Ed25519GrantAuthenticator(fakeWithExport)).toThrow('The grant check needs an Ed25519 public key');
+  });
+
+  it('should refuse real public keys of the wrong kind, including the other OKP curves and a key Node cannot export as a JWK', () => {
+    for (const key of [generateKeyPairSync('x25519').publicKey, generateKeyPairSync('ed448').publicKey, generateKeyPairSync('x448').publicKey]) {
+      expect(() => new Ed25519GrantAuthenticator(key)).toThrow('The grant check needs an Ed25519 public key');
+    }
+    // Node cannot export a DSA key as a JWK, so the export throws; the check must still answer with its own message.
+    const dsa = generateKeyPairSync('dsa', { modulusLength: 1024, divisorLength: 160 }).publicKey;
+    expect(() => new Ed25519GrantAuthenticator(dsa)).toThrow('The grant check needs an Ed25519 public key');
   });
 
   it('should be built when the key is a real Ed25519 public KeyObject', () => {
