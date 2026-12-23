@@ -57,7 +57,7 @@ async function main(): Promise<void> {
   const config = loadConfig({
     PATH: process.env.PATH,
     HOME: process.env.HOME,
-    WEBHOOK_SECRET: 'sample-only-not-a-secret',
+    WEBHOOK_SECRET: 'test-sample-webhook-secret',
     LOG_LEVEL: process.env.LOG_LEVEL ?? 'warn',
     DECISION_PROVIDER: 'keyword',
     MODEL_LOW_PROVIDER: 'fake',

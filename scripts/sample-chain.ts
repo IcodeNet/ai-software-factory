@@ -20,7 +20,7 @@ import { dispatch, type HandoffShaper } from '../src/router/dispatcher';
 import { parseRoutingRules } from '../src/router/rules';
 import { WorkflowCatalog, type WorkflowFactory } from '../src/workflows/engine';
 
-const SECRET = 'sample-only-not-a-secret-0001';
+const SECRET = 'test-sample-chain-secret-value';
 
 const RULES = JSON.stringify({
   version: 1,

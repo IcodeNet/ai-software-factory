@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { InboundRequest } from '../../../ports/source';
 
 /** Invented secrets, long enough for the config rules; never used outside tests. */
-export const MOCK_SOURCE_SECRET = 'sample-source-secret-0001';
+export const MOCK_SOURCE_SECRET = 'test-source-signing-secret';
 export const MOCK_SVIX_SECRET = `whsec_${Buffer.from('sample-signing-key-0001').toString('base64')}`;
 
 /** Fixed clock for every source test: 2026-10-22T09:00:00Z, which is 1792659600 in Unix seconds. */
