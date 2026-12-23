@@ -37,16 +37,18 @@ describe('gateway: the inbound AEEP route\'s server timeouts', () => {
   // main() cannot be run in a unit test (see above), so this reads the source: it fails if the line that applies the
   // receive and request timeouts is removed, applied to something other than the listening server, no longer depends
   // on the composition being on, or moved ahead of the server being created.
-  const source = readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
+  // Block comments (/* ... */) and line comments (// ...) are removed first, so a commented-out copy of the line does
+  // not count. index.ts has no '/*' or '//' inside a string, so this simple removal is safe for it.
+  const code = readFileSync(path.join(__dirname, 'index.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 
   it('should apply the timeouts to the listening server only when the AEEP composition is on', () => {
-    // Anchored to the start of a line (after indentation), so a commented-out copy does not count.
+    // Anchored to the start of a line (after indentation), so the line must be code of its own.
     const line = /^[ \t]*if \(aeep\.status === 'on'\) limitAeepInboundServerTimes\(server\);/gm;
-    const found = [...source.matchAll(line)];
+    const found = [...code.matchAll(line)];
     expect(found).toHaveLength(1);
-    expect(source.match(/limitAeepInboundServerTimes\(/g)).toHaveLength(1);
+    expect(code.match(/limitAeepInboundServerTimes\(/g)).toHaveLength(1);
     // The server must be found first, or the order check below would compare against -1 and check nothing.
-    const listen = source.indexOf('const server = app.listen(');
+    const listen = code.indexOf('const server = app.listen(');
     expect(listen).toBeGreaterThanOrEqual(0);
     expect(found[0]?.index).toBeGreaterThan(listen);
   });
