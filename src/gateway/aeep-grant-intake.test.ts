@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { generateKeyPairSync, sign as signBytes, type KeyObject } from 'node:crypto';
+import { KeyObject, generateKeyPairSync, sign as signBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AEEP_GRANT_MAX_SKEW_MS, AeepGrantIntakeCore, Ed25519GrantAuthenticator, canonicalGrantBytes, type AeepGrantMessage } from './aeep-grant-intake';
 import { AeepPrGateway, canonicalRevocationBytes, type AeepEffectPort, type AeepEffectStep } from './aeep-pr-gateway';
@@ -304,6 +304,84 @@ describe('the Ed25519 grant signature check, matching AEEP\'s sender', () => {
     expect(() => new Ed25519GrantAuthenticator(aeep.privateKey)).toThrow('Ed25519 public key');
     expect(() => new Ed25519GrantAuthenticator(generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey)).toThrow('Ed25519 public key');
     expect(() => new Ed25519GrantAuthenticator(undefined as unknown as KeyObject)).toThrow('Ed25519 public key');
+  });
+
+  it('should refuse to be built when the key only looks like an Ed25519 public key', () => {
+    const lookAlike = { type: 'public', asymmetricKeyType: 'ed25519' } as unknown as KeyObject;
+    expect(() => new Ed25519GrantAuthenticator(lookAlike)).toThrow('The grant check needs an Ed25519 public key');
+    expect(() => new Ed25519GrantAuthenticator(Object.create(KeyObject.prototype) as KeyObject)).toThrow('The grant check needs an Ed25519 public key');
+    // An object made from the KeyObject prototype with its own copied fields.
+    const branded = Object.create(KeyObject.prototype, { type: { value: 'public' }, asymmetricKeyType: { value: 'ed25519' } }) as KeyObject;
+    expect(branded instanceof KeyObject && branded.type === 'public' && branded.asymmetricKeyType === 'ed25519').toBe(true);
+    expect(() => new Ed25519GrantAuthenticator(branded)).toThrow('The grant check needs an Ed25519 public key');
+    // A proxy (an object standing in for another) that claims the KeyObject prototype.
+    const proxied = new Proxy({ type: 'public', asymmetricKeyType: 'ed25519' }, { getPrototypeOf: () => KeyObject.prototype }) as unknown as KeyObject;
+    expect(proxied instanceof KeyObject).toBe(true);
+    expect(() => new Ed25519GrantAuthenticator(proxied)).toThrow('The grant check needs an Ed25519 public key');
+    // A proxy around a real public key.
+    expect(() => new Ed25519GrantAuthenticator(new Proxy(aeep.publicKey, {}))).toThrow('The grant check needs an Ed25519 public key');
+    // A real Ed25519 private key whose own `type` field is set to 'public'.
+    const shadowed = generateKeyPairSync('ed25519').privateKey;
+    Object.defineProperty(shadowed, 'type', { value: 'public' });
+    expect(shadowed.type).toBe('public');
+    expect(() => new Ed25519GrantAuthenticator(shadowed)).toThrow('The grant check needs an Ed25519 public key');
+    // Real keys with their own `export` that claims to be an Ed25519 public key: a private key and an X25519 key.
+    const ed25519Jwk = () => ({ kty: 'OKP', crv: 'Ed25519', x: 'x' });
+    const privateWithExport = generateKeyPairSync('ed25519').privateKey;
+    Object.defineProperty(privateWithExport, 'export', { value: ed25519Jwk });
+    expect(() => new Ed25519GrantAuthenticator(privateWithExport)).toThrow('The grant check needs an Ed25519 public key');
+    const x25519WithExport = generateKeyPairSync('x25519').publicKey;
+    Object.defineProperty(x25519WithExport, 'export', { value: ed25519Jwk });
+    expect(() => new Ed25519GrantAuthenticator(x25519WithExport)).toThrow('The grant check needs an Ed25519 public key');
+    // A private key moved onto a prototype (like a subclass) that overrides `type` and `export`.
+    const overriding = Object.create(Object.getPrototypeOf(generateKeyPairSync('ed25519').privateKey), {
+      type: { get: () => 'public' },
+      export: { value: ed25519Jwk },
+    });
+    const subclassed = generateKeyPairSync('ed25519').privateKey;
+    Object.setPrototypeOf(subclassed, overriding);
+    expect(subclassed.type).toBe('public');
+    expect(() => new Ed25519GrantAuthenticator(subclassed)).toThrow('The grant check needs an Ed25519 public key');
+    // Not a key object at all, but with its own `export` that answers like an Ed25519 public key.
+    const fakeWithExport = Object.create(KeyObject.prototype, { type: { value: 'public' }, asymmetricKeyType: { value: 'ed25519' }, export: { value: ed25519Jwk } }) as KeyObject;
+    expect(() => new Ed25519GrantAuthenticator(fakeWithExport)).toThrow('The grant check needs an Ed25519 public key');
+  });
+
+  it('should refuse real public keys of the wrong kind, including the other OKP curves and a key Node cannot export as a JWK', () => {
+    for (const key of [generateKeyPairSync('x25519').publicKey, generateKeyPairSync('ed448').publicKey, generateKeyPairSync('x448').publicKey]) {
+      expect(() => new Ed25519GrantAuthenticator(key)).toThrow('The grant check needs an Ed25519 public key');
+    }
+    // Node cannot export a DSA key as a JWK, so the export throws; the check must still answer with its own message.
+    const dsa = generateKeyPairSync('dsa', { modulusLength: 1024, divisorLength: 160 }).publicKey;
+    expect(() => new Ed25519GrantAuthenticator(dsa)).toThrow('The grant check needs an Ed25519 public key');
+  });
+
+  it('should still accept a good grant when the real public key passed in is altered after it passes the check', async () => {
+    // Node 22's crypto.verify reads `type` from the object itself, so the check must verify with its own copy.
+    const noPrototype = generateKeyPairSync('ed25519');
+    Object.setPrototypeOf(noPrototype.publicKey, null);
+    const plainPrototype = generateKeyPairSync('ed25519');
+    Object.setPrototypeOf(plainPrototype.publicKey, Object.prototype);
+    const secretType = generateKeyPairSync('ed25519');
+    Object.defineProperty(secretType.publicKey, 'type', { value: 'secret' });
+    for (const pair of [noPrototype, plainPrototype, secretType]) {
+      const altered = new Ed25519GrantAuthenticator(pair.publicKey);
+      const grant = { ...fields, signature: aeepSign(pair.privateKey, canonicalGrantBytes(fields)) };
+      expect(await altered.verify(grant)).toBe(true);
+      expect(await altered.verify({ ...grant, fence: 3 })).toBe(false);
+    }
+  });
+
+  it('should be built when the key is a real Ed25519 public KeyObject', () => {
+    expect(aeep.publicKey).toBeInstanceOf(KeyObject);
+    expect(new Ed25519GrantAuthenticator(aeep.publicKey)).toBeInstanceOf(Ed25519GrantAuthenticator);
+  });
+
+  it('should fail closed, answering false and not throwing, when building the signed text throws inside the check', async () => {
+    // A BigInt generation cannot be written as JSON, so the check throws inside its own try; the catch must answer false.
+    const bigFence = signed({ fence: 1n as unknown as number });
+    expect(() => canonicalGrantBytes(bigFence)).toThrow(TypeError);
+    await expect(check.verify(bigFence)).resolves.toBe(false);
   });
 
   it('should make the fence refuse the older generation once an AEEP-signed grant is recorded through the core', async () => {

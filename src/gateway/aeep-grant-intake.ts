@@ -1,4 +1,5 @@
-import { verify as verifySignature, type KeyObject } from 'node:crypto';
+import { KeyObject, createPublicKey, generateKeyPairSync, verify as verifySignature, type JsonWebKey } from 'node:crypto';
+import { types } from 'node:util';
 import { AEEP_REVOCATION_MAX_SKEW_MS, systemGatewayClock, type GatewayClock } from './aeep-pr-gateway';
 import { AEEP_MAX_FENCE, type SqliteJobLedger } from '../ledger/job-ledger';
 
@@ -42,6 +43,29 @@ export interface AeepGrantAuthenticator {
 /** An Ed25519 signature is 64 bytes, which is exactly 86 base64url characters with no padding. */
 const ED25519_SIGNATURE_BASE64URL = /^[A-Za-z0-9_-]{86}$/;
 
+/** Node's own `type` getter and its own `export` for public keys, taken once when this file loads. The check calls
+ * these on the key rather than whatever the key object offers, because a real key can carry its own `type` or
+ * `export` property, or sit on a subclass that overrides them. Node does not export its public-key class, so its
+ * `export` is read from a throwaway Ed25519 public key made here (it is never used for anything else). */
+const nodeKeyType = Object.getOwnPropertyDescriptor(KeyObject.prototype, 'type')?.get;
+const nodePublicKeyExport: unknown = Object.getPrototypeOf(generateKeyPairSync('ed25519').publicKey)?.export;
+
+/** True only for a real Node.js `KeyObject` holding an Ed25519 public key. `instanceof`, the `type` fields and even
+ * `export` can be faked (an object made from `KeyObject.prototype`, a proxy, a key with its own `type` or `export`, or
+ * a subclass that overrides them), so the check asks Node whether this is a real key object, refuses proxies, reads
+ * the key's type with Node's own getter, and exports the key with Node's own method as a JWK (JSON Web Key): `kty`
+ * 'OKP' with `crv` 'Ed25519' is an Ed25519 key, and no `d` field means it holds no private part. Anything that throws
+ * on the way (a DSA key, for example, cannot be exported as a JWK) counts as no. */
+function isEd25519PublicKey(key: unknown): boolean {
+  try {
+    if (!types.isKeyObject(key) || types.isProxy(key)) return false;
+    if (typeof nodeKeyType !== 'function' || typeof nodePublicKeyExport !== 'function') return false;
+    if (Reflect.apply(nodeKeyType, key, []) !== 'public') return false;
+    const jwk = Reflect.apply(nodePublicKeyExport, key, [{ format: 'jwk' }]) as { kty?: unknown; crv?: unknown; d?: unknown };
+    return jwk.kty === 'OKP' && jwk.crv === 'Ed25519' && jwk.d === undefined;
+  } catch { return false; }
+}
+
 /**
  * The real grant signature check, matching AEEP's sender (IcodeNet/icode-aeep, `ed25519Signer` in
  * `src/host/factory-sender-wiring.ts` and `canonicalGrantBytes` in `src/execution/factory-inbound-sender.ts`): an
@@ -51,11 +75,22 @@ const ED25519_SIGNATURE_BASE64URL = /^[A-Za-z0-9_-]{86}$/;
  * supplies the key (owed: where the trial host reads it from). Only the strict form is accepted: exactly 86 base64url
  * characters that decode to 64 bytes and encode back to the same text, so no padded, standard-alphabet or otherwise
  * altered copy of a valid signature is let through. A key that is not an Ed25519 public key is refused when the check
- * is built, so a private key, or a key of another kind, can never be configured by mistake.
+ * is built, so a private key, or a key of another kind, can never be configured by mistake. The key must be a real
+ * Node.js `KeyObject`, and its type and kind are read with Node's own getter and export method: anything that only
+ * imitates a key (copied fields, the `KeyObject` prototype, a proxy, or a key with its own `type` or `export`) is
+ * refused at start-up too, because it would otherwise build, refuse every grant, and the 401 Unauthorized answers
+ * would stop AEEP's sender.
  */
 export class Ed25519GrantAuthenticator implements AeepGrantAuthenticator {
-  constructor(private readonly publicKey: KeyObject) {
-    if (publicKey?.type !== 'public' || publicKey.asymmetricKeyType !== 'ed25519') throw new Error('The grant check needs an Ed25519 public key');
+  /** A fresh key made from Node's own export of the key passed in, so nothing about that object (its prototype, or
+   * its own `type`, which Node 22's `crypto.verify` reads from the object itself) can change how grants are checked
+   * after start-up. */
+  private readonly publicKey: KeyObject;
+
+  constructor(publicKey: KeyObject) {
+    if (!isEd25519PublicKey(publicKey)) throw new Error('The grant check needs an Ed25519 public key');
+    const jwk = Reflect.apply(nodePublicKeyExport as (options: { format: 'jwk' }) => JsonWebKey, publicKey, [{ format: 'jwk' }]);
+    this.publicKey = createPublicKey({ key: jwk, format: 'jwk' });
   }
 
   async verify(message: AeepGrantMessage): Promise<boolean> {
