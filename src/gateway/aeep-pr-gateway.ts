@@ -218,9 +218,11 @@ export function canonicalRevocationBytes(message: Omit<AeepRevocationMessage, 's
   return JSON.stringify(['aeep-revocation-v1', message.taskId, message.fence, message.nonce, message.issuedAtMs]);
 }
 
-/** The authentication check, behind an interface. The real one (owed) uses the receipt host's machine identity. */
+/** The authentication check, behind an interface. The real one (owed) uses the receipt host's machine identity. It is
+ * given the request's abort signal: a check that waits on anything (a key service, a network call) must stop when the
+ * signal aborts, because the answer has then already gone out as `unavailable`. */
 export interface AeepRevocationAuthenticator {
-  verify(message: AeepRevocationMessage): Promise<boolean>;
+  verify(message: AeepRevocationMessage, signal?: AbortSignal): Promise<boolean>;
 }
 
 export type AeepRevocationResponse =
@@ -237,15 +239,19 @@ export class AeepRevocationCore {
     private readonly clock: GatewayClock = systemGatewayClock,
   ) {}
 
-  async revoke(message: AeepRevocationMessage): Promise<AeepRevocationResponse> {
+  /** `signal` is the inbound request's: once it aborts, the caller has been answered `unavailable`, so the check is not
+   * started and nothing is written. AEEP sends the revocation again, as it does for any `unavailable`. */
+  async revoke(message: AeepRevocationMessage, signal?: AbortSignal): Promise<AeepRevocationResponse> {
     const shaped = typeof message?.taskId === 'string' && message.taskId.trim() !== '' && message.taskId.length <= 128 &&
       message.taskId === message.taskId.trim() && Number.isSafeInteger(message.fence) && message.fence >= 1 &&
       message.fence <= AEEP_MAX_FENCE && typeof message.nonce === 'string' &&
       message.nonce.trim() !== '' && message.nonce.length <= 256 && Number.isSafeInteger(message.issuedAtMs) &&
       typeof message.signature === 'string';
     if (!shaped) return { status: 'rejected', reason: 'invalid' };
+    if (signal?.aborted) return { status: 'unavailable' };
     let authentic = false;
-    try { authentic = await this.authenticator.verify(message) === true; } catch { authentic = false; }
+    try { authentic = await this.authenticator.verify(message, signal) === true; } catch { authentic = false; }
+    if (signal?.aborted) return { status: 'unavailable' };
     if (!authentic) return { status: 'rejected', reason: 'unauthenticated' };
     // A clock that throws is an outage: `unavailable`, which is not an acknowledgement.
     let now: number;

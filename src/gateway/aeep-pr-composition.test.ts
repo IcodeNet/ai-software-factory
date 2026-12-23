@@ -95,6 +95,11 @@ describe('AEEP composition fails closed when the switch is on', () => {
     ['no inbound revocation check', { host: { inbound: { ...fakeInbound(), revocations: undefined as never } } }, 'inbound revocation signature check'],
     ['an inbound timeout of zero', { host: { inbound: { ...fakeInbound(), timeoutMs: 0 } } }, 'valid inbound timeout (1 to 30,000 milliseconds)'],
     ['an inbound timeout over 30 seconds', { host: { inbound: { ...fakeInbound(), timeoutMs: 30_001 } } }, 'valid inbound timeout (1 to 30,000 milliseconds)'],
+    ['an inbound receive timeout of zero', { host: { inbound: { ...fakeInbound(), receiveTimeoutMs: 0 } } }, 'valid inbound receive timeout (1 millisecond up to the inbound timeout)'],
+    ['an inbound receive timeout over the default deadline', { host: { inbound: { ...fakeInbound(), receiveTimeoutMs: 5001 } } }, 'valid inbound receive timeout (1 millisecond up to the inbound timeout)'],
+    ['an inbound receive timeout over the given deadline', { host: { inbound: { ...fakeInbound(), timeoutMs: 100, receiveTimeoutMs: 101 } } }, 'valid inbound receive timeout (1 millisecond up to the inbound timeout)'],
+    ['an inbound limit of zero requests at once', { host: { inbound: { ...fakeInbound(), maxInFlight: 0 } } }, 'valid inbound limit on requests at once (1 to 64)'],
+    ['an inbound limit over 64 requests at once', { host: { inbound: { ...fakeInbound(), maxInFlight: 65 } } }, 'valid inbound limit on requests at once (1 to 64)'],
   ])('should log and register nothing with %s', async (_name, opts, missing) => {
     const r = rig(opts);
     expect(r.result).toMatchObject({ status: 'failed-closed' });
@@ -104,6 +109,23 @@ describe('AEEP composition fails closed when the switch is on', () => {
     expect(r.fake.runner).not.toHaveBeenCalled();
     expect(r.repairAccountId).not.toHaveBeenCalled();
     expect(r.ledger.listAeepRepairJobs()).toEqual([]);
+  });
+
+  it('should hand the host\'s limit on requests at once to the mounted route', async () => {
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    const inbound = fakeInbound();
+    const verify = vi.fn(async () => { await held; return { subject: 'aeep-controller', workerId: 'aeep', expiresAt: Number.MAX_SAFE_INTEGER }; });
+    const r = rig({ host: { inbound: { ...inbound, sender: { verify }, maxInFlight: 1 } } });
+    const app = appWith(r.result);
+    const body = { taskId: 'wire-task', fence: 2, issuedAtMs: Date.now(), signature: 'fixture-signature' };
+    const first = request(app).post(`${AEEP_INBOUND_BASE_PATH}/grants`).set('Authorization', 'Bearer fixture-sender').send(body).then(res => res.status);
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(1));
+    await request(app).post(`${AEEP_INBOUND_BASE_PATH}/grants`).set('Authorization', 'Bearer fixture-sender').send(body).expect('Retry-After', '1').expect(503);
+    expect(verify).toHaveBeenCalledTimes(1);
+    release();
+    expect(await first).toBe(200);
+    if (r.result.status === 'on') r.result.stop();
   });
 
   it('should mount no inbound route when a piece is missing', () => {

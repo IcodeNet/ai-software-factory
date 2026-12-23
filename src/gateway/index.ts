@@ -1,6 +1,7 @@
 import { RunRegistry } from '../workflows/run-registry';
 import { CHECK_EVERY_MS, wireScans } from '../scan/wire';
 import { aeepInboundRouters, composeAeepPrGateway } from './aeep-pr-composition';
+import { limitAeepInboundServerTimes } from './aeep-inbound-http';
 import '../lib/node-guard';
 import { explainSystemError } from '../lib/explain-error';
 import { loadEnvFiles } from '../lib/load-env';
@@ -206,6 +207,9 @@ function main(): void {
       'gateway listening',
     );
   });
+  /** The inbound AEEP route's deadline starts only once its handler runs, so the listener that mounts it bounds slow headers
+   * and slow requests itself. Off (the default) mounts no such route and leaves the server's timeouts as they were. */
+  if (aeep.status === 'on') limitAeepInboundServerTimes(server);
   /** `listen()`'s callback can fire from a stale `'listening'` handler state even when the port is in fact taken (seen for real with EADDRINUSE); without this the process logs success and then exits quietly once the event loop empties. */
   server.on('error', (error: NodeJS.ErrnoException) => {
     logger.error({ port: config.PORT, code: error.code, reason: error.message }, 'gateway failed to start listening');

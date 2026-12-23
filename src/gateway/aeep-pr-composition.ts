@@ -6,7 +6,7 @@ import { createGitHubAeepRepair } from '../adapters/vcs/github-aeep-pr-repair';
 import type { SqliteJobLedger } from '../ledger/job-ledger';
 import type { CommandRunner } from '../lib/run-command';
 import { AeepGrantIntakeCore, type AeepGrantAuthenticator } from './aeep-grant-intake';
-import { createAeepInboundRouter, machineSenderCheck } from './aeep-inbound-http';
+import { AEEP_INBOUND_TIMEOUT_MS, createAeepInboundRouter, machineSenderCheck } from './aeep-inbound-http';
 import type { AeepPrObservationAuthority } from './aeep-pr-binding';
 import type { AeepPrEffectAuthority } from './aeep-pr-creation';
 import { selectAeepPrEntry, type AeepPrAttemptEntry } from './aeep-pr-entry';
@@ -64,8 +64,10 @@ export interface AeepGatewayHost {
   /** The account the repair credential acts as. Defaults to a read of the code host. */
   repairAccountId?: () => Promise<number | undefined>;
   /** The checks for the inbound revocation and grant route: the machine identity verifier for AEEP's transport
-   * credential, the one sender identity it must name, and the signature check for each message kind. The real ones are owed. */
-  inbound?: { sender: ControllerIdentityVerifier; senderSubject: string; grants: AeepGrantAuthenticator; revocations: AeepRevocationAuthenticator; timeoutMs?: number };
+   * credential, the one sender identity it must name, and the signature check for each message kind. The real ones are owed.
+   * The deadline, body receive limit and limit on requests at once default to the route's design defaults. */
+  inbound?: { sender: ControllerIdentityVerifier; senderSubject: string; grants: AeepGrantAuthenticator; revocations: AeepRevocationAuthenticator;
+    timeoutMs?: number; receiveTimeoutMs?: number; maxInFlight?: number };
 }
 
 export interface AeepCompositionOptions {
@@ -111,6 +113,11 @@ function missingPieces(options: AeepCompositionOptions): string[] {
   if (inbound?.revocations === undefined) missing.push('inbound revocation signature check');
   const timeoutMs = inbound?.timeoutMs;
   if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000)) missing.push('valid inbound timeout (1 to 30,000 milliseconds)');
+  const receiveTimeoutMs = inbound?.receiveTimeoutMs;
+  if (receiveTimeoutMs !== undefined && (!Number.isSafeInteger(receiveTimeoutMs) || receiveTimeoutMs < 1 || receiveTimeoutMs > (timeoutMs ?? AEEP_INBOUND_TIMEOUT_MS)))
+    missing.push('valid inbound receive timeout (1 millisecond up to the inbound timeout)');
+  const maxInFlight = inbound?.maxInFlight;
+  if (maxInFlight !== undefined && (!Number.isSafeInteger(maxInFlight) || maxInFlight < 1 || maxInFlight > 64)) missing.push('valid inbound limit on requests at once (1 to 64)');
   return missing;
 }
 
@@ -148,7 +155,9 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
     const clock = { nowMs, after: systemGatewayClock.after };
     inbound = createAeepInboundRouter({ revocations: new AeepRevocationCore(ledger, checks.revocations, clock),
       grants: new AeepGrantIntakeCore(ledger, checks.grants, clock), authenticate: machineSenderCheck(checks.sender, checks.senderSubject, nowMs),
-      ...(checks.timeoutMs === undefined ? {} : { timeoutMs: checks.timeoutMs }) });
+      ...(checks.timeoutMs === undefined ? {} : { timeoutMs: checks.timeoutMs }),
+      ...(checks.receiveTimeoutMs === undefined ? {} : { receiveTimeoutMs: checks.receiveTimeoutMs }),
+      ...(checks.maxInFlight === undefined ? {} : { maxInFlight: checks.maxInFlight }) });
     rawEntry = selectAeepPrEntry({ enabled: true, ledger, clock: { nowMs, after: systemGatewayClock.after }, authority: host.creationAuthority as AeepPrEffectAuthority,
       buildEffect: () => createGitHubAeepPrEffect({ ...common, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, token: host.credentials.effect as string }, runner) });
     repair = createGitHubAeepRepair({ ...common, repositoryId: provider.repositoryId, gatewayAuthorId: authorId, flagGuideUrl: provider.flagGuideUrl, token: host.credentials.repair as string }, runner);
