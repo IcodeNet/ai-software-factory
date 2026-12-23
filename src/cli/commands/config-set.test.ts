@@ -3,11 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'dotenv';
 import { MOCK_SECRET_VALUE, makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
 import { makeMockDefinitionFile } from '../__mocks__/makeMockDefinitionFile.mock';
+import { makeMockOddFolder } from '../__mocks__/makeMockOddFolder.mock';
 import { configSet, configUnset } from './config-set';
 import { configShow } from './config-show';
 import { formatText } from '../format';
 
 describe('configSet', () => {
+  it('should quote the settings file in the ls Fix when it cannot be read and its path holds a space, a quote and $', () => {
+    const context = makeMockCliContext();
+    const envFile = makeMockOddFolder(context.cwd);
+
+    expect(configSet({ ...context, envFile }, 'LOG_LEVEL=debug').problems).toEqual([{ message: `cannot read ${context.cwd}/acme widgets o'brien $HOME (EISDIR)`, fix: `ls -l '${context.cwd}/acme widgets o'\\''brien $HOME'` }]);
+  });
+
   it('should refuse a secret key and say where to set it when asked to store one', () => {
     const context = makeMockCliContext();
 

@@ -6,6 +6,7 @@ import { redactText } from '../../events/redact';
 import { loadDefinition } from '../../definition/load';
 import { definitionToSettings } from '../../definition/to-settings';
 import { findSetting, looksSecretByName, validateValue } from '../settings';
+import { shellQuote as quote } from '../fixes';
 import { CLI, type CliContext, type CommandResult, type Problem } from '../types';
 
 export interface BenchOptions {
@@ -19,9 +20,6 @@ export interface BenchOptions {
 export type BenchData = Partial<BenchReport> & { savedTo?: string };
 
 const GUIDE = 'docs/guide/benchmarks.md';
-
-/** Single quotes keep a path with spaces as one argument when the Fix line is pasted. */
-const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
 /** Built from the parsed pairs, with credentials in a URL and token-shaped values masked, so the table and saved report never hold them. */
 function overlayLabel(settings: Record<string, string>): string {

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { FACTORY_CHECKOUT_PATH } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
 import { factoryDefinitionSchema } from '../../definition/schema';
+import { shellQuote as quote } from '../fixes';
 import { CLI, type CliContext, type CommandResult } from '../types';
 
 export const DEFAULT_DEFINITION_FILE = 'factory.json';
@@ -13,11 +14,6 @@ export interface DefinitionValidateData {
   file: string;
   valid: boolean;
   name?: string;
-}
-
-/** Single quotes keep a path with spaces or shell characters as one argument when the Fix line is pasted. */
-function quote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 /** Checks the file against the schema only; `config check` also checks the one FACTORY_DEFINITION names. */

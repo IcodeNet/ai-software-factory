@@ -1,6 +1,6 @@
 import { definitionFindings } from '../definition-findings';
 import { readableByOthers, readEnvFile, retiredEnvFile, settingsLayers } from '../env-file';
-import { exampleFor, secretFix, setFix } from '../fixes';
+import { exampleFor, secretFix, setFix, shellQuote } from '../fixes';
 import { configIssues, findSetting, listSettings, looksSecretByName } from '../settings';
 import type { CliContext, CommandResult, Problem } from '../types';
 
@@ -61,7 +61,7 @@ function fileProblems(values: Record<string, string>, file: string): Problem[] {
 /** The file may hold secrets, so it must be private, and a left-over factory.env is never read. */
 export function placeProblems(envFile: string, cwd: string): Problem[] {
   const problems: Problem[] = [];
-  if (readableByOthers(envFile)) problems.push({ message: `${envFile} can be read by other users on this machine, and it may hold secrets`, fix: `chmod 600 ${envFile}` });
+  if (readableByOthers(envFile)) problems.push({ message: `${envFile} can be read by other users on this machine, and it may hold secrets`, fix: `chmod 600 ${shellQuote(envFile)}` });
   const retired = retiredEnvFile(envFile, cwd);
   if (retired !== undefined) problems.push({ message: `${retired.path} is no longer read: the factory uses one settings file, ${envFile}`, fix: retired.fix });
   return problems;
@@ -71,7 +71,7 @@ export function placeProblems(envFile: string, cwd: string): Problem[] {
 export function configCheck(context: CliContext): CommandResult<ConfigCheckData> {
   const file = readEnvFile(context.envFile);
   const problems: Problem[] = [];
-  if (file.error !== undefined) problems.push({ message: `cannot read ${file.path} (${file.error})`, fix: `ls -l ${file.path}` });
+  if (file.error !== undefined) problems.push({ message: `cannot read ${file.path} (${file.error})`, fix: `ls -l ${shellQuote(file.path)}` });
   problems.push(...fileProblems(file.values, file.path), ...placeProblems(file.path, context.cwd));
   const layer = settingsLayers(context.envFile, context.env, context.cwd);
   const definition = definitionFindings(layer, context.env);

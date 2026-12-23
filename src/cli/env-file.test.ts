@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { makeMockCliContext } from './__mocks__/makeMockCliContext.mock';
 import { createRequire } from 'node:module';
+import { makeMockOddFolder } from './__mocks__/makeMockOddFolder.mock';
 import { DOTENV_LINE, effectiveEnv, formatValue, readableByOthers, readEnvFile, retiredEnvFile, removeLine, resolveEnvFilePath, upsertLine, writeFileAtomic } from './env-file';
 
 describe('resolveEnvFilePath', () => {
@@ -51,6 +52,14 @@ describe('retiredEnvFile', () => {
     fs.writeFileSync(path.join(dir, 'factory.env'), 'PORT=1\n');
 
     expect(retiredEnvFile(path.join(dir, 'factory.env'), dir)).toBeUndefined();
+  });
+
+  it('should quote each path in the move Fix when the folder name holds a space, a quote and $', () => {
+    const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'factory-envfile-'));
+    const dir = makeMockOddFolder(base);
+    fs.writeFileSync(path.join(dir, 'factory.env'), 'PORT=1\n');
+
+    expect(retiredEnvFile(path.join(dir, '.env'), dir)?.fix).toBe(`{ echo; cat '${base}/acme widgets o'\\''brien $HOME/factory.env'; } >> '${base}/acme widgets o'\\''brien $HOME/.env' && chmod 600 '${base}/acme widgets o'\\''brien $HOME/.env' && rm '${base}/acme widgets o'\\''brien $HOME/factory.env'   # moves its settings into the one settings file`);
   });
 });
 

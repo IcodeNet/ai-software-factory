@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { MOCK_SECRET_VALUE, makeMockCliContext } from '../__mocks__/makeMockCliContext.mock';
 import { makeMockDefinitionFile } from '../__mocks__/makeMockDefinitionFile.mock';
+import { makeMockOddFolder } from '../__mocks__/makeMockOddFolder.mock';
 import { formatText } from '../format';
 import { configCheck } from './config-check';
 
@@ -45,7 +46,7 @@ describe('configCheck', () => {
     fs.writeFileSync(context.envFile, 'LOG_LEVEL=info\n', { mode: 0o644 });
     fs.chmodSync(context.envFile, 0o644);
 
-    expect(configCheck(context).problems).toEqual([{ message: `${context.envFile} can be read by other users on this machine, and it may hold secrets`, fix: `chmod 600 ${context.envFile}` }]);
+    expect(configCheck(context).problems).toEqual([{ message: `${context.envFile} can be read by other users on this machine, and it may hold secrets`, fix: `chmod 600 '${context.envFile}'` }]);
   });
 
   it('should say how to move a left-over factory.env into the settings file when one sits beside it', () => {
@@ -53,7 +54,31 @@ describe('configCheck', () => {
     fs.writeFileSync(path.join(context.cwd, 'factory.env'), 'SCAN_ENABLED=true\n');
     const retired = path.join(context.cwd, 'factory.env');
 
-    expect(configCheck(context).problems).toEqual([{ message: `${retired} is no longer read: the factory uses one settings file, ${context.envFile}`, fix: `{ echo; cat ${retired}; } >> ${context.envFile} && chmod 600 ${context.envFile} && rm ${retired}   # moves its settings into the one settings file` }]);
+    expect(configCheck(context).problems).toEqual([{ message: `${retired} is no longer read: the factory uses one settings file, ${context.envFile}`, fix: `{ echo; cat '${retired}'; } >> '${context.envFile}' && chmod 600 '${context.envFile}' && rm '${retired}'   # moves its settings into the one settings file` }]);
+  });
+
+  it('should quote the settings file in the chmod Fix when its path holds a space, a quote and $', () => {
+    const context = makeMockCliContext({ env: { WEBHOOK_SECRET: VALID_SECRET } });
+    const envFile = `${makeMockOddFolder(context.cwd)}/.env`;
+    fs.writeFileSync(envFile, 'LOG_LEVEL=info\n');
+    fs.chmodSync(envFile, 0o644);
+
+    expect(configCheck({ ...context, envFile }).problems.map((problem) => problem.fix)).toEqual([`chmod 600 '${context.cwd}/acme widgets o'\\''brien $HOME/.env'`]);
+  });
+
+  it('should quote every path in the move Fix when the folder holding factory.env has a space, a quote and $ in its name', () => {
+    const base = makeMockCliContext({ env: { WEBHOOK_SECRET: VALID_SECRET } });
+    const cwd = makeMockOddFolder(base.cwd);
+    fs.writeFileSync(path.join(cwd, 'factory.env'), 'SCAN_ENABLED=true\n');
+
+    expect(configCheck({ ...base, cwd, envFile: path.join(cwd, '.env') }).problems.map((problem) => problem.fix)).toEqual([`{ echo; cat '${base.cwd}/acme widgets o'\\''brien $HOME/factory.env'; } >> '${base.cwd}/acme widgets o'\\''brien $HOME/.env' && chmod 600 '${base.cwd}/acme widgets o'\\''brien $HOME/.env' && rm '${base.cwd}/acme widgets o'\\''brien $HOME/factory.env'   # moves its settings into the one settings file`]);
+  });
+
+  it('should quote the settings file in the ls Fix when it cannot be read and its path holds a space, a quote and $', () => {
+    const context = makeMockCliContext({ env: { WEBHOOK_SECRET: VALID_SECRET } });
+    const envFile = makeMockOddFolder(context.cwd);
+
+    expect(configCheck({ ...context, envFile }).problems[0]).toEqual({ message: `cannot read ${context.cwd}/acme widgets o'brien $HOME (EISDIR)`, fix: `ls -l '${context.cwd}/acme widgets o'\\''brien $HOME'` });
   });
 
   it('should point at config set when a file value is invalid', () => {

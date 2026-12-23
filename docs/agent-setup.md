@@ -126,6 +126,6 @@ Report what you ran and the exit codes. Paste `npm run factory -- config show --
 | --- | --- |
 | exit 2 | You typed the command wrong. Run `npm run factory -- help`. |
 | `node: ...: not found` with exit 9 | You passed `--env-file`; Node took it. Use `--file`. |
-| `... can be read by other users on this machine, and it may hold secrets` | Run the printed `chmod 600 <file>`. |
+| `... can be read by other users on this machine, and it may hold secrets` | Run the printed `chmod 600 '<file>'` (the path is in single quotes, so it pastes as one argument). |
 | `.../factory.env is no longer read` | Run the printed Fix: it appends `factory.env` to `.env`, makes `.env` private and removes `factory.env`. |
 | `is not a setting the gateway reads; did you mean ...` | Use one of the names shown. |

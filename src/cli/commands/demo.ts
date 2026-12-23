@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { runCommand, type CommandRunner } from '../../lib/run-command';
+import { shellQuote } from '../fixes';
 import type { CliContext, CommandResult, Problem } from '../types';
 
 export interface DemoData {
@@ -36,7 +37,7 @@ export async function demoCommand(context: CliContext, runner: CommandRunner = r
   const status = outcome === undefined ? undefined : /"status":"([^"]+)"/.exec(outcome)?.[1];
   const tempFolder = lineValue(result.stdout, 'temp folder');
   const branch = lineValue(result.stdout, 'commit on work branch') === undefined ? undefined : 'ai-factory/sample-1';
-  const whereToLook = tempFolder === undefined ? [] : [`git -C ${path.join(tempFolder, 'origin.git')} log --oneline ai-factory/sample-1`, `git -C ${path.join(tempFolder, 'origin.git')} show --stat ai-factory/sample-1`, `ls ${tempFolder}`];
+  const whereToLook = tempFolder === undefined ? [] : [`git -C ${shellQuote(path.join(tempFolder, 'origin.git'))} log --oneline ai-factory/sample-1`, `git -C ${shellQuote(path.join(tempFolder, 'origin.git'))} show --stat ai-factory/sample-1`, `ls ${shellQuote(tempFolder)}`];
   const ok = result.exitCode === 0 && status === 'branch_pushed';
   const problems: Problem[] = ok ? [] : [{ message: `sample ticket ended with ${status ?? `exit ${result.exitCode}`}`, fix: 'npm run sample:ticket   # same run, full output' }];
   return {
