@@ -1,3 +1,7 @@
+import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { HEAD_SHA, REPO, makeDispatch } from './__mocks__/makeMockAeepWiring.mock';
 import type { AeepPrReconcileResult } from './aeep-pr-binding';
@@ -7,6 +11,8 @@ import { AEEP_CLOSE_CLAIM_RETENTION_MS, AEEP_HOUSEKEEPING_MAX_PRUNE_PER_RUN, AEE
 import { AEEP_REVOCATION_MAX_SKEW_MS } from './aeep-pr-gateway';
 import { createAeepRepairReconciler, createLedgerCloseClaims, createLedgerHousekeeping, createLedgerRepairReader, createTickScheduler, wireAeepRepair } from './aeep-pr-repair-wiring';
 import type { RemoteBranchPort } from '../ports/vcs';
+import { HOLD_END_MS, HOLD_HEAD, HOLD_JOB, makeHeldLedger } from './__mocks__/makeMockAeepHold.mock';
+import { AEEP_SETTLEMENT_QUIET_MS, type AeepSettlementObserver } from './aeep-settlement';
 
 /** A ledger stand-in that lists the given jobs and grants every claim, so a test can reach the close. */
 function grantingLedger(jobs: AeepRepairJobView[] = []) {
@@ -303,5 +309,115 @@ describe('AEEP repair wiring: housekeeping and stray branches', () => {
     await wired.tick();
     expect(warn).toHaveBeenCalledWith({}, 'AEEP repair could not list branches, so it removed none this run');
     wired.stop();
+  });
+});
+
+describe('AEEP repair wiring: the closing record settles a reassignment hold (issue #105)', () => {
+  const AFTER = HOLD_END_MS + AEEP_SETTLEMENT_QUIET_MS;
+  const wire = (ledger: ReturnType<typeof makeHeldLedger>['ledger'], key: string, extra: { settlementObserver?: AeepSettlementObserver }, draft = true) => {
+    const stray = { number: 7, state: 'open', draft, headSha: HOLD_HEAD, author: { id: 9001, type: 'Bot', login: 'widgets-gateway[bot]' },
+      base: { ref: 'main', repositoryId: 123, repository: REPO }, head: { ref: `aeep/${key}`, repositoryId: 123, repository: REPO } };
+    const close = vi.fn(async () => 'closed' as const);
+    const flag = vi.fn(async () => undefined);
+    const wired = wireAeepRepair({ enabled: true, ledger, sink: { close, reopen: async () => true, flag },
+      reconcileSource: { pending: async () => [], reconcile: async () => 'unresolved' as const }, pullRequests: { listOpenAeepPullRequests: async () => [stray] },
+      policy: { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 }, tickEveryMs: CHECK_EVERY_MS,
+      nowMs: () => AFTER + 1_000, logger: { warn: vi.fn() }, ...extra });
+    return { wired, close, flag };
+  };
+
+  it('should close the stray of a revoked key, record it, read the whole head and report closed-by-repair on the status read', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      const listForSettlement = vi.fn(async () => [{ number: 7, open: false }]);
+      const { wired, close } = wire(ledger, dispatch.key, { settlementObserver: { listForSettlement } });
+      await wired.tick();
+      wired.stop();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(listForSettlement).toHaveBeenCalledWith(REPO, `refs/heads/aeep/${dispatch.key}`);
+      expect(ledger.readAeepSettlement(dispatch.key)).toEqual({ outcome: 'closed-by-repair', evidence: 'observer', evidenceAtMs: AFTER + 1_000, settledAtMs: AFTER + 1_000 });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('closed-by-repair');
+    } finally { ledger.close(); }
+  });
+
+  it('should keep the hold when there is no settlement read, or when it shows the pull request open again', async () => {
+    const without = makeHeldLedger();
+    const reopened = makeHeldLedger();
+    try {
+      const a = wire(without.ledger, without.dispatch.key, {});
+      await a.wired.tick();
+      a.wired.stop();
+      const b = wire(reopened.ledger, reopened.dispatch.key, { settlementObserver: { listForSettlement: async () => [{ number: 7, open: true }] } });
+      await b.wired.tick();
+      b.wired.stop();
+      expect(a.close).toHaveBeenCalledTimes(1);
+      expect(without.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
+      expect(reopened.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { without.ledger.close(); reopened.ledger.close(); }
+  });
+
+  it('should bring the hold back when the job lists a pull request settled as closed-by-repair open again, even though it closes it again', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.recordAeepRepairClose(dispatch.key, 7, AFTER, AFTER + 1);
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 2, pullRequests: [{ number: 7, open: false }] }, AFTER + 2, AEEP_SETTLEMENT_QUIET_MS);
+      const { wired, close } = wire(ledger, dispatch.key, { settlementObserver: { listForSettlement: async () => [{ number: 7, open: false }] } });
+      await wired.tick();
+      wired.stop();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+      expect(ledger.readAeepSettlement(dispatch.key)?.contradiction).toEqual({ source: 'repair-listing', seenAtMs: AFTER + 1_000 });
+    } finally { ledger.close(); }
+  });
+
+  it('should bring the hold back when the reopened pull request is no longer a draft, so the job only flags it', async () => {
+    const { ledger, dispatch } = makeHeldLedger();
+    try {
+      ledger.recordAeepRepairClose(dispatch.key, 7, AFTER, AFTER + 1);
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 2, pullRequests: [{ number: 7, open: false }] }, AFTER + 2, AEEP_SETTLEMENT_QUIET_MS);
+      const { wired, close, flag } = wire(ledger, dispatch.key, {}, false);
+      await wired.tick();
+      wired.stop();
+      expect(close).not.toHaveBeenCalled();
+      expect(flag).toHaveBeenCalledWith(7, 'not-a-draft');
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+    } finally { ledger.close(); }
+  });
+
+  it('should bring the hold back over two full repair runs when a reopen lands between the settlement read and its commit', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aeep-two-runs-'));
+    const file = path.join(dir, 'ledger.db');
+    const { ledger, dispatch } = makeHeldLedger({ file });
+    try {
+      const stray = { number: 7, state: 'open', draft: true, headSha: HOLD_HEAD, author: { id: 9001, type: 'Bot', login: 'widgets-gateway[bot]' },
+        base: { ref: 'main', repositoryId: 123, repository: REPO }, head: { ref: `aeep/${dispatch.key}`, repositoryId: 123, repository: REPO } };
+      let now = AFTER + 1_000;
+      const close = vi.fn(async () => 'closed' as const);
+      // Each settlement read answers "closed": in the first run the reopen lands just after that answer, before the settlement is written.
+      const listForSettlement = vi.fn(async () => [{ number: 7, open: false }]);
+      const wired = wireAeepRepair({ enabled: true, ledger, sink: { close, reopen: async () => true, flag: vi.fn(async () => undefined) },
+        reconcileSource: { pending: async () => [], reconcile: async () => 'unresolved' as const }, pullRequests: { listOpenAeepPullRequests: async () => [stray] },
+        policy: { repository: REPO, repositoryId: 123, baseBranch: 'main', gatewayAuthorId: 9001 }, tickEveryMs: CHECK_EVERY_MS,
+        nowMs: () => now, logger: { warn: vi.fn() }, settlementObserver: { listForSettlement } });
+      // Run 1: the job lists the stray open, closes it, records the close, reads the head as closed and settles.
+      await wired.tick();
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('closed-by-repair');
+      // Run 2, one tick later: the reopened pull request is listed open before anything is closed, so the hold comes back,
+      // and the job closes it again. The second close is kept as a later close and does not settle the hold a second time.
+      now += CHECK_EVERY_MS;
+      await wired.tick();
+      wired.stop();
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(listForSettlement).toHaveBeenCalledTimes(2);
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+      const read = ledger.readAeepSettlement(dispatch.key);
+      expect(read).toMatchObject({ outcome: 'closed-by-repair', evidenceAtMs: AFTER + 1_000, contradiction: { source: 'repair-listing', seenAtMs: AFTER + 1_000 + CHECK_EVERY_MS } });
+      ledger.close();
+      const raw = new Database(file, { readonly: true });
+      try {
+        expect(raw.prepare<[], { closed_at_ms: number }>('SELECT closed_at_ms FROM aeep_repair_close').all()).toEqual([{ closed_at_ms: AFTER + 1_000 }]);
+        expect(raw.prepare<[], { closed_at_ms: number }>('SELECT closed_at_ms FROM aeep_repair_reclose ORDER BY id').all()).toEqual([{ closed_at_ms: AFTER + 1_000 + CHECK_EVERY_MS }]);
+      } finally { raw.close(); }
+    } finally { ledger.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 });

@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { aeepClearHoldCommand } from './commands/aeep';
 import { benchCommand } from './commands/bench';
 import { configCheck } from './commands/config-check';
 import { configInit } from './commands/config-init';
@@ -40,6 +41,8 @@ const OPTIONS = {
   golden: { type: 'string' },
   out: { type: 'string' },
   live: { type: 'boolean', default: false },
+  operator: { type: 'string' },
+  reason: { type: 'string' },
 } as const;
 
 /** Shortcut flags for `config init`, each mapped to the setting it fills. */
@@ -116,6 +119,9 @@ const HANDLERS: Record<string, Handler> = {
     if (cli.words[1] === 'fix') return prFixCommand(cli.context, { pr: cli.values.pr, ticket: cli.values.ticket });
     return Promise.reject(new UsageError(`unknown pr command "${cli.words[1] ?? ''}"; use status or fix`, 'npm run factory -- help'));
   }),
+  aeep: exact(2, 'aeep clear-hold --job ID --operator NAME --reason TEXT', (cli) =>
+    cli.words[1] === 'clear-hold' ? aeepClearHoldCommand(cli.context, { job: cli.values.job, operator: cli.values.operator, reason: cli.values.reason })
+      : Promise.reject(new UsageError(`unknown aeep command "${cli.words[1] ?? ''}"; use clear-hold`, 'npm run factory -- help'))),
   bench: exact(1, 'bench', (cli) => benchCommand(cli.context, { definitions: cli.values.definition, overlays: cli.values.overlay, golden: cli.values.golden, out: cli.values.out, live: cli.values.live })),
   ui: exact(1, 'ui', (cli) => uiCommand(cli.context, cli.values.port === undefined ? {} : { port: cli.values.port })),
   mcp: exact(1, 'mcp', (cli) => {

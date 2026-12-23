@@ -30,6 +30,14 @@ function deps(overrides: Partial<ImproveDeps> = {}): ImproveDeps {
 }
 
 describe('improveProposeCommand', () => {
+  it('should read the database the gateway passes when the timed report gives one', async () => {
+    const context = contextWithRuns(3);
+
+    const result = await improveProposeCommand({ ...context, env: { SQLITE_DB_PATH: path.join(context.cwd, 'missing.db') } }, { openPr: false, database: context.env.SQLITE_DB_PATH }, deps());
+
+    expect({ database: result.data.database === context.env.SQLITE_DB_PATH, runsRead: result.data.runsRead }).toEqual({ database: true, runsRead: 3 });
+  });
+
   it('should print a dry-run report with the change and its evidence when a cause repeats', async () => {
     const context = contextWithRuns(3);
 

@@ -54,4 +54,16 @@ describe('startPurgeTimer', () => {
     expect(purge).toHaveBeenCalledTimes(2);
     stop();
   });
+
+  it('should log a failed tick at warn when the purge returns a promise that rejects', async () => {
+    vi.useFakeTimers();
+    const logger = makeMockLogger();
+    const warn = vi.spyOn(logger, 'warn');
+    const stop = startPurgeTimer(2, () => Promise.reject(new Error('code host did not answer')), logger, 'timed report failed');
+
+    await vi.advanceTimersByTimeAsync(TWO_HOURS_MS);
+
+    expect(warn).toHaveBeenCalledWith({ reason: 'code host did not answer' }, 'timed report failed');
+    stop();
+  });
 });

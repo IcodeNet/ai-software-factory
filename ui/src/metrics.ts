@@ -3,6 +3,8 @@ import { z } from 'zod';
 const stepSchema = z.object({ workflow: z.string(), step: z.string(), medianMinutes: z.number(), p90Minutes: z.number(), runs: z.number() });
 const costlySchema = z.object({ runId: z.string(), ticket: z.string(), title: z.string().nullable(), amount: z.number(), link: z.string().nullable() });
 
+const scorerSchema = z.object({ id: z.string(), graded: z.number(), passed: z.number(), passRate: z.number() });
+
 const summarySchema = z.object({
   window: z.object({ days: z.number() }),
   autonomy: z.object({ finished: z.number(), handsOff: z.number(), rate: z.number().nullable() }).nullable(),
@@ -11,6 +13,8 @@ const summarySchema = z.object({
   partialBecause: z.array(z.string()),
   cost: z.object({ currency: z.string(), medianPerDeliveredChange: z.number().nullable(), mostExpensive: z.array(costlySchema) }).nullable(),
   reasons: z.record(z.string(), z.string()),
+  /** Missing from a gateway older than ADR 0138, so it defaults to none. */
+  scorers: z.array(scorerSchema).default([]),
 });
 
 export type MetricsView = z.infer<typeof summarySchema>;
@@ -20,6 +24,14 @@ export function metricsFromResponse(body: unknown): MetricsView | undefined {
   const parsed = summarySchema.safeParse(body);
   return parsed.success ? parsed.data : undefined;
 }
+
+/** What each run-level scorer (ADR 0138) checks, in plain words; an unknown id is shown as it is. */
+export const SCORER_LABEL: Record<string, string> = {
+  'verify-first-try': 'Checks passed on the first try',
+  'review-rejections': 'Review approved without sending the change back',
+  'attempts-used': 'Finished with attempts to spare',
+  'change-size': 'Change kept small (low change risk)',
+};
 
 export function percentText(rate: number): string {
   return `${Math.round(rate * 100)}%`;

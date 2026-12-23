@@ -1,6 +1,7 @@
 import type express from 'express';
 import { createGitHubAeepPrEffect } from '../adapters/vcs/github-aeep-pr-effect';
 import { readGitHubCredentialAccountId } from '../adapters/vcs/github-aeep-credential';
+import { createGitHubAeepSettlementObserver } from '../adapters/vcs/github-aeep-pr-observer';
 import { createGitHubAeepRepair } from '../adapters/vcs/github-aeep-pr-repair';
 import type { SqliteJobLedger } from '../ledger/job-ledger';
 import type { CommandRunner } from '../lib/run-command';
@@ -12,6 +13,7 @@ import { selectAeepPrEntry, type AeepPrAttemptEntry } from './aeep-pr-entry';
 import { AeepRevocationCore, systemGatewayClock, type AeepRevocationAuthenticator } from './aeep-pr-gateway';
 import { createAeepPrReconciliationHost } from './aeep-pr-reconciliation-host';
 import { wireAeepRepair, type AeepReconcileSource, type AeepReconcileTarget } from './aeep-pr-repair-wiring';
+import type { AeepSettlementObserver } from './aeep-settlement';
 import type { ControllerIdentityVerifier } from './aeep-trusted-authority';
 
 /** One order the host still holds: the full dispatch, its job and the head commit the order approved. The ledger keeps
@@ -137,6 +139,7 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
 
   const nowMs = options.nowMs ?? ((): number => Date.now());
   let repair: ReturnType<typeof createGitHubAeepRepair>;
+  let settlementObserver: AeepSettlementObserver;
   let rawEntry: AeepPrAttemptEntry;
   let inbound: express.Router;
   try {
@@ -149,6 +152,7 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
     rawEntry = selectAeepPrEntry({ enabled: true, ledger, clock: { nowMs, after: systemGatewayClock.after }, authority: host.creationAuthority as AeepPrEffectAuthority,
       buildEffect: () => createGitHubAeepPrEffect({ ...common, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, token: host.credentials.effect as string }, runner) });
     repair = createGitHubAeepRepair({ ...common, repositoryId: provider.repositoryId, gatewayAuthorId: authorId, flagGuideUrl: provider.flagGuideUrl, token: host.credentials.repair as string }, runner);
+    settlementObserver = createGitHubAeepSettlementObserver(observerSettings, runner);
   } catch (error) {
     logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'AEEP gateway pieces are invalid, so nothing was registered');
     return { status: 'failed-closed', missing: ['valid provider settings'] };
@@ -185,7 +189,7 @@ export function composeAeepPrGateway(options: AeepCompositionOptions): AeepCompo
     if (stopped) { finish(); return; }
     if (read.kind === 'match') {
       try {
-        job = wireAeepRepair({ enabled: true, ledger, pullRequests: repair.source, sink: repair.sink, reconcileSource, branches: repair.branches,
+        job = wireAeepRepair({ enabled: true, ledger, pullRequests: repair.source, sink: repair.sink, reconcileSource, branches: repair.branches, settlementObserver,
           approvedHeadSha: async key => (await orders.find(key))?.headSha,
           policy: { repository: provider.repository, repositoryId: provider.repositoryId, baseBranch: provider.baseBranch, gatewayAuthorId: authorId },
           nowMs, tickEveryMs: options.tickEveryMs, logger });

@@ -23,6 +23,18 @@ Every failed or held run is stored with a fault code: a short name for why it st
    npm run factory -- improve propose --open-pr
    ```
 
+## Run it on a timer (optional)
+
+The gateway can run the same report by itself. It is off until you set it:
+
+1. Set `IMPROVE_PROPOSE_HOURS=24` (any whole number of hours from 1 to 168) and restart the gateway. The first report runs that many hours after the gateway starts.
+2. Each run writes one line to the gateway log, `timed improvement report ran`, with how many failed runs it read and which causes repeated.
+3. When it finds a change, it sends a notice through your notify setting (`NOTIFY_ADAPTER`; by default a file under `NOTIFY_DIR`), on the channel `factory-improve`. The notice names the change and the commands to read the report and open the pull request. It is sent once per proposal, not on every run (after a gateway restart you may get it once more).
+4. To have the gateway open the pull request itself, also set `IMPROVE_PROPOSE_OPEN_PR=true`. This needs `VCS_PROVIDER` set to your code host, or the gateway refuses to start. The same rules as `--open-pr` apply: one pull request per proposal, "already proposed" when it is open, and it never merges.
+5. If a run cannot read the database or the definition, the log shows `timed improvement report found problems` with the reason, and nothing is sent.
+
+Inside the gateway the report reads the database file the gateway already has open, so it makes no temporary copy.
+
 ## What happens, step by step
 
 1. The command opens the gateway's database file (`SQLITE_DB_PATH`) read-only and reads the failed and held runs from the window, and the lessons whose runs were held more often than they helped. When the gateway is stopped and the database is in WAL mode (SQLite's write-ahead log, the gateway's default), it reads a temporary copy, so the only files SQLite may add next to the database (`-wal` and `-shm`) are ones the running gateway has anyway.
@@ -43,7 +55,7 @@ Every failed or held run is stored with a fault code: a short name for why it st
 
 ## How to turn it off
 
-1. It only runs when you type the command. Leave out `--open-pr` and nothing is changed.
+1. It runs when you type the command, or on the timer when `IMPROVE_PROPOSE_HOURS` is above 0. Set it to `0` (the default) to stop the timer. Leave out `--open-pr` (and `IMPROVE_PROPOSE_OPEN_PR`) and nothing is changed.
 2. To undo a proposal, close its pull request without merging.
 
 ## Settings
@@ -54,5 +66,8 @@ Every failed or held run is stored with a fault code: a short name for why it st
 | `VCS_PROVIDER` | `none` | Must name a code host for `--open-pr`. |
 | `AGENT_TIMEOUT_MS` | `900000` (15 minutes) | The agent time limit. When the shell or `.env` sets it, the report advises changing it there. |
 | `SQLITE_DB_PATH` | `./data/factory-memory.db` | Where the runs and lessons are read from. |
+| `IMPROVE_PROPOSE_HOURS` | `0` (off) | Hours between runs of the report inside the gateway, up to 168 (a week). |
+| `IMPROVE_PROPOSE_OPEN_PR` | `false` | With the timer on, open the pull request instead of only sending a notice. Needs `VCS_PROVIDER`. |
+| `NOTIFY_ADAPTER` | `file` | Where the timer's notice goes: `file` (under `NOTIFY_DIR`) or `stdout`. |
 
 Technical record: ADR 0135, linked as [`../decisions/0135-improvement-proposals-against-the-definition.md`](../decisions/0135-improvement-proposals-against-the-definition.md).

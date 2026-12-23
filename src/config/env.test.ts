@@ -325,6 +325,18 @@ describe('loadConfig intake durability settings', () => {
     expect(() => loadConfig({ ...BASE, JOB_LEDGER_PURGE_HOURS: '169' })).toThrow(/JOB_LEDGER_PURGE_HOURS/);
   });
 
+  it('should leave the improvement report timer off when IMPROVE_PROPOSE_HOURS is unset', () => {
+    expect(loadConfig(BASE)).toMatchObject({ IMPROVE_PROPOSE_HOURS: 0, IMPROVE_PROPOSE_OPEN_PR: false });
+  });
+
+  it('should reject a gap longer than a week when IMPROVE_PROPOSE_HOURS is 169', () => {
+    expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_HOURS: '169' })).toThrow(/IMPROVE_PROPOSE_HOURS/);
+  });
+
+  it('should refuse IMPROVE_PROPOSE_OPEN_PR when the timer is on and VCS_PROVIDER is none', () => {
+    expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_HOURS: '24', IMPROVE_PROPOSE_OPEN_PR: 'true', VCS_PROVIDER: 'none' })).toThrow(/VCS_PROVIDER must name a code host when IMPROVE_PROPOSE_OPEN_PR=true/);
+  });
+
   it('should treat a blank ledger flag as on (the default) when JOB_LEDGER_ENABLED is empty', () => {
     expect(loadConfig({ ...BASE, JOB_LEDGER_ENABLED: '' }).JOB_LEDGER_ENABLED).toBe(true);
   });
@@ -379,6 +391,26 @@ describe('loadConfig review settings', () => {
 
   it('should refuse the same reviewer twice', () => {
     expect(() => loadConfig({ ...BASE, REVIEWER_ADAPTER: 'persona-agent', PERSONAS_DIR: './personas', REVIEW_PANEL: 'reviewer,reviewer' })).toThrow(/same reviewer twice/);
+  });
+});
+
+describe('loadConfig scorer settings', () => {
+  it('should leave the scorers off and grade every run at 0.5 when nothing is set', () => {
+    const config = loadConfig(BASE);
+
+    expect({ enabled: config.SCORERS_ENABLED, rate: config.SCORERS_SAMPLE_RATE, threshold: config.SCORERS_THRESHOLD }).toEqual({ enabled: [], rate: 1, threshold: 0.5 });
+  });
+
+  it('should refuse a scorer that does not exist', () => {
+    expect(() => loadConfig({ ...BASE, SCORERS_ENABLED: 'vibes' })).toThrow(/SCORERS_ENABLED/);
+  });
+
+  it('should refuse the same scorer twice', () => {
+    expect(() => loadConfig({ ...BASE, SCORERS_ENABLED: 'change-size,change-size' })).toThrow(/same scorer twice/);
+  });
+
+  it('should refuse a sample rate above 1', () => {
+    expect(() => loadConfig({ ...BASE, SCORERS_SAMPLE_RATE: '1.5' })).toThrow(/SCORERS_SAMPLE_RATE/);
   });
 });
 
@@ -697,6 +729,31 @@ describe('AEEP pull-request gateway switch', () => {
   it('should turn on only when set to true and reject a nonsense value', () => {
     expect(loadConfig({ ...BASE, AEEP_PR_GATEWAY_ENABLED: 'true' }).AEEP_PR_GATEWAY_ENABLED).toBe(true);
     expect(() => loadConfig({ ...BASE, AEEP_PR_GATEWAY_ENABLED: 'maybe' })).toThrow(ConfigError);
+  });
+});
+
+describe('AEEP operator token', () => {
+  it('should be unset by default and when blank or none', () => {
+    expect(loadConfig(BASE).AEEP_OPERATOR_TOKEN).toBeUndefined();
+    expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'none' }).AEEP_OPERATOR_TOKEN).toBeUndefined();
+  });
+
+  it('should reject a short token and one equal to another token', () => {
+    expect(() => loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'short' })).toThrow(ConfigError);
+    expect(() => loadConfig({ ...BASE, GATE_APPROVE_TOKEN: 'test-operator-00001', AEEP_OPERATOR_TOKEN: 'test-operator-00001' })).toThrow('AEEP_OPERATOR_TOKEN must differ');
+    expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'test-operator-00002' }).AEEP_OPERATOR_TOKEN).toBe('test-operator-00002');
+  });
+
+  it('should reject a token with whitespace inside it, which the bearer header cannot carry', () => {
+    expect(() => loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'operator passphrase 123' })).toThrow('AEEP_OPERATOR_TOKEN');
+    expect(() => loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'operator-token\t00003' })).toThrow('AEEP_OPERATOR_TOKEN');
+    expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: '   ' }).AEEP_OPERATOR_TOKEN).toBeUndefined();
+    expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: '  test-operator-00004  ' }).AEEP_OPERATOR_TOKEN).toBe('test-operator-00004');
+  });
+
+  it('should accept 1017 characters and reject 1018, so "Bearer " and the token fit the 1024-character header limit', () => {
+    expect(loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'a'.repeat(1017) }).AEEP_OPERATOR_TOKEN).toBe('a'.repeat(1017));
+    expect(() => loadConfig({ ...BASE, AEEP_OPERATOR_TOKEN: 'a'.repeat(1018) })).toThrow('AEEP_OPERATOR_TOKEN');
   });
 });
 

@@ -5,6 +5,7 @@ import { COST_LIMIT_PERIODS } from '../cost/limit-periods';
 import { redactGateText } from '../gate/redact';
 import { REVIEW_PANEL_PERSONA_IDS, REVIEWER_ADAPTER_IDS } from '../ports/reviewer';
 import { parseSchedule } from '../scan/schedule';
+import { SCORER_IDS } from '../scorers/scorers';
 import { resourcePathProblem } from '../workflows/agent-resources';
 
 /** The redactor is the repo's one secret detector: a value it would mask is refused, so secrets stay in the shell or `.env`. */
@@ -78,6 +79,13 @@ const limitsSchema = z.strictObject({
   gateExpiryHours: z.number().int().positive().optional(),
 });
 
+/** Run-level scorers (ADR 0138): which grade each finished run, the share of runs graded, and the pass mark. */
+const scorersSchema = z.strictObject({
+  enabled: z.array(z.enum(SCORER_IDS)).refine((ids) => new Set(ids).size === ids.length, 'must not list the same scorer twice').optional(),
+  sampleRate: z.number().min(0).max(1).optional(),
+  threshold: z.number().min(0).max(1).optional(),
+});
+
 /** The name is printed by `validate`, so it also refuses the `sk-` key prefix and long unbroken runs the redactor lets through. */
 const KEY_LIKE_NAME = /^sk-|[A-Za-z0-9]{32,}/;
 
@@ -95,6 +103,7 @@ export const factoryDefinitionSchema = z.strictObject({
   models: z.strictObject({ low: modelTierSchema.optional(), high: modelTierSchema.optional() }).optional(),
   automations: z.strictObject({ scans: scansSchema.optional(), selfImprove: z.enum(SELF_IMPROVE_MODES).optional() }).optional(),
   limits: limitsSchema.optional(),
+  scorers: scorersSchema.optional(),
 });
 
 export type FactoryDefinition = z.infer<typeof factoryDefinitionSchema>;

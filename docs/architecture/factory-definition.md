@@ -77,6 +77,9 @@ Each problem names the field path, such as `agents.runner`. `definition schema` 
 | `limits.changeRisk` | `CHANGE_RISK_MODE` | `off`, `note`, `hold` |
 | `limits.protectedPaths` | `HOOK_PROTECTED_PATHS`, and `HOOKS_ENABLED=protected-paths` when the list is not empty | list of `dir/**` or plain paths |
 | `limits.gateExpiryHours` | `GATE_EXPIRY_HOURS` | whole number |
+| `scorers.enabled` | `SCORERS_ENABLED` | list of `verify-first-try`, `review-rejections`, `attempts-used`, `change-size`; no repeats ([ADR 0138](../decisions/0138-run-level-scorers.md)) |
+| `scorers.sampleRate` | `SCORERS_SAMPLE_RATE` | 0 to 1: the share of finished runs graded |
+| `scorers.threshold` | `SCORERS_THRESHOLD` | 0 to 1: a run passes a check at or above it |
 
 Model keys, webhook secrets and tokens have no field on purpose.
 
