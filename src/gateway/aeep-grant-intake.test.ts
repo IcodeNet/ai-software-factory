@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { generateKeyPairSync, sign as signBytes, type KeyObject } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AEEP_GRANT_MAX_SKEW_MS, AeepGrantIntakeCore, canonicalGrantBytes, type AeepGrantMessage } from './aeep-grant-intake';
+import { AEEP_GRANT_MAX_SKEW_MS, AeepGrantIntakeCore, Ed25519GrantAuthenticator, canonicalGrantBytes, type AeepGrantMessage } from './aeep-grant-intake';
 import { AeepPrGateway, canonicalRevocationBytes, type AeepEffectPort, type AeepEffectStep } from './aeep-pr-gateway';
 import { FakeClock, makeDispatch, sha } from './__mocks__/makeMockAeepGateway.mock';
 import { AEEP_MAX_FENCE, SqliteJobLedger } from '../ledger/job-ledger';
@@ -242,5 +243,77 @@ describe('grant intake authentication and failing closed', () => {
     ledger.close();
     const intake = new AeepGrantIntakeCore({ observeAeepGrant: () => { throw new Error('database is locked'); } }, authenticator, clock);
     expect(await intake.observe(grant())).toEqual({ status: 'unavailable' });
+  });
+});
+
+/** Signs exactly as AEEP's `ed25519Signer` does (IcodeNet/icode-aeep `src/host/factory-sender-wiring.ts`): Ed25519 over the
+ * UTF-8 canonical bytes, sent as unpadded base64url. */
+const aeepSign = (privateKey: KeyObject, canonical: string) => signBytes(null, Buffer.from(canonical, 'utf8'), privateKey).toString('base64url');
+
+describe('the Ed25519 grant signature check, matching AEEP\'s sender', () => {
+  const aeep = generateKeyPairSync('ed25519');
+  const check = new Ed25519GrantAuthenticator(aeep.publicKey);
+  const fields = { taskId: 'gw-task', fence: 2, issuedAtMs: 1_000_000 };
+  const signed = (over: Partial<AeepGrantMessage> = {}): AeepGrantMessage =>
+    ({ ...fields, signature: aeepSign(aeep.privateKey, canonicalGrantBytes(fields)), ...over });
+
+  it('should accept a grant signed the way AEEP signs it', async () => {
+    expect(await check.verify(signed())).toBe(true);
+  });
+
+  it('should reject a grant whose task, generation or issue time was changed after signing', async () => {
+    expect(await check.verify(signed({ taskId: 'other-task' }))).toBe(false);
+    expect(await check.verify(signed({ fence: 3 }))).toBe(false);
+    expect(await check.verify(signed({ issuedAtMs: 1_000_001 }))).toBe(false);
+  });
+
+  it('should reject a grant signed by another key', async () => {
+    const other = generateKeyPairSync('ed25519');
+    expect(await check.verify(signed({ signature: aeepSign(other.privateKey, canonicalGrantBytes(fields)) }))).toBe(false);
+  });
+
+  it('should reject a revocation signature from the same key presented as a grant', async () => {
+    const revocation = canonicalRevocationBytes({ taskId: fields.taskId, fence: fields.fence, nonce: 'n-1', issuedAtMs: fields.issuedAtMs });
+    expect(await check.verify(signed({ signature: aeepSign(aeep.privateKey, revocation) }))).toBe(false);
+  });
+
+  it('should reject a padded, standard base64, hex or truncated copy of a valid signature', async () => {
+    const good = signed().signature;
+    const raw = Buffer.from(good, 'base64url');
+    for (const signature of [good + '==', raw.toString('base64'), raw.toString('hex'), good.slice(0, 85), good + 'A', '', ' ' + good.slice(1)]) {
+      if (signature === good) continue;
+      expect(await check.verify(signed({ signature }))).toBe(false);
+    }
+  });
+
+  it('should reject a signature whose last character carries bits a 64-byte value cannot have', async () => {
+    const good = signed().signature;
+    // The last of 86 characters holds 2 data bits; changing only its unused bits keeps the bytes but not the text.
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const last = alphabet.indexOf(good.charAt(85));
+    const altered = good.slice(0, 85) + alphabet[last ^ 1];
+    expect(Buffer.from(altered, 'base64url').equals(Buffer.from(good, 'base64url'))).toBe(true);
+    expect(await check.verify(signed({ signature: altered }))).toBe(false);
+  });
+
+  it('should reject, not throw, when the signature is not a string', async () => {
+    expect(await check.verify(signed({ signature: 42 as unknown as string }))).toBe(false);
+  });
+
+  it('should refuse to be built with a private key or a key that is not Ed25519', () => {
+    expect(() => new Ed25519GrantAuthenticator(aeep.privateKey)).toThrow('Ed25519 public key');
+    expect(() => new Ed25519GrantAuthenticator(generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey)).toThrow('Ed25519 public key');
+    expect(() => new Ed25519GrantAuthenticator(undefined as unknown as KeyObject)).toThrow('Ed25519 public key');
+  });
+
+  it('should make the fence refuse the older generation once an AEEP-signed grant is recorded through the core', async () => {
+    const { dispatch, ledger, gateway, clock, call } = setup();
+    try {
+      const intake = new AeepGrantIntakeCore(ledger, check, clock);
+      const base = { taskId: 'gw-task', fence: 2, issuedAtMs: clock.nowMs() };
+      expect(await intake.observe({ ...base, signature: aeepSign(aeep.privateKey, canonicalGrantBytes(base)) })).toEqual({ status: 'recorded' });
+      expect(await gateway.attempt(dispatch, 'job-1', commit)).toEqual({ outcome: 'denied', reason: 'fence-refused', callsMade: 0 });
+      expect(call).not.toHaveBeenCalled();
+    } finally { ledger.close(); }
   });
 });

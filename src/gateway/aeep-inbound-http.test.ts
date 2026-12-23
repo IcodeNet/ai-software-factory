@@ -1,11 +1,14 @@
 import express from 'express';
 import request from 'supertest';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign as signBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { once } from 'node:events';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AeepGrantIntakeCore, canonicalGrantBytes, type AeepGrantMessage } from './aeep-grant-intake';
+import { AEEP_GRANT_MAX_SKEW_MS, AeepGrantIntakeCore, Ed25519GrantAuthenticator, canonicalGrantBytes, type AeepGrantMessage } from './aeep-grant-intake';
 import { AEEP_INBOUND_BASE_PATH, AEEP_INBOUND_BODY_LIMIT_BYTES, createAeepInboundRouter, machineSenderCheck } from './aeep-inbound-http';
 import { AeepPrGateway, AeepRevocationCore, canonicalRevocationBytes, type AeepEffectPort, type AeepRevocationMessage } from './aeep-pr-gateway';
 import { PinnedControllerVerifier } from './aeep-trusted-authority';
@@ -285,5 +288,115 @@ describe('the offline machine sender check', () => {
     const fine = { verify: async () => ({ subject: 'aeep-controller', workerId: 'aeep', expiresAt: 60_000 }) };
     expect(await machineSenderCheck(throwing, 'aeep-controller', now)(credential, new AbortController().signal)).toBe(false);
     expect(await machineSenderCheck(fine, 'aeep-controller', () => { throw new Error('clock broke'); })(credential, new AbortController().signal)).toBe(false);
+  });
+});
+
+/**
+ * AEEP's grant as its sender builds it (IcodeNet/icode-aeep `FactoryInboundSender.sendGrant` and `ed25519Signer`): the
+ * body `{ taskId, fence, issuedAtMs, signature }` with no nonce, an Ed25519 signature over the canonical bytes in
+ * unpadded base64url, and the bearer credential in `Authorization`. It goes through the real offline checks: the pinned
+ * machine identity for the sender and the Ed25519 check for the message, into a ledger kept in a file.
+ */
+describe('AEEP inbound route: a grant signed as AEEP signs it, end to end', () => {
+  const aeep = generateKeyPairSync('ed25519');
+  const credential = 'A'.repeat(43);
+  const credentialDigest = createHash('sha256').update(credential, 'utf8').digest('hex');
+  const dirs: string[] = [];
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+  function wired() {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aeep-inbound-grant-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'ledger.db');
+    const dispatch = makeDispatch('in-task', 1);
+    const ledger = new SqliteJobLedger(file, { newId: () => 'job-1' });
+    ledgers.push(ledger);
+    ledger.reserveAeepDispatch({ taskId: 'in-task', fence: 1, key: dispatch.key, payloadSha256: dispatch.payloadSha256 });
+    const clock = new FakeClock();
+    const now = () => clock.nowMs();
+    const sender = new PinnedControllerVerifier({ subject: 'aeep-controller', workerId: 'aeep', expiresAt: clock.nowMs() + 3_600_000, credentialDigest }, now);
+    const grantCore = new AeepGrantIntakeCore(ledger, new Ed25519GrantAuthenticator(aeep.publicKey), clock);
+    const revocationCore = new AeepRevocationCore(ledger, { verify: async (m) => m.signature === signRevocation(m) }, clock);
+    const observe = vi.spyOn(grantCore, 'observe');
+    const app = express();
+    app.use(createAeepInboundRouter({ revocations: revocationCore, grants: grantCore, authenticate: machineSenderCheck(sender, 'aeep-controller', now) }));
+    const call = vi.fn(async () => {});
+    const effect: AeepEffectPort = { readiness: () => ({ ready: true }), steps: ['push-ref', 'open-pull-request'], call };
+    const gateway = new AeepPrGateway(ledger, { permitsCreation: async () => true }, effect, new FakeClock());
+    const grant = (over: Partial<Omit<AeepGrantMessage, 'signature'>> = {}) => {
+      const base = { taskId: 'in-task', fence: 2, issuedAtMs: clock.nowMs(), ...over };
+      return { ...base, signature: signBytes(null, Buffer.from(canonicalGrantBytes(base), 'utf8'), aeep.privateKey).toString('base64url') };
+    };
+    const post = (body: unknown, auth = 'Bearer ' + credential) => request(app).post(grants).set('Authorization', auth).send(body as object);
+    return { file, dispatch, ledger, clock, observe, call, gateway, grant, post, revocationCore };
+  }
+
+  it('should record the grant, and then the fence refuses the older generation before any call', async () => {
+    const w = wired();
+    await w.post(w.grant()).expect(200, { status: 'recorded' });
+    expect(await w.gateway.attempt(w.dispatch, 'job-1', commit)).toEqual({ outcome: 'denied', reason: 'fence-refused', callsMade: 0 });
+    expect(w.call).not.toHaveBeenCalled();
+    expect(w.ledger.readAeepFence('in-task', 1)).toBe('stale');
+    expect(w.ledger.readAeepFence('in-task', 2)).toBe('ok');
+  });
+
+  it('should keep the recorded generation after the ledger is reopened', async () => {
+    const w = wired();
+    await w.post(w.grant({ fence: 5 })).expect(200, { status: 'recorded' });
+    w.ledger.close();
+    const reopened = new SqliteJobLedger(w.file, { newId: () => 'job-2' });
+    ledgers.push(reopened);
+    expect(reopened.readAeepFence('in-task', 4)).toBe('stale');
+    expect(reopened.readAeepFence('in-task', 5)).toBe('ok');
+  });
+
+  it('should answer recorded to a replay of the same grant and leave the fence where it was', async () => {
+    const w = wired();
+    const body = w.grant({ fence: 3 });
+    await w.post(body).expect(200, { status: 'recorded' });
+    await w.post(body).expect(200, { status: 'recorded' });
+    expect(w.ledger.readAeepFence('in-task', 2)).toBe('stale');
+    expect(w.ledger.readAeepFence('in-task', 3)).toBe('ok');
+  });
+
+  it('should refuse an older grant that arrives after a newer one, and keep the newer one', async () => {
+    const w = wired();
+    await w.post(w.grant({ fence: 3 })).expect(200, { status: 'recorded' });
+    await w.post(w.grant({ fence: 2 })).expect(409, { status: 'refused', reason: 'stale-grant' });
+    expect(w.ledger.readAeepFence('in-task', 3)).toBe('ok');
+  });
+
+  it('should refuse a grant covered by a revocation and never clear the revocation', async () => {
+    const w = wired();
+    const base = { taskId: 'in-task', fence: 2, nonce: 'n-1', issuedAtMs: w.clock.nowMs() };
+    expect(await w.revocationCore.revoke({ ...base, signature: signRevocation(base) })).toMatchObject({ status: 'acknowledged' });
+    await w.post(w.grant({ fence: 2 })).expect(409, { status: 'refused', reason: 'revoked' });
+    expect(w.ledger.readAeepFence('in-task', 2)).toBe('revoked');
+  });
+
+  it('should answer 422 for a correctly signed grant dated more than 5 minutes from the gateway clock', async () => {
+    const w = wired();
+    await w.post(w.grant({ issuedAtMs: w.clock.nowMs() - AEEP_GRANT_MAX_SKEW_MS - 1 })).expect(422, { status: 'rejected', reason: 'stale-message' });
+    await w.post(w.grant({ issuedAtMs: w.clock.nowMs() + AEEP_GRANT_MAX_SKEW_MS + 1 })).expect(422, { status: 'rejected', reason: 'stale-message' });
+    expect(w.ledger.readAeepFence('in-task', 1)).toBe('ok');
+  });
+
+  it('should answer 401 for a grant whose generation was raised after signing, and record nothing', async () => {
+    const w = wired();
+    await w.post({ ...w.grant({ fence: 2 }), fence: 9 }).expect(401, { status: 'rejected', reason: 'unauthenticated' });
+    expect(w.ledger.readAeepFence('in-task', 1)).toBe('ok');
+  });
+
+  it('should answer 401 without reaching the core when the signature is right but the bearer credential is wrong', async () => {
+    const w = wired();
+    await w.post(w.grant(), 'Bearer ' + 'B'.repeat(43)).expect(401, { status: 'rejected', reason: 'unauthenticated' });
+    expect(w.observe).not.toHaveBeenCalled();
+    expect(w.ledger.readAeepFence('in-task', 1)).toBe('ok');
+  });
+
+  it('should answer 400 for a grant carrying a nonce, because AEEP sends none and the body takes exact keys', async () => {
+    const w = wired();
+    await w.post({ ...w.grant(), nonce: 'n-1' }).expect(400, { status: 'rejected', reason: 'invalid' });
+    expect(w.observe).not.toHaveBeenCalled();
   });
 });

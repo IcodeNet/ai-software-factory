@@ -1,3 +1,4 @@
+import { verify as verifySignature, type KeyObject } from 'node:crypto';
 import { AEEP_REVOCATION_MAX_SKEW_MS, systemGatewayClock, type GatewayClock } from './aeep-pr-gateway';
 import { AEEP_MAX_FENCE, type SqliteJobLedger } from '../ledger/job-ledger';
 
@@ -31,10 +32,42 @@ export function canonicalGrantBytes(message: Omit<AeepGrantMessage, 'signature'>
   return JSON.stringify(['aeep-grant-v1', message.taskId, message.fence, message.issuedAtMs]);
 }
 
-/** The authentication check, behind an interface. The real one (owed) uses the receipt host's machine identity, and
- * must compare any secret in constant time (`secretsMatch` in `src/lib/secret-compare.ts`) or use a signature scheme. */
+/** The message's own signature check, behind an interface. {@link Ed25519GrantAuthenticator} is the real one; the host
+ * gives it AEEP's public key. Any other check must compare a secret in constant time (`secretsMatch` in
+ * `src/lib/secret-compare.ts`) or use a signature scheme. */
 export interface AeepGrantAuthenticator {
   verify(message: AeepGrantMessage): Promise<boolean>;
+}
+
+/** An Ed25519 signature is 64 bytes, which is exactly 86 base64url characters with no padding. */
+const ED25519_SIGNATURE_BASE64URL = /^[A-Za-z0-9_-]{86}$/;
+
+/**
+ * The real grant signature check, matching AEEP's sender (IcodeNet/icode-aeep, `ed25519Signer` in
+ * `src/host/factory-sender-wiring.ts` and `canonicalGrantBytes` in `src/execution/factory-inbound-sender.ts`): an
+ * Ed25519 signature over the UTF-8 bytes of {@link canonicalGrantBytes}, sent as unpadded base64url in `signature`.
+ *
+ * It holds only AEEP's public key, which is not a secret: the private key stays with AEEP's controller role. The host
+ * supplies the key (owed: where the trial host reads it from). Only the strict form is accepted: exactly 86 base64url
+ * characters that decode to 64 bytes and encode back to the same text, so no padded, standard-alphabet or otherwise
+ * altered copy of a valid signature is let through. A key that is not an Ed25519 public key is refused when the check
+ * is built, so a private key, or a key of another kind, can never be configured by mistake.
+ */
+export class Ed25519GrantAuthenticator implements AeepGrantAuthenticator {
+  constructor(private readonly publicKey: KeyObject) {
+    if (publicKey?.type !== 'public' || publicKey.asymmetricKeyType !== 'ed25519') throw new Error('The grant check needs an Ed25519 public key');
+  }
+
+  async verify(message: AeepGrantMessage): Promise<boolean> {
+    try {
+      const signature = message?.signature;
+      if (typeof signature !== 'string' || !ED25519_SIGNATURE_BASE64URL.test(signature)) return false;
+      const bytes = Buffer.from(signature, 'base64url');
+      if (bytes.length !== 64 || bytes.toString('base64url') !== signature) return false;
+      const signed = Buffer.from(canonicalGrantBytes({ taskId: message.taskId, fence: message.fence, issuedAtMs: message.issuedAtMs }), 'utf8');
+      return verifySignature(null, signed, this.publicKey, bytes) === true;
+    } catch { return false; }
+  }
 }
 
 /**
