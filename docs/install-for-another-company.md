@@ -24,7 +24,7 @@ The longer story is in [the software factory in six parts](software-factory/READ
 
 | Part | Status | Evidence |
 | --- | --- | --- |
-| Local install, build, tests, offline sample, golden replay | **Verified** | The `build-and-test` job in `.github/workflows/ci.yml` runs `npm ci`, the three typechecks, lint, build, tests, `docs:guide-check`, `sample:ticket` and the golden replay on every pull request and push to `main`. |
+| Local install, build, tests, offline sample, golden replay | **Verified** | The `build-and-test` job in `.github/workflows/ci.yml` runs the secret scan over every tracked file, `npm ci`, the three typechecks, lint, build, tests, `docs:guide-check`, `sample:ticket` and the golden replay on every pull request and push to `main`. |
 | Gateway starts, answers `/healthz` and `/readyz`, refuses a bad signature, accepts a signed ticket | **Verified locally** | Run by hand while writing this page (section 11). Unit tests also cover the signed doors, for example `src/adapters/source/github-issues.test.ts`. |
 | Container image builds and `doctor` runs inside it | **Verified** | The `container` job in `ci.yml` builds `Dockerfile.gateway` (no push) and runs `npm run doctor` in it. |
 | Bicep template compiles | **Verified (compile only)** | The `bicep` job in `ci.yml` runs `az bicep build` on `infra/main.bicep` and `az bicep build-params` on `infra/main.bicepparam`. It does not create anything in Azure. |
