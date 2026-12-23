@@ -26,3 +26,25 @@ export function makeHeldLedger(opts: { file?: string; end?: AeepEffectEndReason 
   const ack = opts.revoke === false ? undefined : ledger.revokeAeepFence(HOLD_TASK, 1, 'nonce-1', HOLD_END_MS);
   return { dispatch, ledger, intent, ack };
 }
+
+/**
+ * A ledger holding `count` reassignment holds, one per invented task `hold-task-1` to `hold-task-<count>`, with jobs
+ * `job-1` to `job-<count>`. Task i started i milliseconds after `HOLD_START_MS`, so task 1 is the oldest; every one ended
+ * at `HOLD_END_MS` (`revoked`) and was then revoked. Returns the dispatch keys in the same order.
+ */
+export function makeManyHeldLedger(count: number) {
+  let id = 0;
+  const ledger = new SqliteJobLedger(':memory:', { newId: () => `job-${++id}` });
+  const keys = Array.from({ length: count }, (_, index) => {
+    const task = `hold-task-${index + 1}`;
+    const dispatch = makeDispatch(task, 1);
+    const receipt = ledger.reserveAeepDispatch({ taskId: task, fence: 1, key: dispatch.key, payloadSha256: dispatch.payloadSha256 });
+    const jobId = receipt.kind === 'conflict' ? '' : receipt.receipt.jobId;
+    ledger.startAeepPrEffect({ dispatchKey: dispatch.key, payloadSha256: dispatch.payloadSha256, jobId, repository: dispatch.order.repository,
+      baseSha: dispatch.order.baseSha, headSha: HOLD_HEAD }, task, 1, HOLD_START_MS + index + 1);
+    ledger.endAeepPrEffect(dispatch.key, HOLD_END_MS, 'revoked');
+    ledger.revokeAeepFence(task, 1, `nonce-${index + 1}`, HOLD_END_MS);
+    return dispatch.key;
+  });
+  return { ledger, keys };
+}

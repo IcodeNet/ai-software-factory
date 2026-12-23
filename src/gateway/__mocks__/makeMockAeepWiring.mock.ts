@@ -46,7 +46,7 @@ export function makeFakeHost(opts: { baseSha?: string; failOn?: 'ref' | 'pull'; 
     calls.push({ method, endpoint, fields });
     const field = (name: string) => fields.find(f => f.startsWith(name + '='))?.slice(name.length + 1) ?? '';
     const branchPrefix = `repos/${REPO}/git/matching-refs/heads/`;
-    if (method === 'GET' && endpoint === `repos/${REPO}`) return ok({ id: state.repositoryId, default_branch: state.defaultBranch });
+    if (method === 'GET' && endpoint === `repos/${REPO}`) return ok({ id: state.repositoryId, full_name: REPO, default_branch: state.defaultBranch });
     if (method === 'GET' && endpoint.startsWith(branchPrefix)) {
       const prefix = 'refs/heads/' + (endpoint.slice(branchPrefix.length).split('?')[0] ?? '');
       return ok([...state.refs].filter(([ref]) => ref.startsWith(prefix)).map(([ref, sha]) => ({ ref, object: { sha, type: 'commit' } })));

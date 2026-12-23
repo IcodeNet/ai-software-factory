@@ -203,36 +203,68 @@ it('should leave the job unbound when the observed pull request is not the gatew
 });
 
 describe('Pinned provider settlement read (issue #105)', () => {
-  it('should list every pull request on the exact head in any state, by any author, with isolated credentials', async () => {
-    const runner = vi.fn<CommandRunner>().mockResolvedValue(response([pr, { ...pr, number: 13, state: 'closed', user: { id: 7, type: 'User' } }]));
+  const pinned = response({ id: 123, full_name: 'example/widgets' });
+  /** A code host that answers the repository read with `repo` and the pull-request list with `list`. */
+  const host = (list: Awaited<ReturnType<CommandRunner>>, repo: Awaited<ReturnType<CommandRunner>> = pinned) =>
+    vi.fn<CommandRunner>(async (_cmd, args) => (args.at(-1) === 'repos/example/widgets' ? repo : list));
+
+  it('should read the pinned repository, then list every pull request on the exact head in any state, by any author, with isolated credentials', async () => {
+    const runner = host(response([pr, { ...pr, number: 13, state: 'closed', user: { id: 7, type: 'User' } }]));
     const observer = createGitHubAeepSettlementObserver(settings, runner, { PATH: '/bin', HOME: '/trusted', GH_TOKEN: 'ambient' });
     expect(await observer.listForSettlement(settings.repository, ref)).toEqual([{ number: 12, open: true }, { number: 13, open: false }]);
-    expect(runner).toHaveBeenCalledWith('gh', ['api', '--hostname', 'github.com', '--method', 'GET',
-      'repos/example/widgets/pulls?state=all&per_page=10&head=example%3Aaeep%2F' + 'a'.repeat(64)],
-      { cwd: '/trusted', timeoutMs: 1000, env: { PATH: '/bin', HOME: '/trusted', GH_TOKEN: 'fixture-only',
-        GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } });
+    const options = { cwd: '/trusted', timeoutMs: 1000, env: { PATH: '/bin', HOME: '/trusted', GH_TOKEN: 'fixture-only',
+      GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } };
+    expect(runner).toHaveBeenNthCalledWith(1, 'gh', ['api', '--hostname', 'github.com', '--method', 'GET', 'repos/example/widgets'], options);
+    expect(runner).toHaveBeenNthCalledWith(2, 'gh', ['api', '--hostname', 'github.com', '--method', 'GET',
+      'repos/example/widgets/pulls?state=all&per_page=10&head=example%3Aaeep%2F' + 'a'.repeat(64)], options);
   });
 
-  it('should answer an empty list only when the code host listed none', async () => {
-    const runner = vi.fn<CommandRunner>().mockResolvedValue(response([]));
-    expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toEqual([]);
+  it('should answer an empty list only when the pinned repository read back and the code host listed none', async () => {
+    expect(await createGitHubAeepSettlementObserver(settings, host(response([]))).listForSettlement(settings.repository, ref)).toEqual([]);
+  });
+
+  it('should be unreadable, and never an empty list, when the repository reads back with another id', async () => {
+    const runner = host(response([]), response({ id: 456, full_name: 'example/widgets' }));
+    expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toBe('unreadable');
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it('should be unreadable when the repository was renamed or transferred, so the old path redirects to another full name', async () => {
+    const renamed = host(response([]), response({ id: 123, full_name: 'new-owner/widgets' }));
+    expect(await createGitHubAeepSettlementObserver(settings, renamed).listForSettlement(settings.repository, ref)).toBe('unreadable');
+    const recased = host(response([]), response({ id: 123, full_name: 'Example/widgets' }));
+    expect(await createGitHubAeepSettlementObserver(settings, recased).listForSettlement(settings.repository, ref)).toBe('unreadable');
+    expect(renamed).toHaveBeenCalledTimes(1);
+  });
+
+  it('should be unreadable when the repository read fails or does not parse', async () => {
+    const failed = host(response([]), { exitCode: 1, stdout: '', stderr: 'Not Found' });
+    expect(await createGitHubAeepSettlementObserver(settings, failed).listForSettlement(settings.repository, ref)).toBe('unreadable');
+    const partial = host(response([]), response({ id: 123 }));
+    expect(await createGitHubAeepSettlementObserver(settings, partial).listForSettlement(settings.repository, ref)).toBe('unreadable');
+  });
+
+  it('should be unreadable when a listed pull request targets another repository', async () => {
+    const runner = host(response([{ ...pr, state: 'closed', base: { ...pr.base, repo: { id: 999, full_name: 'other/widgets' } } }]));
+    expect(await createGitHubAeepSettlementObserver(settings, runner).listForSettlement(settings.repository, ref)).toBe('unreadable');
   });
 
   it('should be unreadable for another repository or ref, a failed call, a full page, bad JSON or an entry that does not parse', async () => {
-    const runner = vi.fn<CommandRunner>().mockResolvedValue(response([pr]));
+    const list = vi.fn<CommandRunner>().mockResolvedValue(response([pr]));
+    const runner = vi.fn<CommandRunner>(async (cmd, args, options) => (args.at(-1) === 'repos/example/widgets' ? pinned : list(cmd, args, options)));
     const observer = createGitHubAeepSettlementObserver(settings, runner);
     expect(await observer.listForSettlement('other/widgets', ref)).toBe('unreadable');
     expect(await observer.listForSettlement(settings.repository, 'refs/heads/main')).toBe('unreadable');
     expect(runner).not.toHaveBeenCalled();
-    runner.mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'error' });
+    list.mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'error' });
     expect(await observer.listForSettlement(settings.repository, ref)).toBe('unreadable');
-    runner.mockResolvedValueOnce(response(Array.from({ length: 10 }, (_, i) => ({ ...pr, number: i + 1 }))));
+    list.mockResolvedValueOnce(response(Array.from({ length: 10 }, (_, i) => ({ ...pr, number: i + 1 }))));
     expect(await observer.listForSettlement(settings.repository, ref)).toBe('unreadable');
-    runner.mockResolvedValueOnce({ exitCode: 0, stdout: 'not json', stderr: '' });
+    list.mockResolvedValueOnce({ exitCode: 0, stdout: 'not json', stderr: '' });
     expect(await observer.listForSettlement(settings.repository, ref)).toBe('unreadable');
-    runner.mockResolvedValueOnce(response([{ ...pr, state: 'merged' }]));
+    list.mockResolvedValueOnce(response([{ ...pr, state: 'merged' }]));
     expect(await observer.listForSettlement(settings.repository, ref)).toBe('unreadable');
-    runner.mockRejectedValueOnce(new Error('timeout'));
+    list.mockRejectedValueOnce(new Error('timeout'));
     expect(await observer.listForSettlement(settings.repository, ref)).toBe('unreadable');
   });
 

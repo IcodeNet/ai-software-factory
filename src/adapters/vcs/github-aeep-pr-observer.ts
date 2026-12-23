@@ -86,13 +86,14 @@ export function createGitHubAeepPrObserver(settings: GitHubAeepObserverSettings,
   };
 }
 
-/** Cheap fields only: a settlement read needs the number and whether the pull request is still open. */
-const settlementEntry = z.object({ number: positive, state: z.enum(['open', 'closed']) });
+/** A settlement read needs the number, whether the pull request is still open, and the repository it targets. */
+const settlementEntry = z.object({ number: positive, state: z.enum(['open', 'closed']), base: z.object({ repo: repositorySchema }) });
 
 /**
  * The read-only settlement read (issue #105): every pull request in any state whose head is `<owner>:aeep/<key>`, by
- * any author and onto any base, so a closed one is seen too. One page of at most 10; a full page, a failed request or
- * an entry that does not parse is `'unreadable'`, never "found nothing", so a hold is settled only on a complete list.
+ * any author and onto any base, so a closed one is seen too. One page of at most 10. The repository is read first and its
+ * numeric id and full name must equal the pinned ones. A mismatch, a full page, a failed request, an entry that does not
+ * parse or one onto another repository is `'unreadable'`, never "found nothing", so a hold is settled only on a complete list.
  */
 export function createGitHubAeepSettlementObserver(settings: GitHubAeepObserverSettings, runner: CommandRunner,
   env: NodeJS.ProcessEnv = process.env): AeepSettlementObserver {
@@ -106,12 +107,20 @@ export function createGitHubAeepSettlementObserver(settings: GitHubAeepObserverS
       const owner = scope.repository.split('/')[0];
       const endpoint = 'repos/' + scope.repository + '/pulls?state=all&per_page=' + maxObservations +
         '&head=' + encodeURIComponent(owner + ':' + headRef.slice('refs/heads/'.length));
+      const read = (path: string) => runner('gh', ['api', '--hostname', 'github.com', '--method', 'GET', path],
+        { cwd: scope.trustedDirectory, timeoutMs: scope.timeoutMs, env: childEnv });
       try {
-        const response = await runner('gh', ['api', '--hostname', 'github.com', '--method', 'GET', endpoint],
-          { cwd: scope.trustedDirectory, timeoutMs: scope.timeoutMs, env: childEnv });
+        // The positive control. The code host answers an owner that no longer owns the head (a renamed owner, a transferred
+        // repository) with 200 and an empty list, so no list is trusted until the repository itself reads back as the pinned one.
+        const pinned = await read('repos/' + scope.repository);
+        if (pinned.exitCode !== 0 || signal?.aborted || pinned.stdout.length > 1_000_000) return 'unreadable';
+        const repository = repositorySchema.safeParse(JSON.parse(pinned.stdout));
+        if (!repository.success || repository.data.id !== scope.repositoryId || repository.data.full_name !== scope.repository) return 'unreadable';
+        const response = await read(endpoint);
         if (response.exitCode !== 0 || signal?.aborted || response.stdout.length > 1_000_000) return 'unreadable';
         const parsed = z.array(settlementEntry).safeParse(JSON.parse(response.stdout));
         if (!parsed.success || parsed.data.length >= maxObservations) return 'unreadable';
+        if (parsed.data.some(p => p.base.repo.id !== scope.repositoryId || p.base.repo.full_name !== scope.repository)) return 'unreadable';
         return parsed.data.map(p => ({ number: p.number, open: p.state === 'open' }));
       } catch { return 'unreadable'; }
     },

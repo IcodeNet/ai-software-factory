@@ -95,12 +95,21 @@ export function createLedgerCloseRecords(ledger: Pick<SqliteJobLedger, 'recordAe
       return recorded;
     }
     if (settlement === undefined) return { kind: 'refused', reason: 'no-evidence' };
-    // Taken before the read starts, as in the core, so a slow read can only make the list look older.
-    const observedAtMs = nowMs();
-    const pullRequests = await settlement.observer.listForSettlement(settlement.repository, `refs/heads/aeep/${key}`).catch(() => 'unreadable' as const);
-    if (!Array.isArray(pullRequests)) return { kind: 'refused', reason: 'no-evidence' };
-    const result = ledger.settleAeepEffect(key, { source: 'observer', observedAtMs, pullRequests }, nowMs(), AEEP_SETTLEMENT_QUIET_MS);
-    if (result.kind === 'contradicts-settlement') logger?.warn({ jobId: result.jobId, outcome: result.outcome, source: 'observer' }, CONTRADICTION_WARNING);
-    return result;
+    return settleHeadFromObserver(ledger, settlement, key, nowMs, logger);
   } };
+}
+
+/**
+ * One settlement read of a key's whole head in the pinned repository, then the ledger's settlement step on that list. An
+ * unreadable or failed read is `no-evidence` and writes nothing. A ledger that throws throws, so the caller decides.
+ */
+export async function settleHeadFromObserver(ledger: Pick<SqliteJobLedger, 'settleAeepEffect'>, settlement: AeepCloseRecordSettlement, key: string,
+  nowMs: () => number, logger?: AeepSettlementLogger, signal?: AbortSignal): Promise<AeepSettlementResult> {
+  // Taken before the read starts, as in the core, so a slow read can only make the list look older.
+  const observedAtMs = nowMs();
+  const pullRequests = await settlement.observer.listForSettlement(settlement.repository, `refs/heads/aeep/${key}`, ...(signal === undefined ? [] : [signal] as const)).catch(() => 'unreadable' as const);
+  if (!Array.isArray(pullRequests) || signal?.aborted === true) return { kind: 'refused', reason: 'no-evidence' };
+  const result = ledger.settleAeepEffect(key, { source: 'observer', observedAtMs, pullRequests }, nowMs(), AEEP_SETTLEMENT_QUIET_MS);
+  if (result.kind === 'contradicts-settlement') logger?.warn({ jobId: result.jobId, outcome: result.outcome, source: 'observer' }, CONTRADICTION_WARNING);
+  return result;
 }
