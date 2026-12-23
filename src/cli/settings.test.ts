@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { findSetting, listSettings, looksSecretByName, maskUrlCredentials, schemaKeys, suggestNames, validateValue } from './settings';
 import { SETTING_META } from './settings-meta';
-import { makeAddressProbes, markersShownAgain, shownMarkers } from './__mocks__/addressProbe.mock';
+import { makeAddressProbes, makeDrivePathProbes, markersShownAgain, shownMarkers } from './__mocks__/addressProbe.mock';
 import { mainMask } from './__mocks__/mainMask.mock';
 
 describe('listSettings', () => {
@@ -178,6 +178,10 @@ describe('maskUrlCredentials', () => {
     ['a long run of slashes with no backslash before an @', `${'/'.repeat(1_000_000)}u:p@h`],
     ['a long run of mixed slashes and backslashes before an @', `${'/\\'.repeat(500_000)}u:p@h`],
     ['many slash runs with a backslash and an @', '/\\/u:p@h '.repeat(100_000)],
+    ['many drive paths with doubled backslashes behind a flag', '--d=C:\\\\a?b '.repeat(100_000)],
+    ['many drive paths with an @ behind a flag', '--d=C:/a@b '.repeat(100_000)],
+    ['a long key before a drive path with an @', `${'k'.repeat(1_000_000)}=C:/a@b`],
+    ['a drive letter before a long run of slashes and backslashes', `--d=C:${'\\/'.repeat(500_000)}h/?t=1`],
   ])('should mask a long value quickly when it is %s', (_shape, value) => {
     const started = Date.now();
     maskUrlCredentials(value);
@@ -529,6 +533,39 @@ describe('maskUrlCredentials', () => {
 
   it('should leave a path that starts with three or more forward slashes as written', () => {
     for (const value of ['///work/a?b', '////work/a?b#c', '///work/@acme/widget']) expect(maskUrlCredentials(value)).toBe(value);
+  });
+
+  it('should hide the query of an address inside the query or fragment of a drive path behind a flag or key', () => {
+    expect(maskUrlCredentials('--dir=C:/a?next=//h/?t=SECRET', 'VERIFY_COMMANDS')).toBe('--dir=C:/a?next=//h/?***');
+    expect(maskUrlCredentials('--dir=C:\\a?next=\\\\h\\x?t=SECRET', 'VERIFY_COMMANDS')).not.toContain('SECRET');
+    expect(maskUrlCredentials('dir=C:/a#x=//h/?t=SECRET', 'VERIFY_COMMANDS')).not.toContain('SECRET');
+  });
+
+  it('should hide the query and fragment of a drive letter followed by // and a name behind a flag, a key or a quote', () => {
+    expect(maskUrlCredentials('--dir=C://h.example/?t=SECRET', 'VERIFY_COMMANDS')).toBe('--dir=C://h.example/?***');
+    expect(maskUrlCredentials('dir=C://h.example/#SECRET', 'VERIFY_COMMANDS')).toBe('dir=C://h.example/#***');
+    expect(maskUrlCredentials('"C://h.example/?t=SECRET"', 'VERIFY_COMMANDS')).not.toContain('SECRET');
+    expect(maskUrlCredentials('--dir=C://u@h.example/?t=SECRET', 'VERIFY_COMMANDS')).not.toContain('SECRET');
+    expect(maskUrlCredentials('--dir=C:/a/c://h.example/?t=SECRET', 'VERIFY_COMMANDS')).not.toContain('SECRET');
+    expect(maskUrlCredentials('--d=C:/a --e=C://h.example/?t=SECRET', 'VERIFY_COMMANDS')).not.toContain('SECRET');
+  });
+
+  it('should leave a Windows path with a drive letter as written when a flag, a key or a quote stands before it', () => {
+    const values = ['--dir=C:\\\\work\\\\a?b', 'dir=C:\\\\work\\\\a?b', '"C:\\\\work\\\\a?b#c"', '--dir=C:\\work\\a?b', '--dir=C:////work/a?b', '--url=x:\\\\h/?t=1'];
+    expect(values.map((value) => maskUrlCredentials(value))).toEqual(values);
+  });
+
+  it('should leave built Windows paths with a drive letter behind a flag, a key or a quote as written, their ? included', () => {
+    const values = makeDrivePathProbes(20261221, 500);
+    expect(values.filter((value) => maskUrlCredentials(value) !== value)).toEqual([]);
+  });
+
+  it('should read the user part of a drive path behind a flag or a key like one with nothing in front', () => {
+    expect(['--dir=C:\\\\work\\\\a@b', 'C:\\\\work\\\\a@b', '--dir=C:/work/@acme/widget', 'dir=C:\\work\\@acme'].map((value) => maskUrlCredentials(value))).toEqual(['--dir=C:\\\\work\\\\***@b', 'C:\\\\work\\\\***@b', '--dir=C:/work/@acme/widget', 'dir=C:\\work\\@acme']);
+  });
+
+  it('should hide the query of an address that follows a drive path behind a flag', () => {
+    expect(maskUrlCredentials('--dir=C:\\\\work --url=\\\\h.example/?t=SECRET')).toBe('--dir=C:\\\\work --url=\\\\h.example/?***');
   });
 
   it('should leave a lone backslash, a pair of backslashes and a Windows or relative path as written', () => {
