@@ -168,7 +168,8 @@ export function wireAeepRepair(options: AeepRepairWiringOptions): { tick: () => 
     options.onResult?.(result);
   }, () => { options.logger.warn({}, 'AEEP repair run timed out'); options.onTimeout?.(); });
   const sweep = settlementSweep(options, scheduler, nowMs);
-  // The sweep runs after the repair run, so it reads a head only once this run's closes and their settlements are written.
+  // The sweep runs after the repair run, so it usually reads a head after this run's closes. A run that timed out may still be
+  // working beside it; what keeps that safe is the ledger's checks (`pull-request-open`, `closed-elsewhere`, `listed-before-close`), not the order.
   return { tick: async () => { await tick(); if (!stopped) await sweep?.run().catch(() => undefined); }, stop: () => { stopped = true; job.stop(); } };
 }
 

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SqliteJobLedger } from '../ledger/job-ledger';
-import { HOLD_END_MS, HOLD_JOB, makeHeldLedger } from './__mocks__/makeMockAeepHold.mock';
+import { HOLD_END_MS, HOLD_JOB, HOLD_START_MS, HOLD_TASK, makeHeldLedger, makeManyHeldLedger } from './__mocks__/makeMockAeepHold.mock';
 import { AEEP_PR_REPAIR_RUN_TIMEOUT_MS } from './aeep-pr-repair';
 import { AEEP_SETTLEMENT_QUIET_MS, type AeepSettlementObserver } from './aeep-settlement';
 import { AEEP_SETTLEMENT_SWEEP_MAX_PER_RUN, createAeepSettlementSweep, type AeepSettlementSweepLedger } from './aeep-settlement-sweep';
@@ -19,9 +19,9 @@ const never = () => ({ cancel: () => undefined });
 const listing = (answer: Awaited<ReturnType<AeepSettlementObserver['listForSettlement']>>) => vi.fn<AeepSettlementObserver['listForSettlement']>(async () => answer);
 
 function sweepOver(ledger: AeepSettlementSweepLedger, listForSettlement: AeepSettlementObserver['listForSettlement'], nowMs = AFTER,
-  extra: { after?: (ms: number, task: () => void) => { cancel(): void }; warn?: (fields: Record<string, unknown>, message: string) => void } = {}) {
+  extra: { after?: (ms: number, task: () => void) => { cancel(): void }; warn?: (fields: Record<string, unknown>, message: string) => void; maxPerRun?: number } = {}) {
   return createAeepSettlementSweep({ ledger, settlement: { observer: { listForSettlement }, repository: REPO }, nowMs: () => nowMs,
-    after: extra.after ?? never, logger: { warn: extra.warn ?? vi.fn(), info: vi.fn() } });
+    after: extra.after ?? never, logger: { warn: extra.warn ?? vi.fn(), info: vi.fn() }, ...(extra.maxPerRun === undefined ? {} : { maxPerRun: extra.maxPerRun }) });
 }
 
 describe('AEEP settlement sweep: the happy path', () => {
@@ -198,7 +198,74 @@ describe('AEEP settlement sweep: refusals leave the hold in place', () => {
     } finally { ledger.close(); }
   });
 
-  it('should read at most ten held keys a run', () => {
+  it('should not read a key while a close on it may still be under way', async () => {
+    const { ledger, dispatch } = makeHeldLedger({ revoke: false });
+    try {
+      const claimed = ledger.claimAeepClose(dispatch.key, 7, HOLD_START_MS + AEEP_PR_REPAIR_RUN_TIMEOUT_MS + 1, AEEP_PR_REPAIR_RUN_TIMEOUT_MS, AEEP_PR_REPAIR_RUN_TIMEOUT_MS);
+      expect(claimed.kind).toBe('claimed');
+      if (claimed.kind === 'claimed') expect(ledger.beginAeepClose(claimed.claim, HOLD_START_MS + AEEP_PR_REPAIR_RUN_TIMEOUT_MS + 2, AEEP_PR_REPAIR_RUN_TIMEOUT_MS)).toBe(true);
+      ledger.revokeAeepFence(HOLD_TASK, 1, 'nonce-1', HOLD_END_MS);
+      const list = listing([]);
+      await sweepOver(ledger, list, AFTER + AEEP_PR_REPAIR_RUN_TIMEOUT_MS).run();
+      expect(list).not.toHaveBeenCalled();
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+
+  it('should treat a read that answers only after the run timed out as no evidence', async () => {
+    const { ledger } = makeHeldLedger();
+    try {
+      let answer: (value: []) => void = () => undefined;
+      const list = vi.fn<AeepSettlementObserver['listForSettlement']>(() => new Promise(resolve => { answer = resolve; }));
+      let fire: () => void = () => undefined;
+      const sweep = sweepOver(ledger, list, AFTER, { after: (_ms, task) => { fire = task; return { cancel: () => undefined }; } });
+      const run = sweep.run();
+      await vi.waitFor(() => { expect(list).toHaveBeenCalledTimes(1); });
+      fire();
+      expect(await run).toEqual({ kind: 'timeout' });
+      answer([]);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+});
+
+describe('AEEP settlement sweep: the cap and the order', () => {
+  it('should read at most ten held keys a run by default', () => {
     expect(AEEP_SETTLEMENT_SWEEP_MAX_PER_RUN).toBe(10);
+  });
+
+  it('should read the ten oldest of eleven held keys first, report one deferred, and read the eleventh first on the next run', async () => {
+    const { ledger, keys } = makeManyHeldLedger(11);
+    try {
+      const head = (n: number) => `refs/heads/aeep/${keys[n - 1]}`;
+      // Keys 1 to 10 carry a pull request a person closed, which never settles; key 11 has none.
+      const list = vi.fn<AeepSettlementObserver['listForSettlement']>(async (_repo, ref) => (ref === head(11) ? [] : [{ number: 8, open: false }]));
+      const warn = vi.fn();
+      const sweep = sweepOver(ledger, list, AFTER, { warn });
+      const first = await sweep.run();
+      expect(first).toMatchObject({ kind: 'swept', settled: [], deferred: 1 });
+      expect(list.mock.calls.map(call => call[1])).toEqual([head(1), head(2), head(3), head(4), head(5), head(6), head(7), head(8), head(9), head(10)]);
+      expect(warn).toHaveBeenCalledWith({ deferred: 1, maxPerRun: 10 }, 'AEEP settlement sweep left some held keys for later runs, least recently read first');
+      list.mockClear();
+      const second = await sweep.run();
+      expect(list.mock.calls[0]?.[1]).toBe(head(11));
+      expect(second).toMatchObject({ kind: 'swept', settled: [{ jobId: 'job-11', outcome: 'did-not-land' }], deferred: 1 });
+      expect(ledger.statusAeepDispatch('job-11')?.revokedEffect).toBe('did-not-land');
+      expect(ledger.statusAeepDispatch('job-1')?.revokedEffect).toBe('effect-may-be-in-flight');
+    } finally { ledger.close(); }
+  });
+
+  it('should rotate through keys that never settle instead of reading the same ones every run', async () => {
+    const { ledger, keys } = makeManyHeldLedger(3);
+    try {
+      const head = (n: number) => `refs/heads/aeep/${keys[n - 1]}`;
+      const list = listing([{ number: 8, open: false }]);
+      const sweep = sweepOver(ledger, list, AFTER, { maxPerRun: 2 });
+      await sweep.run();
+      await sweep.run();
+      await sweep.run();
+      expect(list.mock.calls.map(call => call[1])).toEqual([head(1), head(2), head(3), head(1), head(2), head(3)]);
+    } finally { ledger.close(); }
   });
 });

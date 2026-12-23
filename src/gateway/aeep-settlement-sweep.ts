@@ -2,7 +2,7 @@ import type { AeepSettlementOutcome, AeepSettlementRefusal, SqliteJobLedger } fr
 import { AEEP_PR_REPAIR_RUN_TIMEOUT_MS } from './aeep-pr-repair';
 import { AEEP_SETTLEMENT_QUIET_MS, settleHeadFromObserver, type AeepCloseRecordSettlement, type AeepSettlementLogger } from './aeep-settlement';
 
-/** How many held keys one sweep reads at most, oldest attempt first, so a backlog cannot exhaust the code host's rate limit. A design default in code. */
+/** How many held keys one sweep reads at most, least recently read first, so a backlog cannot exhaust the code host's rate limit. A design default in code. */
 export const AEEP_SETTLEMENT_SWEEP_MAX_PER_RUN = 10;
 
 /** The ledger reads and the one write the sweep uses. The write is the ledger's own settlement step, which re-checks every rule. */
@@ -44,7 +44,14 @@ function heldKeys(ledger: AeepSettlementSweepLedger, nowMs: number): HeldKey[] {
     if (receipt?.revokedEffect !== 'effect-may-be-in-flight') continue;
     held.push({ key: job.key, jobId: receipt.jobId, sinceMs: job.sinceMs });
   }
-  return held.sort((a, b) => a.sinceMs - b.sinceMs || (a.key < b.key ? -1 : 1));
+  return held;
+}
+
+/** Least recently read first, a key never read before ahead of all, then the oldest attempt. A key refused for a lasting
+ * reason moves behind the others, so a few holds that cannot settle never starve the newer ones. */
+function byTurn(lastRead: ReadonlyMap<string, number>) {
+  return (a: HeldKey, b: HeldKey): number =>
+    (lastRead.get(a.key) ?? -Infinity) - (lastRead.get(b.key) ?? -Infinity) || a.sinceMs - b.sinceMs || (a.key < b.key ? -1 : 1);
 }
 
 /**
@@ -56,14 +63,22 @@ function heldKeys(ledger: AeepSettlementSweepLedger, nowMs: number): HeldKey[] {
 export function createAeepSettlementSweep(deps: AeepSettlementSweepDeps): { run(): Promise<AeepSettlementSweepResult> } {
   const max = Math.max(1, Math.floor(deps.maxPerRun ?? AEEP_SETTLEMENT_SWEEP_MAX_PER_RUN));
   let running = false;
+  // When each key was last read, as a running count rather than a clock time, so a clock that stands still still rotates.
+  // In memory only: after a restart every key is read again in age order, which is safe and rotates from there.
+  const lastRead = new Map<string, number>();
+  let reads = 0;
 
   const sweep = async (signal: AbortSignal): Promise<AeepSettlementSweepResult> => {
     let held: HeldKey[];
     try { held = heldKeys(deps.ledger, deps.nowMs()); } catch { return { kind: 'ledger-unreadable' }; }
+    const stillHeld = new Set(held.map(h => h.key));
+    for (const key of lastRead.keys()) if (!stillHeld.has(key)) lastRead.delete(key);
+    held.sort(byTurn(lastRead));
     const result = { kind: 'swept' as const, settled: [] as Array<{ jobId: string; outcome: AeepSettlementOutcome }>,
       refused: [] as Array<{ jobId: string; reason: AeepSettlementRefusal }>, contradicted: [] as string[], failed: [] as string[], deferred: Math.max(0, held.length - max) };
     for (const { key, jobId } of held.slice(0, max)) {
       if (signal.aborted) break;
+      lastRead.set(key, ++reads);
       try {
         const answer = await settleHeadFromObserver(deps.ledger, deps.settlement, key, deps.nowMs, deps.logger, signal);
         if (answer.kind === 'settled') result.settled.push({ jobId, outcome: answer.outcome });
@@ -86,6 +101,7 @@ export function createAeepSettlementSweep(deps: AeepSettlementSweepDeps): { run(
       if (outcome.kind === 'ledger-unreadable') deps.logger.warn({}, 'AEEP settlement sweep could not read the ledger, so it settled nothing this run');
       if (outcome.kind === 'swept') {
         if (outcome.failed.length > 0) deps.logger.warn({ failed: outcome.failed }, 'AEEP settlement sweep could not write some settlements; those holds stay in place');
+        if (outcome.deferred > 0) deps.logger.warn({ deferred: outcome.deferred, maxPerRun: max }, 'AEEP settlement sweep left some held keys for later runs, least recently read first');
         if (outcome.settled.length > 0) deps.logger.info?.({ settled: outcome.settled }, 'AEEP settlement sweep settled reassignment holds from the code host');
       }
       return outcome;
