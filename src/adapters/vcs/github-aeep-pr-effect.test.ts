@@ -3,7 +3,8 @@ import { AeepPrGateway, type GatewayClock } from '../../gateway/aeep-pr-gateway'
 import { SqliteJobLedger, type AeepPrIntent } from '../../ledger/job-ledger';
 import type { CommandRunner } from '../../lib/run-command';
 import { BASE_SHA, HEAD_SHA, REPO, makeDispatch, makeFakeHost } from '../../gateway/__mocks__/makeMockAeepWiring.mock';
-import { aeepPrMarker, createGitHubAeepPrEffect } from './github-aeep-pr-effect';
+import { AEEP_EFFECT_MAX_CALL_TIMEOUT_MS, aeepPrMarker, createGitHubAeepPrEffect } from './github-aeep-pr-effect';
+import { AEEP_SETTLEMENT_QUIET_MS } from '../../gateway/aeep-settlement';
 
 const settings = { repository: REPO, repositoryId: 123, baseBranch: 'main', trustedDirectory: '/trusted', token: 'fixture-only', timeoutMs: 1000 };
 const dispatch = makeDispatch();
@@ -215,3 +216,15 @@ describe('GitHub AEEP pull-request effect behind the gateway, a stop during the 
   });
 });
 
+
+describe('GitHub AEEP effect: the call time limit and the settlement quiet period', () => {
+  it('should allow each call at most 30 seconds, and refuse a longer time limit', () => {
+    expect(AEEP_EFFECT_MAX_CALL_TIMEOUT_MS).toBe(30_000);
+    expect(() => createGitHubAeepPrEffect({ ...settings, timeoutMs: 30_001 }, async () => ({ exitCode: 0, stdout: '', stderr: '' }))).toThrow('Invalid PR effect configuration');
+  });
+
+  it('should keep the quiet period well above the longest a started call can outlive the deadline', () => {
+    expect(AEEP_SETTLEMENT_QUIET_MS).toBe(600_000);
+    expect(AEEP_SETTLEMENT_QUIET_MS).toBeGreaterThanOrEqual(10 * AEEP_EFFECT_MAX_CALL_TIMEOUT_MS);
+  });
+});

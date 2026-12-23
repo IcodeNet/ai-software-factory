@@ -150,6 +150,7 @@ export async function benchCommand(context: CliContext, options: BenchOptions, d
 export function formatBench(data: BenchData, table: (rows: string[][]) => string): string {
   if (data.configs === undefined) return '';
   const rows = data.configs.map((row) => [row.label, `${row.matched}/${row.total}`, String(row.delivered), String(row.steps), String(row.attempts), String(row.stoppedForPerson), row.cost === null ? 'not reported' : `${row.cost.amount} ${row.cost.currency}`]);
+  const scored = data.configs.filter((row) => row.scorers.length > 0).map((row) => `  ${row.label}: ${row.scorers.map((tally) => `${tally.id} passed ${tally.passed} of ${tally.graded}`).join(', ')}`);
   const differing = data.configs.flatMap((row) => row.tickets.filter((ticket) => !ticket.matched).map((ticket) => `  ${row.label}, ${ticket.file}: ${ticket.differences.join('; ')}`));
   return [
     `Benchmark of ${data.configs[0]?.total ?? 0} golden tickets from ${data.goldenDir ?? ''}, offline (scripted agent, no network, no money spent).`,
@@ -161,6 +162,7 @@ export function formatBench(data: BenchData, table: (rows: string[][]) => string
     'STOPPED FOR A PERSON: tickets that waited at a human gate or ended blocked (a change-risk hold, a hook, or a setup check).',
     ...(data.configs.some((row) => row.failed > 0) ? ['A ticket marked "failed" below threw an error during its run: it counts as not matched, the masked error is listed with it, and the other tickets still ran.'] : []),
     'COST: priced from COST_PRICING_PATH; the example list prices the offline model at 0 in XTS, a test currency code that is not real money.',
+    ...(scored.length === 0 ? [] : ['', 'Run checks (scorers, ADR 0138): runs each scorer graded, and how many passed (scored at or above SCORERS_THRESHOLD).', ...scored]),
     ...(differing.length === 0 ? [] : ['', 'Tickets that differ from their golden file:', ...differing]),
     ...(data.savedTo === undefined ? [] : ['', `saved to ${data.savedTo}`]),
   ].join('\n');
