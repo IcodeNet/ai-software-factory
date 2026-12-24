@@ -136,12 +136,14 @@ describe('AEEP pull-request effect start across real processes', () => {
 });
 
 /**
- * A grant recorded by another process (the inbound route on a second gateway process sharing the ledger file) must be
- * seen by a start that is waiting for the write lock (issue #105, "Grant intake wired to AEEP"). The starting process
- * waits, then reads generation 2 as the highest seen and answers `fenced` for generation 1, writing nothing.
+ * A newer generation written to the fence by another process must fence a start for the older one (issue #105, "Grant
+ * intake wired to AEEP"). The other process writes `aeep_fence` directly, the row `observeAeepGrant` raises; it does not
+ * go through the inbound route or the grant intake. The start is told to go while that process holds the write lock, and
+ * the lock is released half a second later, which makes it likely, but does not prove, that the start was waiting on it.
+ * What the test asserts is the outcome: the start answers `fenced`, not an error, and no effect row is written.
  */
 describe('AEEP grant intake against an effect start across real processes', () => {
-  it('should wait for the write lock and answer fenced, writing nothing, when another process records a newer grant', async () => {
+  it('should answer fenced and write no effect row when another process holding the write lock writes a newer generation', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-grant-procs-'));
     const db = path.join(dir, 'ledger.db');
     const children: Child[] = [];

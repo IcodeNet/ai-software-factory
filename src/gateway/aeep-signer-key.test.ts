@@ -47,6 +47,12 @@ describe('reading AEEP\'s public signing key from PEM text', () => {
     expect(() => aeepSignerPublicKeyFromPem(broken)).not.toThrow('inventedAAAA');
   });
 
+  it('should count the 4 KiB limit in UTF-8 bytes, so multibyte whitespace under 4,096 characters is still refused', () => {
+    // U+3000 (ideographic space) is whitespace to the pattern and 3 bytes in UTF-8: 1,400 of them are 1,400 characters but 4,200 bytes.
+    expect(() => aeepSignerPublicKeyFromPem(`${publicPem}${'\u3000'.repeat(1400)}`)).toThrow('expected exactly one PEM "PUBLIC KEY" block');
+    expect(aeepSignerPublicKeyFromPem(`${publicPem}${'\u3000'.repeat(100)}`).asymmetricKeyType).toBe('ed25519');
+  });
+
   it('should refuse text that is not a string, is empty, or is longer than 4 KiB', () => {
     expect(() => aeepSignerPublicKeyFromPem(undefined)).toThrow('expected exactly one PEM "PUBLIC KEY" block');
     expect(() => aeepSignerPublicKeyFromPem('')).toThrow('expected exactly one PEM "PUBLIC KEY" block');
