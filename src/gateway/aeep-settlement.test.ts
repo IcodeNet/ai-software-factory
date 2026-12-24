@@ -594,8 +594,63 @@ describe('AEEP settlement evidence after an operator clearance', () => {
 });
 
 describe('AEEP settlement: a pull request bound after an operator clearance', () => {
-  // Known gap, owed before the switch is turned on (docs/architecture/aeep-pr-gateway.md, "Evidence after an operator clearance").
-  it.todo('should bring the hold back when a pull request bound after the clearance is later listed open');
+  it('should bring the hold back when a pull request bound after a direct clearance is later listed open, and let a person clear it again', () => {
+    const { ledger, dispatch, intent } = makeHeldLedger();
+    try {
+      ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'checked the head by hand', AFTER, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      expect(ledger.bindAeepPullRequest({ ...intent, pullRequestNumber: 7 })).toBe('bound');
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 2, pullRequests: [{ number: 7, open: true }] }, AFTER + 3, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'contradicts-settlement', outcome: 'cleared-by-operator', jobId: HOLD_JOB });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)).toMatchObject({ pullRequestNumber: 7, revokedEffect: 'landed-after-settlement' });
+      expect(ledger.clearAeepHold(HOLD_JOB, 'ops-bob', 'draft 7 is kept on purpose', AFTER + 4, AEEP_PR_UNRESOLVED_WINDOW_MS))
+        .toEqual({ kind: 'cleared', dispatchKey: dispatch.key, clearedAtMs: AFTER + 4 });
+      expect(ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER + 5, pullRequests: [{ number: 7, open: true }] }, AFTER + 6, AEEP_SETTLEMENT_QUIET_MS))
+        .toEqual({ kind: 'already-settled', outcome: 'cleared-by-operator' });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('cleared-by-operator');
+    } finally { ledger.close(); }
+  });
+
+  it('should bring the hold back from the repair job\'s own listing of a pull request bound after a clearance beside an evidence settlement', () => {
+    const { ledger, dispatch, intent } = makeHeldLedger();
+    try {
+      ledger.settleAeepEffect(dispatch.key, { source: 'observer', observedAtMs: AFTER, pullRequests: [] }, AFTER + 1, AEEP_SETTLEMENT_QUIET_MS);
+      ledger.recordAeepRepairClose(dispatch.key, 9, AFTER + 2, AFTER + 3);
+      ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'pull request 9 was closed by the repair job', AFTER + 4, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      ledger.bindAeepPullRequest({ ...intent, pullRequestNumber: 7 });
+      expect(ledger.recordAeepOpenObservation(dispatch.key, 7, AFTER + 5, AFTER + 6))
+        .toEqual({ kind: 'contradicts-settlement', outcome: 'cleared-by-operator', jobId: HOLD_JOB });
+      expect(ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+      expect(ledger.readAeepSettlement(dispatch.key)?.laterContradictions).toEqual([{ source: 'repair-listing', seenAtMs: AFTER + 5 }]);
+    } finally { ledger.close(); }
+  });
+
+  it('should still leave out a pull request bound before the clearance, and read a binding from an older ledger file as made before it', () => {
+    const file = dbFile();
+    const { ledger, dispatch, intent } = makeHeldLedger({ file });
+    try {
+      ledger.bindAeepPullRequest({ ...intent, pullRequestNumber: 7 });
+      ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'the bound draft is kept on purpose', AFTER, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      expect(ledger.recordAeepOpenObservation(dispatch.key, 7, AFTER + 2, AFTER + 3)).toEqual({ kind: 'already-settled', outcome: 'cleared-by-operator' });
+    } finally { ledger.close(); }
+    // A binding written before the column existed has no count; it must read as bound before every clearance, as before.
+    const raw = new Database(file);
+    raw.prepare('UPDATE job_ledger SET dispatch_pr_bound_clearances = NULL WHERE id = ?').run(HOLD_JOB);
+    raw.close();
+    const reopened = new SqliteJobLedger(file);
+    try {
+      expect(reopened.recordAeepOpenObservation(dispatch.key, 7, AFTER + 4, AFTER + 5)).toEqual({ kind: 'already-settled', outcome: 'cleared-by-operator' });
+      expect(reopened.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('cleared-by-operator');
+    } finally { reopened.close(); }
+  });
+
+  it('should still bring the hold back for another open pull request after the clearance, whether or not one is bound', () => {
+    const { ledger, dispatch, intent } = makeHeldLedger();
+    try {
+      ledger.bindAeepPullRequest({ ...intent, pullRequestNumber: 7 });
+      ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'the bound draft is kept on purpose', AFTER, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      expect(ledger.recordAeepOpenObservation(dispatch.key, 8, AFTER + 2, AFTER + 3)).toEqual({ kind: 'contradicts-settlement', outcome: 'cleared-by-operator', jobId: HOLD_JOB });
+    } finally { ledger.close(); }
+  });
 });
 
 describe('AEEP settlement: one contradiction row per return of the hold', () => {

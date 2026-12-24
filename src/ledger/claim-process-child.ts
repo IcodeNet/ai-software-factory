@@ -11,6 +11,10 @@
  *   settle <db> <key> _ <nowMs>     open the ledger, say "ready", wait for a line, say "calling", settle the key from an observer read
  *                                   that found no pull request at <nowMs>, print the answer as JSON
  *   bind  <db> <key> <pr> _         take the write lock, say "locked", wait for a line, bind pull request <pr> to the key, commit
+ *   clear <db> <key> _ <nowMs>      take the write lock, say "locked", wait for a line, write an operator clearance row for the key
+ *                                   straight into aeep_hold_clearance (not through clearAeepHold), commit
+ *   bindpr <db> <key> <pr> _        open the ledger, say "ready", wait for a line, say "calling", bind pull request <pr> through
+ *                                   bindAeepPullRequest (intent in AEEP_START_INTENT, as JSON), print the answer as JSON
  *
  * Output is one word or one JSON line per message. Invented values only.
  */
@@ -104,6 +108,28 @@ async function main(): Promise<void> {
     raw.exec('COMMIT');
     say('committed');
     raw.close();
+  } else if (mode === 'clear') {
+    const raw = new Database(db);
+    raw.pragma('busy_timeout = 5000');
+    raw.exec('BEGIN IMMEDIATE');
+    say('locked');
+    await nextLine();
+    raw.prepare("INSERT INTO aeep_hold_clearance (dispatch_key, operator, reason, cleared_at_ms) VALUES (?, 'ops-amy', 'invented reason', ?)").run(key, Number(now));
+    raw.exec('COMMIT');
+    say('committed');
+    raw.close();
+  } else if (mode === 'bindpr') {
+    const ledger = new SqliteJobLedger(db);
+    const intent = JSON.parse(process.env.AEEP_START_INTENT ?? '{}') as Parameters<SqliteJobLedger['startAeepPrEffect']>[0];
+    say('ready');
+    await nextLine();
+    say('calling');
+    try {
+      say(JSON.stringify({ answer: ledger.bindAeepPullRequest({ ...intent, pullRequestNumber: Number(pr) }) }));
+    } catch (error) {
+      say(JSON.stringify({ threw: error instanceof Error ? error.message : 'unknown' }));
+    }
+    ledger.close();
   } else {
     throw new Error('unknown mode');
   }

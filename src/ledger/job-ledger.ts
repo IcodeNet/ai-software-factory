@@ -360,6 +360,9 @@ const LATER_COLUMNS: ReadonlyArray<[name: string, definition: string]> = [
   ['dispatch_pr_identity_hash', 'TEXT'],
   ['dispatch_pr_binding_hash', 'TEXT'],
   ['dispatch_pr_number', 'INTEGER'],
+  /** How many operator clearances stood on the key when its pull request was bound (issue #105). NULL on a binding made
+   * before this column existed, which is read as 0: bound before every clearance, as the ledger assumed until then. */
+  ['dispatch_pr_bound_clearances', 'INTEGER'],
 ];
 
 const MAX_SUMMARY_CHARS = 200;
@@ -561,6 +564,7 @@ export class SqliteJobLedger implements JobLedgerPort {
       const changed = this.db.prepare('UPDATE job_ledger SET dispatch_pr_identity_hash = ?, dispatch_pr_binding_hash = ?, dispatch_pr_number = ? WHERE id = ? AND dispatch_pr_identity_hash IS NULL AND dispatch_pr_binding_hash IS NULL')
         .run(prIdentity, binding, input.pullRequestNumber, input.jobId).changes;
       if (changed === 1) {
+        this.db.prepare('UPDATE job_ledger SET dispatch_pr_bound_clearances = ? WHERE id = ?').run(this.aeepClearanceCount(input.dispatchKey), input.jobId);
         // A claim taken before this bind must not be used to close the key that was just bound. Same transaction. (A claim on a number
         // that another key binds is refused at confirmation, which checks every job's number.)
         this.db.prepare("UPDATE aeep_close_claim SET state = 'voided' WHERE dispatch_key = ? AND state = 'held'").run(input.dispatchKey);
@@ -740,6 +744,14 @@ export class SqliteJobLedger implements JobLedgerPort {
       .run(key, source, seenAtMs, nowMs, view.clearances);
   }
 
+  /** How many clearances stand on the key now, read inside the caller's transaction: the rows in `aeep_hold_clearance`, plus
+   * one for a direct operator settlement. The same count `aeepHoldView` gives, without needing the settlement row first. */
+  private aeepClearanceCount(key: string): number {
+    const later = this.db.prepare<[string], { n: number }>('SELECT COUNT(*) AS n FROM aeep_hold_clearance WHERE dispatch_key = ?').get(key)?.n ?? 0;
+    const direct = this.db.prepare("SELECT 1 FROM aeep_settlement WHERE dispatch_key = ? AND outcome = 'cleared-by-operator'").get(key) !== undefined ? 1 : 0;
+    return later + direct;
+  }
+
   /** Read inside the caller's transaction. A direct operator settlement counts as the first clearance. */
   private aeepHoldView(key: string, settled: { outcome: AeepSettlementOutcome; settled_at_ms: number }): AeepHoldView {
     const later = this.db.prepare<[string], { n: number; at: number | null }>('SELECT COUNT(*) AS n, MAX(cleared_at_ms) AS at FROM aeep_hold_clearance WHERE dispatch_key = ?').get(key);
@@ -837,16 +849,17 @@ export class SqliteJobLedger implements JobLedgerPort {
   /** Whether later evidence contradicts a settlement. Any pull request on the head contradicts `did-not-land`, whenever
    * it was listed; an open one, or one the repair job did not close, contradicts `closed-by-repair` only when listed at
    * or after that settlement's own list. Once a person has cleared the hold, only an open pull request listed after the
-   * latest clearance contradicts it, other than the one bound to the key: the closed ones and anything listed earlier
-   * were there for the person to see. The bound one is left out whenever it was bound, because no binding time is stored:
-   * a pull request bound after the clearance is not caught here (it is still flagged `bound-but-revoked`). Today only the
-   * reconcile step binds, and only on keys that are not revoked, so this needs a revocation, a clearance and a bind in one
-   * repair run. Closing it is owed before the switch is turned on: store the clearance count at bind time, as
-   * `cleared_before` does, and leave the bound one out only when a clearance was made after the binding (the clearance
-   * count now is higher than the one stored at bind time). */
+   * latest clearance contradicts it: the closed ones and anything listed earlier were there for the person to see. The
+   * pull request bound to the key is left out only when a clearance was made after the binding (more clearances stand now
+   * than when it was bound), because then the person saw it bound and kept it. One bound after the latest clearance was
+   * not there for the person to see, so an open listing of it brings the hold back like any other. */
   private contradictsAeepSettlement(key: string, settled: { outcome: AeepSettlementOutcome; evidence_at_ms: number }, view: AeepHoldView, boundNumber: number | null,
     evidence: Pick<AeepSettlementEvidence, 'observedAtMs' | 'pullRequests'>): boolean {
-    if (view.clearedAtMs !== undefined) return evidence.observedAtMs > view.clearedAtMs && evidence.pullRequests.some(p => p.open && p.number !== boundNumber);
+    if (view.clearedAtMs !== undefined) {
+      const boundBefore = this.db.prepare<[string], { n: number | null }>('SELECT dispatch_pr_bound_clearances AS n FROM job_ledger WHERE dispatch_key = ?').get(key)?.n ?? 0;
+      const keptBound = boundNumber !== null && view.clearances > boundBefore;
+      return evidence.observedAtMs > view.clearedAtMs && evidence.pullRequests.some(p => p.open && !(keptBound && p.number === boundNumber));
+    }
     if (settled.outcome === 'did-not-land') return evidence.pullRequests.length > 0;
     if (settled.outcome !== 'closed-by-repair' || evidence.observedAtMs < settled.evidence_at_ms) return false;
     const closedByRepair = this.db.prepare<[string, number], { n: number }>('SELECT COUNT(*) AS n FROM aeep_repair_close WHERE dispatch_key = ? AND pull_request_number = ?');

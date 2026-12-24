@@ -24,7 +24,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 interface Child { process: ChildProcessWithoutNullStreams; lines: string[]; waitFor(line: (text: string) => boolean): Promise<string>; send(): void; exited: Promise<number | null> }
 
-function start(mode: 'claim' | 'hold' | 'start' | 'revoke' | 'grant' | 'settle' | 'bind', db: string, pr: number | string, key = KEY, env: Record<string, string> = {}): Child {
+function start(mode: 'claim' | 'hold' | 'start' | 'revoke' | 'grant' | 'settle' | 'bind' | 'clear' | 'bindpr', db: string, pr: number | string, key = KEY, env: Record<string, string> = {}): Child {
   const child = spawn(process.execPath, ['--import', 'tsx', CHILD, mode, db, key, String(pr), String(NOW_MS)], { cwd: ROOT, stdio: 'pipe', env: { ...process.env, ...env } });
   const lines: string[] = [];
   const waiters: Array<{ match: (text: string) => boolean; resolve: (text: string) => void; reject: (error: Error) => void }> = [];
@@ -222,6 +222,57 @@ describe('AEEP hold settlement across real processes', () => {
       expect(await Promise.all([settler.exited, binder.exited])).toEqual([0, 0]);
       const check = new SqliteJobLedger(db);
       expect(check.readAeepSettlement(KEY)).toBeUndefined();
+      check.close();
+    } finally {
+      for (const child of children) child.process.kill();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+/**
+ * `bindAeepPullRequest` stores how many operator clearances stood on the key when it bound (issue #105, "Operator recovery
+ * for a reassignment hold"), and it must count them inside its own immediate transaction. Here a second process writes a
+ * clearance row straight into `aeep_hold_clearance` while holding the write lock, and the other process is told to bind
+ * meanwhile. The lock is released half a second later, which makes it likely, but does not prove, that the bind waited.
+ * What the test asserts is the outcome: the bind succeeds, counts the clearance committed before it, and so a later open
+ * listing of the bound pull request brings the hold back instead of being left out as seen by the person.
+ */
+describe('AEEP binding against an operator clearance across real processes', () => {
+  it('should count a clearance committed by another process before the bind, so the bound pull request listed open brings the hold back', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-bind-clear-procs-'));
+    const db = path.join(dir, 'ledger.db');
+    const children: Child[] = [];
+    const intent = { dispatchKey: KEY, payloadSha256: 'a'.repeat(64), jobId: 'job-1', repository: 'example/widgets', baseSha: 'b'.repeat(40), headSha: 'c'.repeat(40) };
+    try {
+      const setup = new SqliteJobLedger(db, { newId: () => 'job-1' });
+      setup.reserveAeepDispatch({ taskId: 'process-task', fence: 1, payloadSha256: 'a'.repeat(64), key: KEY });
+      expect(setup.startAeepPrEffect(intent, 'process-task', 1, START_MS)).toBe('started');
+      setup.endAeepPrEffect(KEY, START_MS + 1_000, 'revoked');
+      setup.revokeAeepFence('process-task', 1, 'nonce-1', START_MS + 1_000);
+      expect(setup.clearAeepHold('job-1', 'ops-amy', 'checked the head by hand', NOW_MS, 600_000)).toMatchObject({ kind: 'cleared' });
+      setup.close();
+
+      const binder = start('bindpr', db, 7, KEY, { AEEP_START_INTENT: JSON.stringify(intent) });
+      children.push(binder);
+      await binder.waitFor(l => l === 'ready');
+      const clearer = start('clear', db, '_');
+      children.push(clearer);
+      await clearer.waitFor(l => l === 'locked');
+
+      binder.send();
+      await binder.waitFor(l => l === 'calling');
+      await new Promise(resolve => setTimeout(resolve, 500));
+      clearer.send();
+      await clearer.waitFor(l => l === 'committed');
+
+      const answer = JSON.parse(await binder.waitFor(l => l.startsWith('{'))) as unknown;
+      expect(answer).toEqual({ answer: 'bound' });
+      expect(await Promise.all([binder.exited, clearer.exited])).toEqual([0, 0]);
+
+      const check = new SqliteJobLedger(db);
+      expect(check.recordAeepOpenObservation(KEY, 7, NOW_MS + 1, NOW_MS + 2)).toEqual({ kind: 'contradicts-settlement', outcome: 'cleared-by-operator', jobId: 'job-1' });
+      expect(check.statusAeepDispatch('job-1')?.revokedEffect).toBe('landed-after-settlement');
       check.close();
     } finally {
       for (const child of children) child.process.kill();
