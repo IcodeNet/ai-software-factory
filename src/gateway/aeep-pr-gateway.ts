@@ -218,7 +218,8 @@ export function canonicalRevocationBytes(message: Omit<AeepRevocationMessage, 's
   return JSON.stringify(['aeep-revocation-v1', message.taskId, message.fence, message.nonce, message.issuedAtMs]);
 }
 
-/** The authentication check, behind an interface. The real one (owed) uses the receipt host's machine identity. It is
+/** The message's own signature check, behind an interface. The real one is `Ed25519RevocationAuthenticator`
+ * (`src/gateway/aeep-revocation-check.ts`); the route's sender check runs before it. It is
  * given the request's abort signal: a check that waits on anything (a key service, a network call) must stop when the
  * signal aborts, because the answer has then already gone out as `unavailable`. */
 export interface AeepRevocationAuthenticator {
