@@ -11,13 +11,14 @@ import { createPublicKey, type KeyObject } from 'node:crypto';
  * stops start-up instead of sitting on the gateway's disk unnoticed. An error never repeats the text it was given.
  */
 
-/** A public Ed25519 key in PEM is about 113 characters; 4 KiB leaves room for line endings and stray blank lines. */
-const MAX_PEM_CHARS = 4096;
+/** A public Ed25519 key in PEM is about 113 bytes; 4 KiB (4,096 bytes of UTF-8) leaves room for line endings and blank lines.
+ * Counted in bytes, not string length, because the whitespace allowed around the block may be multibyte. */
+const MAX_PEM_BYTES = 4096;
 const PUBLIC_KEY_PEM = /^\s*-----BEGIN PUBLIC KEY-----\r?\n(?:[A-Za-z0-9+/=]{1,76}\r?\n){1,40}-----END PUBLIC KEY-----\s*$/;
 
 /** Reads AEEP's Ed25519 public key from PEM text. Throws, without echoing the text, for anything else. */
 export function aeepSignerPublicKeyFromPem(text: unknown): KeyObject {
-  if (typeof text !== 'string' || text.length > MAX_PEM_CHARS || !PUBLIC_KEY_PEM.test(text))
+  if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_PEM_BYTES || !PUBLIC_KEY_PEM.test(text))
     throw new Error('AEEP signing key: expected exactly one PEM "PUBLIC KEY" block and nothing else');
   let key: KeyObject;
   try { key = createPublicKey({ key: text, format: 'pem' }); } catch {
