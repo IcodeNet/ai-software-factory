@@ -24,7 +24,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 interface Child { process: ChildProcessWithoutNullStreams; lines: string[]; waitFor(line: (text: string) => boolean): Promise<string>; send(): void; exited: Promise<number | null> }
 
-function start(mode: 'claim' | 'hold' | 'start' | 'revoke' | 'settle' | 'bind', db: string, pr: number | string, key = KEY, env: Record<string, string> = {}): Child {
+function start(mode: 'claim' | 'hold' | 'start' | 'revoke' | 'grant' | 'settle' | 'bind', db: string, pr: number | string, key = KEY, env: Record<string, string> = {}): Child {
   const child = spawn(process.execPath, ['--import', 'tsx', CHILD, mode, db, key, String(pr), String(NOW_MS)], { cwd: ROOT, stdio: 'pipe', env: { ...process.env, ...env } });
   const lines: string[] = [];
   const waiters: Array<{ match: (text: string) => boolean; resolve: (text: string) => void; reject: (error: Error) => void }> = [];
@@ -128,6 +128,52 @@ describe('AEEP pull-request effect start across real processes', () => {
       const answer = JSON.parse(await starter.waitFor(l => l.startsWith('{'))) as unknown;
       expect(answer).toEqual({ answer: 'fenced' });
       expect(await Promise.all([starter.exited, revoker.exited])).toEqual([0, 0]);
+    } finally {
+      for (const child of children) child.process.kill();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+/**
+ * A grant recorded by another process (the inbound route on a second gateway process sharing the ledger file) must be
+ * seen by a start that is waiting for the write lock (issue #105, "Grant intake wired to AEEP"). The starting process
+ * waits, then reads generation 2 as the highest seen and answers `fenced` for generation 1, writing nothing.
+ */
+describe('AEEP grant intake against an effect start across real processes', () => {
+  it('should wait for the write lock and answer fenced, writing nothing, when another process records a newer grant', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-grant-procs-'));
+    const db = path.join(dir, 'ledger.db');
+    const children: Child[] = [];
+    const taskHash = createHash('sha256').update(JSON.stringify(['aeep-task-v1', 'process-task'])).digest('hex');
+    try {
+      const setup = new SqliteJobLedger(db, { newId: () => 'job-1' });
+      setup.reserveAeepDispatch({ taskId: 'process-task', fence: 1, payloadSha256: 'a'.repeat(64), key: KEY });
+      setup.close();
+      const intent = { dispatchKey: KEY, payloadSha256: 'a'.repeat(64), jobId: 'job-1', repository: 'example/widgets', baseSha: 'b'.repeat(40), headSha: 'c'.repeat(40) };
+
+      const starter = start('start', db, 'process-task', KEY, { AEEP_START_INTENT: JSON.stringify(intent) });
+      children.push(starter);
+      await starter.waitFor(l => l === 'ready');
+      const granter = start('grant', db, '_', taskHash);
+      children.push(granter);
+      await granter.waitFor(l => l === 'locked');
+
+      starter.send();
+      await starter.waitFor(l => l === 'calling');
+      await new Promise(resolve => setTimeout(resolve, 500));
+      granter.send();
+      await granter.waitFor(l => l === 'committed');
+
+      const answer = JSON.parse(await starter.waitFor(l => l.startsWith('{'))) as unknown;
+      expect(answer).toEqual({ answer: 'fenced' });
+      expect(await Promise.all([starter.exited, granter.exited])).toEqual([0, 0]);
+
+      const check = new SqliteJobLedger(db);
+      expect(check.readAeepEffect(KEY)).toBeUndefined();
+      expect(check.readAeepFence('process-task', 1)).toBe('stale');
+      expect(check.readAeepFence('process-task', 2)).toBe('ok');
+      check.close();
     } finally {
       for (const child of children) child.process.kill();
       fs.rmSync(dir, { recursive: true, force: true });

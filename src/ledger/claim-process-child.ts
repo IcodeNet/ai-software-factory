@@ -6,6 +6,7 @@
  *   start <db> <key> <task> <nowMs> open the ledger, say "ready", wait for a line, say "calling", start the pull-request effect
  *                                   (intent in the AEEP_START_INTENT environment variable, as JSON), print the answer as JSON
  *   revoke <db> <taskHash> _ _      take the write lock, say "locked", wait for a line, revoke fence 1 for the task, commit
+ *   grant <db> <taskHash> _ _       take the write lock, say "locked", wait for a line, record generation 2 as the highest seen, commit
  *   settle <db> <key> _ <nowMs>     open the ledger, say "ready", wait for a line, say "calling", settle the key from an observer read
  *                                   that found no pull request at <nowMs>, print the answer as JSON
  *   bind  <db> <key> <pr> _         take the write lock, say "locked", wait for a line, bind pull request <pr> to the key, commit
@@ -65,6 +66,17 @@ async function main(): Promise<void> {
     say('locked');
     await nextLine();
     raw.prepare('INSERT INTO aeep_fence (task_hash, highest_fence, revoked_through) VALUES (?, 1, 1) ON CONFLICT(task_hash) DO UPDATE SET revoked_through = 1')
+      .run(key);
+    raw.exec('COMMIT');
+    say('committed');
+    raw.close();
+  } else if (mode === 'grant') {
+    const raw = new Database(db);
+    raw.pragma('busy_timeout = 5000');
+    raw.exec('BEGIN IMMEDIATE');
+    say('locked');
+    await nextLine();
+    raw.prepare('INSERT INTO aeep_fence (task_hash, highest_fence, revoked_through) VALUES (?, 2, 0) ON CONFLICT(task_hash) DO UPDATE SET highest_fence = MAX(highest_fence, 2)')
       .run(key);
     raw.exec('COMMIT');
     say('committed');
