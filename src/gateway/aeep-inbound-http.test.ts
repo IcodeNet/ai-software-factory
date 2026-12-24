@@ -13,6 +13,8 @@ import { AEEP_GRANT_MAX_SKEW_MS, AeepGrantIntakeCore, Ed25519GrantAuthenticator,
 import { AEEP_INBOUND_BASE_PATH, AEEP_INBOUND_BODY_LIMIT_BYTES, AEEP_INBOUND_MAX_IN_FLIGHT, AEEP_INBOUND_RECEIVE_TIMEOUT_MS, AEEP_INBOUND_SERVER_HEADERS_TIMEOUT_MS,
   AEEP_INBOUND_SERVER_REQUEST_TIMEOUT_MS, createAeepInboundRouter, limitAeepInboundServerTimes, machineSenderCheck } from './aeep-inbound-http';
 import { AeepPrGateway, AeepRevocationCore, canonicalRevocationBytes, type AeepEffectPort, type AeepRevocationMessage } from './aeep-pr-gateway';
+import { Ed25519RevocationAuthenticator } from './aeep-revocation-check';
+import { aeepSignerPublicKeyFromPem } from './aeep-signer-key';
 import { PinnedControllerVerifier } from './aeep-trusted-authority';
 import { FakeClock, makeDispatch, sha } from './__mocks__/makeMockAeepGateway.mock';
 import { SqliteJobLedger } from '../ledger/job-ledger';
@@ -669,5 +671,101 @@ describe('AEEP inbound route: a grant signed as AEEP signs it, end to end', () =
     const w = wired();
     await w.post({ ...w.grant(), nonce: 'n-1' }).expect(400, { status: 'rejected', reason: 'invalid' });
     expect(w.observe).not.toHaveBeenCalled();
+  });
+});
+
+describe('AEEP inbound route: a revocation signed as AEEP signs it, end to end (issue #105, "Revocation route")', () => {
+  const aeep = generateKeyPairSync('ed25519');
+  const credential = 'A'.repeat(43);
+  const credentialDigest = createHash('sha256').update(credential, 'utf8').digest('hex');
+  const dirs: string[] = [];
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+  /** A file ledger with generation 1 reserved, both real Ed25519 checks built from AEEP's one public key read as PEM text, the pinned
+   * machine identity check, and a gateway whose first call can be held open until the test lets it go. */
+  function wired() {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aeep-inbound-revocation-'));
+    dirs.push(dir);
+    const dispatch = makeDispatch('in-task', 1);
+    const ledger = new SqliteJobLedger(path.join(dir, 'ledger.db'), { newId: () => 'job-1' });
+    ledgers.push(ledger);
+    ledger.reserveAeepDispatch({ taskId: 'in-task', fence: 1, key: dispatch.key, payloadSha256: dispatch.payloadSha256 });
+    const clock = new FakeClock();
+    const now = () => clock.nowMs();
+    const sender = new PinnedControllerVerifier({ subject: 'aeep-controller', workerId: 'aeep', expiresAt: clock.nowMs() + 3_600_000, credentialDigest }, now);
+    const aeepKey = aeepSignerPublicKeyFromPem(aeep.publicKey.export({ type: 'spki', format: 'pem' }).toString());
+    const revocationCore = new AeepRevocationCore(ledger, new Ed25519RevocationAuthenticator(aeepKey), clock);
+    const grantCore = new AeepGrantIntakeCore(ledger, new Ed25519GrantAuthenticator(aeepKey), clock);
+    const revoke = vi.spyOn(revocationCore, 'revoke');
+    const app = express();
+    app.use(createAeepInboundRouter({ revocations: revocationCore, grants: grantCore, authenticate: machineSenderCheck(sender, 'aeep-controller', now) }));
+    let release: () => void = () => undefined;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let entered: () => void = () => undefined;
+    const firstCallStarted = new Promise<void>(resolve => { entered = resolve; });
+    const call = vi.fn(async () => { entered(); await held; });
+    const effect: AeepEffectPort = { readiness: () => ({ ready: true }), steps: ['push-ref', 'open-pull-request'], call };
+    const gateway = new AeepPrGateway(ledger, { permitsCreation: async () => true }, effect, new FakeClock());
+    const revocation = (over: Partial<Omit<AeepRevocationMessage, 'signature'>> = {}) => {
+      const base = { taskId: 'in-task', fence: 1, nonce: 'nonce-1', issuedAtMs: clock.nowMs(), ...over };
+      return { ...base, signature: signBytes(null, Buffer.from(canonicalRevocationBytes(base), 'utf8'), aeep.privateKey).toString('base64url') };
+    };
+    const grantSignature = (fence: number) =>
+      signBytes(null, Buffer.from(canonicalGrantBytes({ taskId: 'in-task', fence, issuedAtMs: clock.nowMs() }), 'utf8'), aeep.privateKey).toString('base64url');
+    const post = (body: unknown, auth = 'Bearer ' + credential) => request(app).post(revocations).set('Authorization', auth).send(body as object);
+    return { dispatch, ledger, clock, revoke, call, gateway, revocation, grantSignature, post, release, firstCallStarted };
+  }
+
+  it('should acknowledge with no effect started, and then no new effect starts for that generation', async () => {
+    const w = wired();
+    await w.post(w.revocation()).expect(200, { status: 'acknowledged', effect: 'no-effect-started', replayed: false });
+    expect(await w.gateway.attempt(w.dispatch, 'job-1', commit)).toEqual({ outcome: 'denied', reason: 'fence-refused', callsMade: 0 });
+    expect(w.call).not.toHaveBeenCalled();
+    expect(w.ledger.readAeepEffect(w.dispatch.key)).toBeUndefined();
+    expect(w.ledger.readAeepFence('in-task', 1)).toBe('revoked');
+  });
+
+  it('should acknowledge that an effect may be in flight when it lands during a call, and the effect makes no further call', async () => {
+    const w = wired();
+    const attempt = w.gateway.attempt(w.dispatch, 'job-1', commit);
+    await w.firstCallStarted;
+    await w.post(w.revocation()).expect(200, { status: 'acknowledged', effect: 'effect-may-be-in-flight', replayed: false });
+    w.release();
+    expect(await attempt).toEqual({ outcome: 'unresolved', reason: 'revoked-between-calls', callsMade: 1 });
+    expect(w.call).toHaveBeenCalledTimes(1);
+    expect(w.ledger.readAeepEffect(w.dispatch.key)).toMatchObject({ fence: 1, endReason: 'revoked' });
+  });
+
+  it('should acknowledge a repeat with the same nonce as replayed, and the fence stays revoked', async () => {
+    const w = wired();
+    await w.post(w.revocation()).expect(200, { status: 'acknowledged', effect: 'no-effect-started', replayed: false });
+    await w.post(w.revocation()).expect(200, { status: 'acknowledged', effect: 'no-effect-started', replayed: true });
+    expect(w.ledger.readAeepFence('in-task', 1)).toBe('revoked');
+  });
+
+  it('should answer 401 and revoke nothing for a revocation whose nonce or generation was changed after signing', async () => {
+    const w = wired();
+    await w.post({ ...w.revocation(), nonce: 'nonce-2' }).expect(401, { status: 'rejected', reason: 'unauthenticated' });
+    await w.post({ ...w.revocation({ fence: 1 }), fence: 9 }).expect(401, { status: 'rejected', reason: 'unauthenticated' });
+    expect(w.ledger.readAeepFence('in-task', 1)).toBe('ok');
+  });
+
+  it('should answer 401 and revoke nothing when a grant signature from the same key is presented as a revocation', async () => {
+    const w = wired();
+    await w.post({ ...w.revocation(), signature: w.grantSignature(1) }).expect(401, { status: 'rejected', reason: 'unauthenticated' });
+    expect(w.ledger.readAeepFence('in-task', 1)).toBe('ok');
+  });
+
+  it('should answer 422 for a correctly signed revocation dated more than 5 minutes from the gateway clock, and revoke nothing', async () => {
+    const w = wired();
+    await w.post(w.revocation({ issuedAtMs: w.clock.nowMs() - AEEP_GRANT_MAX_SKEW_MS - 1 })).expect(422, { status: 'rejected', reason: 'stale-message' });
+    expect(w.ledger.readAeepFence('in-task', 1)).toBe('ok');
+  });
+
+  it('should answer 401 without reaching the core when the signature is right but the bearer credential is wrong', async () => {
+    const w = wired();
+    await w.post(w.revocation(), 'Bearer ' + 'B'.repeat(43)).expect(401, { status: 'rejected', reason: 'unauthenticated' });
+    expect(w.revoke).not.toHaveBeenCalled();
+    expect(w.ledger.readAeepFence('in-task', 1)).toBe('ok');
   });
 });

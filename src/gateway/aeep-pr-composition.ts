@@ -64,7 +64,8 @@ export interface AeepGatewayHost {
   /** The account the repair credential acts as. Defaults to a read of the code host. */
   repairAccountId?: () => Promise<number | undefined>;
   /** The checks for the inbound revocation and grant route: the machine identity verifier for AEEP's transport
-   * credential, the one sender identity it must name, and the signature check for each message kind. The real ones are owed.
+   * credential, the one sender identity it must name, and the signature check for each message kind (`Ed25519RevocationAuthenticator` and
+   * `Ed25519GrantAuthenticator`, built from AEEP's one public key). The real machine identity verifier is owed.
    * The deadline, body receive limit and limit on requests at once default to the route's design defaults. */
   inbound?: { sender: ControllerIdentityVerifier; senderSubject: string; grants: AeepGrantAuthenticator; revocations: AeepRevocationAuthenticator;
     timeoutMs?: number; receiveTimeoutMs?: number; maxInFlight?: number };
