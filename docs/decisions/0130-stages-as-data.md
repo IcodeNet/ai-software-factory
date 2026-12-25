@@ -1,6 +1,6 @@
 # 0130. Stages as data: an optional plan stage first, a general blueprint later
 
-- **Status:** accepted (2026-12-25, when build step 6 landed; every step below is built)
+- **Status:** accepted
 - **Date:** 2026-12-03
 
 This is parity plan step 2 in [02-how-we-build-it.md](../software-factory/02-how-we-build-it.md) ("Stages as data"). The number is 0130 because pull request #8 keeps 0129.
@@ -185,7 +185,7 @@ The tests are in `src/workflows/plan-resume.test.ts` (the full path from webhook
 
 The tests are in `src/workflows/plan-revise.test.ts` (one revision with the findings and the new round; a double reject; a revision after a restart; the limit; one event per expired gate; the sweep and its stop), `src/gateway/edges-plan-gate.test.ts` (a revision count in the request is ignored), `src/workflows/plan-resume.test.ts`, `src/workflows/plan-stage.test.ts` (the schema rule) and `ui/src/jobs.test.ts`.
 
-**Step 6 is built, and this record is accepted.** The plan stage is described in `docs/architecture/workflows.md` (the flow from a webhook ticket to a pull request) and `docs/architecture/factory-definition.md` (the whole section with every key and its range). `docs/architecture/human-gates.md` gives the two-gate pattern for tickets: the plan gate, then the pull request. The new guide `docs/guide/plan-review.md` walks through switching it on and answering a plan. `examples/factory/factory.example.json` carries the section, switched off. `npm run sample:workflow -- --plan` (and `-- --plan --reject`) runs the whole flow offline (`walkPlanGate` in `src/workflows/plan-walkthrough.ts`). The plan step is answered by a stand-in planner there, because the offline `scripted` runner cannot be held to a tool list.
+**Step 6 is built, and this record is accepted** (2026-12-25; every step below is built). The plan stage is described in `docs/architecture/workflows.md` (the flow from a webhook ticket to a pull request) and `docs/architecture/factory-definition.md` (the whole section with every key and its range). `docs/architecture/human-gates.md` gives the two-gate pattern for tickets: the plan gate, then the pull request. The new guide `docs/guide/plan-review.md` walks through switching it on and answering a plan. `examples/factory/factory.example.json` carries the section, switched off. `npm run sample:workflow -- --plan` (and `-- --plan --reject`) runs the whole flow offline (`walkPlanGate` in `src/workflows/plan-walkthrough.ts`). The plan step is answered by a stand-in planner there, because the offline `scripted` runner cannot be held to a tool list.
 
 ## Phase 2: the general blueprint, when a second optional stage exists
 
