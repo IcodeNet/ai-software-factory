@@ -8,7 +8,7 @@ import { SqliteJobLedger } from '../ledger/job-ledger';
 import { planResumeRecord, workItemRecord } from '../ledger/wire';
 import { makeMockWorkItem } from '../ports/__mocks__/makeMockWorkItem.mock';
 import { agentCalls, makeMockPlanDeps, MOCK_PLAN_JSON } from './__mocks__/makeMockPlanDeps.mock';
-import { planInFlight, planResumeKey, resumePlan } from './plan-resume';
+import { endPlanWait, planResumeKey, planStanding, queueMissingResumes, resumePlan, writeBackAfterResume } from './plan-resume';
 import type { PipelineDeps } from './ticket-to-pr';
 
 let gates: SqliteGateStore | undefined;
@@ -22,10 +22,10 @@ afterEach(() => {
 });
 
 /** A webhook ticket that planned and now waits at its gate, as the gateway leaves it. */
-async function pausedTicket(deps: PipelineDeps = makeMockPlanDeps([MOCK_PLAN_JSON])): Promise<{ store: SqliteGateStore; deps: PipelineDeps; gateId: string }> {
+async function pausedTicket(deps: PipelineDeps = makeMockPlanDeps([MOCK_PLAN_JSON]), item = makeMockWorkItem()): Promise<{ store: SqliteGateStore; deps: PipelineDeps; gateId: string }> {
   const store = new SqliteGateStore(':memory:');
   gates = store;
-  const outcome = await processTicket(makeMockWorkItem(), deps, { gate: { store, expiryHours: 48 } });
+  const outcome = await processTicket(item, deps, { gate: { store, expiryHours: 48 } });
   return { store, deps, gateId: outcome.status === 'awaiting_review' ? outcome.gateId : '' };
 }
 
@@ -126,16 +126,16 @@ describe('a ticket sent again while its plan is in flight', () => {
     const { store } = await pausedTicket();
     jobs = new SqliteJobLedger(':memory:');
 
-    await expect(planInFlight('PROJ-1', { gates: store, jobs })).resolves.toBe(true);
+    await expect(planStanding('PROJ-1', { gates: store, jobs })).resolves.toEqual({ state: 'waiting' });
   });
 
-  it('should count as in flight when its gate is confirmed and the resume job is not written yet', async () => {
+  it('should name the missing resume instead of dropping the ticket when its gate is confirmed and no resume job was written', async () => {
     const { store, gateId } = await pausedTicket();
     jobs = new SqliteJobLedger(':memory:');
     await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
     await store.confirm(gateId, makeMockApprover());
 
-    await expect(planInFlight('PROJ-1', { gates: store, jobs })).resolves.toBe(true);
+    await expect(planStanding('PROJ-1', { gates: store, jobs })).resolves.toEqual({ state: 'resume_missing', gateId });
   });
 
   it('should count as in flight when the resume job for its gate is queued', async () => {
@@ -145,7 +145,7 @@ describe('a ticket sent again while its plan is in flight', () => {
     await store.confirm(gateId, makeMockApprover());
     jobs.record(planResumeKey(gateId), planResumeRecord(gateId, 'PROJ-1'));
 
-    await expect(planInFlight('PROJ-1', { gates: store, jobs })).resolves.toBe(true);
+    await expect(planStanding('PROJ-1', { gates: store, jobs })).resolves.toEqual({ state: 'waiting' });
   });
 
   it('should not count as in flight once the resume job finished', async () => {
@@ -155,13 +155,87 @@ describe('a ticket sent again while its plan is in flight', () => {
     await store.confirm(gateId, makeMockApprover());
     jobs.recordFinished(planResumeKey(gateId), planResumeRecord(gateId, 'PROJ-1'), 'done', 'pull request https://git.example.test/org/repo/pull/1');
 
-    await expect(planInFlight('PROJ-1', { gates: store, jobs })).resolves.toBe(false);
+    await expect(planStanding('PROJ-1', { gates: store, jobs })).resolves.toEqual({ state: 'none' });
   });
 
   it('should not count as in flight when the ticket never planned', async () => {
     gates = new SqliteGateStore(':memory:');
     jobs = new SqliteJobLedger(':memory:');
 
-    await expect(planInFlight('PROJ-1', { gates, jobs })).resolves.toBe(false);
+    await expect(planStanding('PROJ-1', { gates, jobs })).resolves.toEqual({ state: 'none' });
+  });
+});
+
+describe('queueMissingResumes', () => {
+  it('should queue the resume of a confirmed plan that has no resume job, once, and leave one that has', async () => {
+    const { store, gateId } = await pausedTicket();
+    jobs = new SqliteJobLedger(':memory:');
+    await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
+    await store.confirm(gateId, makeMockApprover());
+    const enqueue = vi.fn((key: string) => jobs?.record(planResumeKey(key), planResumeRecord(key, 'PROJ-1')));
+
+    const first = await queueMissingResumes({ gates: store, jobs }, enqueue);
+    const second = await queueMissingResumes({ gates: store, jobs }, enqueue);
+
+    expect([first, second, enqueue.mock.calls]).toEqual([1, 0, [[gateId, 'PROJ-1']]]);
+  });
+});
+
+describe('endPlanWait', () => {
+  it('should end the ticket row as finished and not delivered when its plan gate is rejected', async () => {
+    jobs = new SqliteJobLedger(':memory:');
+    const gate = { id: 'ticket-to-pr:PROJ-1:abcd1234', workflowId: 'ticket-to-pr', stepId: 'plan', correlationId: 'PROJ-1' };
+    jobs.recordFinished('PROJ-1', workItemRecord(makeMockWorkItem(), 'webhook'), 'done', `waiting for a person to review the plan at gate ${gate.id}`);
+
+    endPlanWait(jobs, gate, 'rejected');
+
+    const [row] = jobs.list({ limit: 1 }).jobs;
+    expect([row?.state, row?.result, isAwaitingReviewJob({ state: row?.state ?? '', result: row?.result })]).toEqual(['done', 'plan rejected at gate ticket-to-pr:PROJ-1:abcd1234; the run ended with no branch', false]);
+  });
+
+  it('should end the ticket row when the store expires its plan gate on a later read', async () => {
+    jobs = new SqliteJobLedger(':memory:');
+    const ledger = jobs;
+    let now = new Date('2026-12-25T09:00:00.000Z');
+    const store = new SqliteGateStore(':memory:', { now: () => now, onExpired: (gate) => endPlanWait(ledger, gate, 'expired') });
+    gates = store;
+    await store.open(makeMockPlanGateInput());
+    ledger.recordFinished('PROJ-1', workItemRecord(makeMockWorkItem(), 'webhook'), 'done', 'waiting for a person to review the plan at gate ticket-to-pr:PROJ-1:abcd1234');
+    now = new Date('2026-12-27T09:00:00.000Z');
+
+    await store.listPending();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(ledger.list({ limit: 1 }).jobs[0]?.result).toBe('plan expired at gate ticket-to-pr:PROJ-1:abcd1234; the run ended with no branch');
+  });
+
+  it('should leave a gate of another workflow alone', () => {
+    jobs = new SqliteJobLedger(':memory:');
+    jobs.recordFinished('DEF-1', workItemRecord(makeMockWorkItem({ id: 'DEF-1' }), 'webhook'), 'done', 'waiting for a person to review the plan at gate defect-responder:DEF-1:abcd1234');
+
+    endPlanWait(jobs, { id: 'defect-responder:DEF-1:abcd1234', workflowId: 'defect-responder', stepId: 'gate', correlationId: 'DEF-1' }, 'rejected');
+
+    expect(jobs.list({ limit: 1 }).jobs[0]?.result).toBe('waiting for a person to review the plan at gate defect-responder:DEF-1:abcd1234');
+  });
+});
+
+describe('writeBackAfterResume', () => {
+  it('should post the resumed run result for the stored ticket with its tracker address', async () => {
+    const item = makeMockWorkItem({ origin: 'https://acme-widgets.tracker.example/browse/PROJ-1' });
+    const { store, gateId } = await pausedTicket(makeMockPlanDeps([MOCK_PLAN_JSON]), item);
+    const writeBack = vi.fn(async () => undefined);
+    const outcome = { status: 'pr_created' as const, ticketId: 'PROJ-1', attempts: 1, pullRequest: 'https://git.example.test/org/repo/pull/1' };
+
+    await writeBackAfterResume(gateId, outcome, store, writeBack);
+
+    expect(writeBack).toHaveBeenCalledWith(item, outcome);
+  });
+
+  it('should post nothing when the resume did not run', async () => {
+    const writeBack = vi.fn(async () => undefined);
+
+    await writeBackAfterResume('ticket-to-pr:PROJ-1:abcd1234', { status: 'not_resumed', gateId: 'ticket-to-pr:PROJ-1:abcd1234', reason: 'the plan was already resumed' }, { resumePoint: vi.fn() }, writeBack);
+
+    expect(writeBack).not.toHaveBeenCalled();
   });
 });

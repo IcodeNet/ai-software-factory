@@ -45,6 +45,14 @@ describe('createApp', () => {
     expect([response.status, response.body]).toEqual([202, { status: 'already_queued', ticketId: 'PROJ-1' }]);
   });
 
+  it('should answer 500 and queue nothing when the plan lookup at the submit fails', async () => {
+    const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '1kb', isReady: () => true, submit: vi.fn(async () => Promise.reject(new Error('database is locked'))) });
+
+    const response = await request(app).post(WEBHOOK_PATH).set('Content-Type', 'application/json').set('X-Hub-Signature', signBody(Buffer.from(JIRA_EVENT), SECRET)).send(JIRA_EVENT);
+
+    expect(response.status).toBe(500);
+  });
+
   it('should queue the ticket and return 202 when the webhook is correctly signed', async () => {
     const { app, submit } = makeApp();
 

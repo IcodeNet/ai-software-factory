@@ -8,7 +8,7 @@ import { loadEnvFiles } from '../lib/load-env';
 import { layerDefinition } from '../definition/apply';
 import { planStageStartupProblems, type PlanStageSettings } from '../definition/plan-section';
 import type { PlanOptions } from '../workflows/plan-stage';
-import { planInFlight } from '../workflows/plan-resume';
+import { planStanding, queueMissingResumes } from '../workflows/plan-resume';
 import type { GateStore } from '../gate/types';
 import type { NotifyPort } from '../ports/notify';
 import type { Server } from 'node:http';
@@ -199,11 +199,23 @@ function main(): void {
     intake: durability.intake,
     submit: async (item) => {
       // Off, there is no plan and nothing to look up, so the submit is exactly as before.
-      if (webhookPlan !== undefined && durability.ledger !== undefined && (await planInFlight(item.id, { gates: edges.gates, jobs: durability.ledger }))) return 'duplicate';
+      if (webhookPlan !== undefined && durability.ledger !== undefined) {
+        const standing = await planStanding(item.id, { gates: edges.gates, jobs: durability.ledger });
+        if (standing.state === 'waiting') return 'duplicate';
+        // A confirm whose resume was never written: the ticket goes on through that resume, not through a new plan.
+        if (standing.state === 'resume_missing') return edges.queuePlanResume(standing.gateId, item.id) === 'closed' ? 'closed' : 'duplicate';
+      }
       return queue.enqueue(item.id, () => runWebhookItem(item), workItemRecord(item, 'webhook'));
     },
   });
   queue.recover(jobRebuilder({ runWorkItem: (item, origin) => (origin === 'webhook' ? runWebhookItem(item) : runRecoveredScanItem(item)), runEvent: edges.runEvent, runPlanResume: edges.runPlanResume }));
+  // After recovery, so a resume row the ledger rebuilt keeps its key and this sweep leaves it.
+  if (webhookPlan !== undefined && durability.ledger !== undefined) {
+    const ledger = durability.ledger;
+    void queueMissingResumes({ gates: edges.gates, jobs: ledger }, (gateId, ticketId) => edges.queuePlanResume(gateId, ticketId)).then((count) => {
+      if (count > 0) logger.warn({ count }, 'queued the resume of confirmed plans whose resume job was missing');
+    });
+  }
 
   scans.start();
   const improve = startImproveTimer(

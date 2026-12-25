@@ -104,6 +104,8 @@ interface AuditWrite {
 export interface GateStoreOptions {
   journalMode?: JournalMode;
   now?: () => Date;
+  /** Called soon after expiry moves a gate to `expired`, once the change is saved; a throw is caught and ignored. */
+  onExpired?: (gate: Gate) => void;
 }
 
 const AUDIT_COLUMNS = 'who, at, gate_id, item_id, before_hash, after_hash, decision, reason';
@@ -140,8 +142,10 @@ export class SqliteGateStore implements GateStore {
   readonly id = 'sqlite';
   private readonly db: Database.Database;
   private readonly now: () => Date;
+  private readonly onExpired: ((gate: Gate) => void) | undefined;
 
   constructor(dbPath: string, options: GateStoreOptions = {}) {
+    this.onExpired = options.onExpired;
     if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
     this.db = new Database(dbPath);
     this.db.pragma(`journal_mode = ${options.journalMode ?? 'WAL'}`);
@@ -225,6 +229,11 @@ export class SqliteGateStore implements GateStore {
   async claimResume(gateId: string): Promise<boolean> {
     const result = this.db.prepare(`UPDATE gates SET resumed_at = ? WHERE id = ? AND state = 'confirmed' AND resumed_at IS NULL`).run(this.now().toISOString(), gateId);
     return result.changes === 1;
+  }
+
+  /** Confirmed gates of one workflow step whose resume claim was never taken, oldest first. */
+  async confirmedUnresumed(workflowId: string, stepId: string): Promise<{ id: string; correlationId: string }[]> {
+    return this.db.prepare<[string, string], { id: string; correlation_id: string }>(`SELECT id, correlation_id FROM gates WHERE workflow_id = ? AND step_id = ? AND state = 'confirmed' AND resumed_at IS NULL ORDER BY confirmed_at, id`).all(workflowId, stepId).map((row) => ({ id: row.id, correlationId: row.correlation_id }));
   }
 
   async latestFor(workflowId: string, stepId: string, correlationId: string): Promise<Gate | undefined> {
@@ -329,6 +338,23 @@ export class SqliteGateStore implements GateStore {
 
   /** Expiry is checked on every touch, not only by the sweep, so an overdue gate can never be acted on. */
   private expireIfDue(gateId: string): boolean {
+    const expired = this.expireInTransaction(gateId);
+    const listener = this.onExpired;
+    // After the caller's transaction ends, which can roll the expiry back, so the gate is read again first.
+    if (expired && listener !== undefined) {
+      setImmediate(() => {
+        try {
+          const gate = this.load(gateId);
+          if (gate.state === 'expired') listener(gate);
+        } catch {
+          // A listener must not stop a read, and a closed store has nothing to report.
+        }
+      });
+    }
+    return expired;
+  }
+
+  private expireInTransaction(gateId: string): boolean {
     return this.db.transaction(() => {
       const row = this.row(gateId);
       if (!row || !PENDING_STATES.includes(row.state) || row.expires_at > this.now().toISOString()) return false;

@@ -1,9 +1,11 @@
 import { classifyStop } from '../fault/taxonomy';
 import { confirmedGateOutput, eventFromResumePoint, tailRuntime } from '../gate/resume';
 import { PENDING_STATES, type GateStore } from '../gate/types';
+import type { Gate } from '../ports/gate';
 import { awaitingResultLine, finalStateOf, resultOf } from '../gateway/job-result';
 import type { FinalJobState, JobState } from '../ledger/job-ledger';
 import { checkOutput } from '../personas/output-schemas';
+import type { WorkItem } from '../ports/work-item';
 import { runWorkflow } from './engine';
 import { PLAN_STEP, WORK_PLAN_TYPE, type WorkPlan } from './plan-stage';
 import { createTicketToPrRuntime, TICKET_TO_PR_ID, toTicketOutcome, workItemFromStored, type PipelineDeps, type TicketOutcome } from './ticket-to-pr';
@@ -37,8 +39,9 @@ async function confirmedPlan(deps: PlanResumeDeps, gateId: string): Promise<Work
 
 /**
  * Runs a ticket on from `implement` once a person confirmed its plan. The claim is the first act, so a double confirm
- * or a second replica resumes once. A job rebuilt from the ledger after a restart (`recovered`) may find its own claim
- * already taken: the ledger row is its proof of ownership, so it runs again under the same key.
+ * resumes once. A job rebuilt from the ledger after a restart (`recovered`) may find its own claim already taken: the
+ * ledger row is its proof of ownership, so it runs again under the same key. That assumes one gateway per database,
+ * the job ledger's own rule; two gateways recovering the same file could both run it.
  */
 export async function resumePlan(gateId: string, deps: PlanResumeDeps, recovered = false): Promise<PlanResumeOutcome> {
   const claimed = await deps.gates.claimResume(gateId);
@@ -75,15 +78,45 @@ export interface PlanInFlightSources {
 const FINISHED: readonly JobState[] = ['done', 'failed', 'quarantined'];
 
 /**
- * True while a ticket's plan is in flight, so a re-delivered ticket is dropped (ADR 0130): its newest plan gate is still
- * waiting, or it was confirmed and its resume job is queued, running or not written yet. The first job already ended at
- * the pause, so queue keys alone cannot catch this.
+ * Where a ticket's plan stands, for a re-delivered ticket (ADR 0130). `waiting`: its newest plan gate is still open or
+ * decided, or it was confirmed and its resume job is queued or running, so the ticket is dropped; the first job already
+ * ended at the pause, so queue keys alone cannot catch this. `resume_missing`: the gate was confirmed but no resume job
+ * was ever written (a lost enqueue or a crash), so the caller queues that resume instead of dropping the ticket for good.
  */
-export async function planInFlight(ticketId: string, sources: PlanInFlightSources): Promise<boolean> {
+export type PlanStanding = { state: 'none' } | { state: 'waiting' } | { state: 'resume_missing'; gateId: string };
+
+export async function planStanding(ticketId: string, sources: PlanInFlightSources): Promise<PlanStanding> {
   const gate = await sources.gates.latestFor(TICKET_TO_PR_ID, PLAN_STEP.id, ticketId);
-  if (gate === undefined) return false;
-  if (PENDING_STATES.includes(gate.state)) return true;
-  if (gate.state !== 'confirmed') return false;
+  if (gate === undefined) return { state: 'none' };
+  if (PENDING_STATES.includes(gate.state)) return { state: 'waiting' };
+  if (gate.state !== 'confirmed') return { state: 'none' };
   const resume = sources.jobs.latestStateOf(planResumeKey(gate.id));
-  return resume === undefined || !FINISHED.includes(resume);
+  if (resume === undefined) return { state: 'resume_missing', gateId: gate.id };
+  return FINISHED.includes(resume) ? { state: 'none' } : { state: 'waiting' };
+}
+
+/**
+ * Queues the resume of every confirmed plan gate whose claim was never taken and that has no resume job, as at
+ * startup after a confirm that was lost. Idempotent by key: a gate with a ledger row, or already in the queue, is left.
+ */
+export async function queueMissingResumes(sources: { gates: { confirmedUnresumed(workflowId: string, stepId: string): Promise<{ id: string; correlationId: string }[]> }; jobs: PlanInFlightSources['jobs'] }, enqueue: (gateId: string, ticketId: string) => unknown): Promise<number> {
+  const missing = (await sources.gates.confirmedUnresumed(TICKET_TO_PR_ID, PLAN_STEP.id)).filter((gate) => sources.jobs.latestStateOf(planResumeKey(gate.id)) === undefined);
+  for (const gate of missing) enqueue(gate.id, gate.correlationId);
+  return missing.length;
+}
+
+/** Ends a waiting plan's mark on the ticket row when its gate is rejected or expires: finished, and not delivered. */
+export function endPlanWait(jobs: PlanResumeDeps['jobs'], gate: Pick<Gate, 'id' | 'workflowId' | 'stepId' | 'correlationId'>, how: 'rejected' | 'expired'): void {
+  if (gate.workflowId !== TICKET_TO_PR_ID || gate.stepId !== PLAN_STEP.id) return;
+  jobs?.replaceResult(gate.correlationId, awaitingResultLine(gate.id), 'done', `plan ${how} at gate ${gate.id}; the run ended with no branch`);
+}
+
+/**
+ * Posts a resumed run's result on the ticket, as the first job would have for an unplanned webhook ticket (ADR 0131).
+ * The stored work item keeps the ticket's tracker address. A resume that did not run posts nothing.
+ */
+export async function writeBackAfterResume(gateId: string, outcome: PlanResumeOutcome, gates: Pick<GateStore, 'resumePoint'>, writeBack: ((item: WorkItem, outcome: unknown) => Promise<void>) | undefined): Promise<void> {
+  if (writeBack === undefined || outcome.status === 'not_resumed') return;
+  const point = await gates.resumePoint(gateId);
+  if (point !== undefined) await writeBack(workItemFromStored(point.workItem, eventFromResumePoint(point)), outcome);
 }

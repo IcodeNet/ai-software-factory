@@ -28,7 +28,7 @@ import { pendingTicketCount, RISK_CAPTURE_ID, createRiskCaptureRuntime, riskCapt
 import { createDefectResponderRuntime, DEFECT_RESPONDER_ID, defectResponderFactory, defectResponderWorkflow, fixWithTicketToPr, type DefectResponderDeps } from '../workflows/defect-responder';
 import { createTicketToPrRuntime, TICKET_TO_PR_ID, ticketToPrWorkflow, workItemFromEvent, type PipelineDeps } from '../workflows/ticket-to-pr';
 import { eventRecord, planResumeRecord } from '../ledger/wire';
-import { planResumeKey, resumePlan, type PlanResumeDeps, type PlanResumeOutcome } from '../workflows/plan-resume';
+import { endPlanWait, planResumeKey, resumePlan, writeBackAfterResume, type PlanResumeDeps, type PlanResumeOutcome } from '../workflows/plan-resume';
 import { assertPlansValid } from '../workflows/plan-stage';
 import type { EnqueueResult, JobQueue } from './job-queue';
 import { afterRun, buildWriteBacks, type WriteBack } from './write-back';
@@ -51,9 +51,11 @@ export interface EdgeWiring {
   /** Stops live runs; empty unless GATE_APPROVE_TOKEN is set. */
   stopRouter: Router;
   /** Read by the `/inbox` route for the gates waiting on a person, and by `/metrics/summary` for the gates a person answered. */
-  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween' | 'open' | 'latestFor'>;
+  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween' | 'open' | 'latestFor' | 'confirmedUnresumed'>;
   /** Runs a confirmed plan's resume job; the ledger rebuilds it with `recovered` true. */
   runPlanResume: (gateId: string, recovered: boolean) => Promise<PlanResumeOutcome>;
+  /** Queues a confirmed plan's resume job and logs an enqueue that did not take; returns what the queue said. */
+  queuePlanResume: (gateId: string, ticketId: string) => EnqueueResult;
   close: () => void;
 }
 
@@ -85,7 +87,8 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
   const sqlite = { journalMode: config.SQLITE_JOURNAL_MODE };
 
   const sources = buildSources(config, logger);
-  const gates = new SqliteGateStore(config.SQLITE_DB_PATH, sqlite);
+  // A plan gate that expires ends its ticket's waiting mark; expiry is lazy, so this runs when the gate is next read.
+  const gates = new SqliteGateStore(config.SQLITE_DB_PATH, { ...sqlite, onExpired: (gate) => endPlanWait(context.planJobs, gate, 'expired') });
   const retriever = new Fts5Retriever(config.SQLITE_DB_PATH, sqlite);
   if (config.RETRIEVAL_DOCS_DIR) retriever.indexDirectory(config.RETRIEVAL_DOCS_DIR);
   const dedupe = new SqliteDedupeStore(config.SQLITE_DB_PATH, { windowMinutes: config.DEDUPE_WINDOW_MINUTES, journalMode: config.SQLITE_JOURNAL_MODE });
@@ -125,7 +128,18 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
   const rules = config.ROUTING_RULES_PATH === undefined ? DEFAULT_ROUTING_RULES : loadRoutingRules(config.ROUTING_RULES_PATH, catalog.names());
   const handoffs = handoffsOf([ticketToPrWorkflow, defectResponderWorkflow, ...(riskDeps ? [riskCaptureWorkflow] : [])]);
 
-  const runPlanResume = (gateId: string, recovered: boolean): Promise<PlanResumeOutcome> => resumePlan(gateId, { gates, pipeline: pipelineDeps, ...(context.planJobs === undefined ? {} : { jobs: context.planJobs }) }, recovered);
+  const writeBacks = buildWriteBacks(config, ticket, logger);
+  /** The stored ticket keeps its tracker address, so the resumed run's result is posted on the ticket as for any webhook ticket. */
+  const runPlanResume = async (gateId: string, recovered: boolean): Promise<PlanResumeOutcome> => {
+    const outcome = await resumePlan(gateId, { gates, pipeline: pipelineDeps, ...(context.planJobs === undefined ? {} : { jobs: context.planJobs }) }, recovered);
+    await writeBackAfterResume(gateId, outcome, gates, writeBacks.workItem);
+    return outcome;
+  };
+  const queuePlanResume = (gateId: string, ticketId: string): EnqueueResult => {
+    const queued = queue.enqueue(planResumeKey(gateId), () => runPlanResume(gateId, false), planResumeRecord(gateId, ticketId));
+    if (queued === 'closed') logger.error({ gateId, ticketId }, 'plan resume not queued (shutting down or the job ledger write failed); it is queued again at the next start');
+    return queued;
+  };
   const runOptions = { logger, hooks: pipelineDeps.hooks, personas: pipelineDeps.personas, events, registry };
   const gateRouter = createGateRouter({
     store: gates,
@@ -139,10 +153,11 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
       const answered: unknown = (req.body as { ticketCount?: unknown } | undefined)?.ticketCount;
       if (answered !== count) throw new GateRefusedError(gateId, `send "ticketCount": ${count} to confirm that ${count} ticket(s) will be created`);
     },
+    onRejected: async (gate) => endPlanWait(context.planJobs, gate, 'rejected'),
     onConfirmed: async (gate) => {
       // The resume is a queued job, written to the ledger before it runs, so a restart cannot lose it (ADR 0130).
       if (gate.workflowId === TICKET_TO_PR_ID) {
-        queue.enqueue(planResumeKey(gate.id), () => runPlanResume(gate.id, false), planResumeRecord(gate.id, gate.correlationId));
+        queuePlanResume(gate.id, gate.correlationId);
         return;
       }
       if (gate.workflowId === RISK_CAPTURE_ID && gate.stepId === 'ticket-review') {
@@ -154,7 +169,6 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     },
   });
 
-  const writeBacks = buildWriteBacks(config, ticket, logger);
   const runEvent = afterRun((event: LabelledWorkEvent): Promise<DispatchOutcome> => dispatch(event, { rules, catalog, dedupe, logger, handoffs, events, hooks: pipelineDeps.hooks, personas: pipelineDeps.personas, registry }), writeBacks.event);
   const submitEvent = (event: LabelledWorkEvent): EnqueueResult => queue.enqueue(event.id, () => runEvent(event), eventRecord(event));
 
@@ -169,6 +183,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     stopRouter: createStopRouter({ registry, queue, token: config.GATE_APPROVE_TOKEN, logger, steers: context.steers }),
     gates,
     runPlanResume,
+    queuePlanResume,
     close: () => {
       stopSignalPurge();
       riskStore.close();

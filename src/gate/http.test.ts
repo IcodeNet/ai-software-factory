@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GateRefusedError } from '../ports/gate';
+import { GateRefusedError, type Gate } from '../ports/gate';
 import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
 import { makeMockGateInput } from './__mocks__/makeMockGateInput.mock';
 import { createGateRouter, type GateRouterOptions } from './http';
@@ -49,6 +49,15 @@ describe('createGateRouter', () => {
     const response = await request(app).get('/gates').set('Authorization', `Bearer ${TOKEN}`);
 
     expect(response.body.gates).toMatchObject([{ id: GATE_ID, state: 'open' }]);
+  });
+
+  it('should call back once with the rejected gate when every item is rejected', async () => {
+    const onRejected = vi.fn(async (_gate: Gate) => undefined);
+    const app = await makeApp({ onRejected });
+
+    await request(app).post(`${GATE_PATH}/reject`).set('Authorization', `Bearer ${TOKEN}`).set('x-gate-approver', 'river.lead').send({ reason: 'wrong fix' });
+
+    expect(onRejected.mock.calls.map(([gate]) => [gate.id, gate.state])).toEqual([[GATE_ID, 'rejected']]);
   });
 
   it('should approve, confirm and call back when the one-click approve is used', async () => {

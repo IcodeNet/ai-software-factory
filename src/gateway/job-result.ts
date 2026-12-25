@@ -63,9 +63,15 @@ export function isAwaitingReviewJob(job: { state: string; result?: string | unde
   return job.state === 'done' && job.result !== undefined && job.result.split(' | ').some((part) => part.startsWith(AWAITING_LEAD));
 }
 
-/** The one definition of delivered, for the Dashboard and the metrics summary: done, with a pull request or a pushed branch. */
-export function isDeliveredJob(job: { state: string; result?: string | undefined }): boolean {
-  return job.state === 'done' && deliversChange(job.result);
+/** The ledger source of a confirmed plan's resume job (ADR 0130); its result is copied onto the ticket's own row. */
+export const PLAN_RESUME_SOURCE = 'plan-resume';
+
+/**
+ * The one definition of delivered, for the Dashboard and the metrics summary: done, with a pull request or a pushed
+ * branch. A plan resume job is left out, because the ticket's own row carries the same delivery.
+ */
+export function isDeliveredJob(job: { state: string; result?: string | undefined; source?: string }): boolean {
+  return job.state === 'done' && job.source !== PLAN_RESUME_SOURCE && deliversChange(job.result);
 }
 
 /**

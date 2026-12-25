@@ -19,9 +19,10 @@ const GATE_PATH = `/gates/${encodeURIComponent('ticket-to-pr:PROJ-1:abcd1234')}`
 
 let edges: EdgeWiring | undefined;
 let queue: JobQueue | undefined;
+let logger = makeMockLogger();
 
 async function planGateApp(ledger?: SqliteJobLedger, pipelineDeps: PipelineDeps = makeMockPipelineDeps(), openOne = true) {
-  const logger = makeMockLogger();
+  logger = makeMockLogger();
   queue = new JobQueue(logger, ledger === undefined ? {} : { ledger });
   edges = wireEdges({ config: loadConfig({ WEBHOOK_SECRET: 'test-secret-0123456789', SQLITE_DB_PATH: ':memory:', GATE_APPROVE_TOKEN: TOKEN }), logger, models: { complete: vi.fn() }, pipelineDeps, registry: new RunRegistry(), queue, events: { emit: vi.fn() }, ...(ledger === undefined ? {} : { planJobs: ledger }) });
   if (openOne) await edges.gates.open(makeMockPlanGateInput());
@@ -98,5 +99,32 @@ describe('the work-plan gate', () => {
     const resumed = ledger.list({ limit: 10 }).jobs.find((job) => job.key === `plan-resume:${gateId}`);
     ledger.close();
     expect([approved.status, agentCalls(deps, 'implement').length, resumed?.state, resumed?.result]).toEqual([200, 1, 'done', 'pull request https://git.example.test/org/repo/pull/1']);
+  });
+
+  it('should log at error level when the resume cannot be queued at the confirm', async () => {
+    const ledger = new SqliteJobLedger(':memory:');
+    const app = await planGateApp(ledger);
+    const error = vi.spyOn(logger, 'error');
+    await queue?.close(10);
+
+    const approved = await post(app, '/approve', {});
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const rows = ledger.list({ limit: 10 }).jobs.length;
+    ledger.close();
+    expect([approved.status, rows, error.mock.calls]).toEqual([200, 0, [[{ gateId: 'ticket-to-pr:PROJ-1:abcd1234', ticketId: 'PROJ-1' }, 'plan resume not queued (shutting down or the job ledger write failed); it is queued again at the next start']]]);
+  });
+
+  it('should end the ticket row as finished when a person rejects the plan', async () => {
+    const ledger = new SqliteJobLedger(':memory:');
+    ledger.recordFinished('PROJ-1', { source: 'jira-or-ado', summary: 'Add greet helper', payload: { kind: 'work-item', item: makeMockWorkItem(), origin: 'webhook' } }, 'done', 'waiting for a person to review the plan at gate ticket-to-pr:PROJ-1:abcd1234');
+    const app = await planGateApp(ledger);
+
+    const rejected = await post(app, '/reject', { reason: 'wrong approach' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const result = ledger.list({ limit: 1 }).jobs[0]?.result;
+    ledger.close();
+    expect([rejected.status, result]).toEqual([200, 'plan rejected at gate ticket-to-pr:PROJ-1:abcd1234; the run ended with no branch']);
   });
 });

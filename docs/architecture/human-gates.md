@@ -38,7 +38,7 @@ Gate states:
 
 **Resume.** When the step opens the gate it also saves a *resume point* (the redacted event and the outputs of the earlier steps). `resumeFromGate(gateId, deps)` checks the gate is `confirmed`, builds a fresh runtime for the workflow, keeps only the steps after the gate, and runs them through the normal engine. The gate step's output becomes the confirmed gate (who, when, accepted items). A resume is claimed in the database first, so it runs once even after a double click. See [ADR 0031](../decisions/0031-gate-resume-by-tail-runtime.md).
 
-The gateway resumes a paused workflow on its own: the `onConfirmed` hook in `src/gateway/edges.ts` calls `resumeFromGate` once a gate is confirmed. A confirmed `work-plan` gate is resumed differently: `onConfirmed` queues a job with the key `plan-resume:<gate id>`, written to the job ledger before it runs, and the job (`resumePlan` in `src/workflows/plan-resume.ts`) takes the resume claim as its first act. A double confirm resumes once. After a restart, a resume job left queued or running is rebuilt and runs again under the same key, even though its claim was already taken; the ledger row is its proof that it owns the resume.
+The gateway resumes a paused workflow on its own: the `onConfirmed` hook in `src/gateway/edges.ts` calls `resumeFromGate` once a gate is confirmed. A confirmed `work-plan` gate is resumed differently: `onConfirmed` queues a job with the key `plan-resume:<gate id>`, written to the job ledger before it runs, and the job (`resumePlan` in `src/workflows/plan-resume.ts`) takes the resume claim as its first act. A double confirm resumes once. After a restart, a resume job left queued or running is rebuilt and runs again under the same key, even though its claim was already taken; the ledger row is its proof that it owns the resume. That holds with one gateway per database, the job ledger's rule. A confirm whose resume could not be queued is logged at error level and queued at the next start, or when the ticket is sent again.
 
 ### The `work-plan` gate
 
@@ -46,7 +46,7 @@ The plan stage of ticket-to-pr opens it after the planner answers with a valid w
 
 - **Approve, or edit and confirm.** An edited plan is masked like any edit, and the confirm (`/confirm` or `/approve`) is refused with `409` while any plan on the gate is not a valid work plan.
 - **No add.** A `work-plan` gate holds one plan, so an `add` decision is refused with `409` (`SINGLE_ITEM_TYPES` in `src/gate/types.ts`).
-- **Reject** ends the run for now. Asking for changes, which re-runs the planner, and the expiry sweep come with build step 4.
+- **Reject** ends the run for now: the ticket's job row moves to "plan rejected at gate <id>". An expired gate does the same ("plan expired …") when it is next read, because expiry is lazy. Asking for changes, which re-runs the planner, and the timed expiry sweep come with build step 4.
 
 ## Explicit final confirmation by a named human
 

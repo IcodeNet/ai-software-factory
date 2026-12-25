@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PLAN_RESUME_SOURCE } from '../gateway/job-result';
 import { startPurgeTimer } from '../lib/purge-timer';
 import type { Logger } from '../logging/logger';
 import type { JournalMode } from '../memory/sqlite-store';
@@ -32,7 +33,7 @@ export function workItemRecord(item: WorkItem, origin: WorkItemOrigin): JobRecor
 
 /** A confirmed plan's resume job (ADR 0130). Only ids are stored: the ticket and the plan stay in the gate store. */
 export function planResumeRecord(gateId: string, ticketId: string): JobRecordInput {
-  return { source: 'plan-resume', summary: `resume ${ticketId} after its plan was approved`, payload: { kind: 'plan-resume', gateId, decision: 'confirmed' } };
+  return { source: PLAN_RESUME_SOURCE, summary: `resume ${ticketId} after its plan was approved`, payload: { kind: 'plan-resume', gateId, decision: 'confirmed' } };
 }
 
 /** `raw` is the vendor payload; it is left out, so a recovered run works from the neutral fields only. */

@@ -140,7 +140,8 @@ export function stepPersona(stepId: string): string | undefined {
 
 export const WORK_ITEM_SOURCE = 'work-item';
 
-const workItemSchema = z.object({ id: z.string(), title: z.string(), description: z.string(), acceptanceCriteria: z.string() });
+/** `origin` is the ticket's tracker address; a resumed run keeps it so its result is posted back on the ticket. */
+const workItemSchema = z.object({ id: z.string(), title: z.string(), description: z.string(), acceptanceCriteria: z.string(), origin: z.string().max(2000).optional() });
 
 /** The parsed work item rides in `raw`; hooks and models get the redacted view without it. */
 export function workEventFromItem(item: WorkItem, receivedAt: Date = new Date()): WorkEvent {
