@@ -169,7 +169,11 @@ function main(): void {
     isBusy: () => queue.size > 0,
     submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item, 'scan')),
   });
-  const edges = wireEdges({ config, logger, models, pipelineDeps: eventedDeps, registry, queue, events: withOtel(intake.eventLog), steers: durability.ledger, planJobs: durability.ledger });
+  const runFinished = (runId: string): boolean | undefined => {
+    const run = intake.eventLog.getRun(runId);
+    return run === undefined ? undefined : run.events.some((event) => event.type === 'run.finished');
+  };
+  const edges = wireEdges({ config, logger, models, pipelineDeps: eventedDeps, registry, queue, events: withOtel(intake.eventLog), steers: durability.ledger, planJobs: durability.ledger, runFinished });
   if (config.RETRIEVAL_DOCS_DIR !== undefined) eventedDeps.retrieveDocs = edges.retrieveDocs;
   let shuttingDown = false;
   let repoReady = false;
@@ -223,11 +227,6 @@ function main(): void {
       .catch((error: unknown) => {
         logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'plan sweep at startup failed; it runs again at the next start, and a re-delivered ticket queues its own missing resume');
       });
-    // Before the expiry sweep starts, so an expiry it causes is ended by the listener and not written twice.
-    const runFinished = (runId: string): boolean | undefined => {
-      const run = intake.eventLog.getRun(runId);
-      return run === undefined ? undefined : run.events.some((event) => event.type === 'run.finished');
-    };
     void finishExpiredRuns(edges.gates, withOtel(intake.eventLog), runFinished).catch((error: unknown) => {
       logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'finishing the runs of expired plan gates at startup failed; it runs again at the next start');
     });

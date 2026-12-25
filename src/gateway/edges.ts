@@ -76,6 +76,8 @@ export interface EdgeContext {
   steers?: { recordSteer: (runId: string, who: string, noteChars: number) => void } | undefined;
   /** The job ledger again, for moving a waiting plan's ticket row on; absent when it is off. */
   planJobs?: NonNullable<PlanResumeDeps['jobs']> & { latestStateOf(key: string): JobState | undefined };
+  /** Whether a run in the event log has its `run.finished` event; undefined when the run is not kept. */
+  runFinished?: (runId: string) => boolean | undefined;
 }
 
 function handoffsOf(workflows: readonly Workflow[]): Record<string, Handoff> {
@@ -94,7 +96,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
   const sources = buildSources(config, logger);
   // A plan gate that expires ends its ticket's waiting mark; expiry is lazy, so this runs when the gate is next read.
   // An expired plan gate ends its ticket's run: one run.finished event with GATE_EXPIRED, and the waiting row is moved on.
-  const gates = new SqliteGateStore(config.SQLITE_DB_PATH, { ...sqlite, onExpired: (gate) => void onPlanExpired(gate, { gates, jobs: context.planJobs, events }).catch((error: unknown) => logger.warn({ gateId: gate.id, reason: error instanceof Error ? error.message : 'unknown' }, 'ending an expired plan run failed')) });
+  const gates = new SqliteGateStore(config.SQLITE_DB_PATH, { ...sqlite, onExpired: (gate) => void onPlanExpired(gate, { gates, jobs: context.planJobs, events, ...(context.runFinished === undefined ? {} : { runFinished: context.runFinished }) }).catch((error: unknown) => logger.warn({ gateId: gate.id, reason: error instanceof Error ? error.message : 'unknown' }, 'ending an expired plan run failed')) });
   const retriever = new Fts5Retriever(config.SQLITE_DB_PATH, sqlite);
   if (config.RETRIEVAL_DOCS_DIR) retriever.indexDirectory(config.RETRIEVAL_DOCS_DIR);
   const dedupe = new SqliteDedupeStore(config.SQLITE_DB_PATH, { windowMinutes: config.DEDUPE_WINDOW_MINUTES, journalMode: config.SQLITE_JOURNAL_MODE });
@@ -148,7 +150,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     if (queued === 'closed') logger.error({ gateId, ticketId }, 'plan resume not queued (shutting down or the job ledger write failed); it is queued again at the next start');
     return queued;
   };
-  const planRejected = (gate: { id: string; correlationId: string }) => onPlanRejected({ ...gate, workflowId: TICKET_TO_PR_ID, stepId: 'plan' }, { gates, ...(context.planJobs === undefined ? {} : { jobs: context.planJobs }), enqueue: (gateId, ticketId) => queuePlanResume(gateId, ticketId, 'revise') });
+  const planRejected = (gate: { id: string; correlationId: string }) => onPlanRejected({ ...gate, workflowId: TICKET_TO_PR_ID, stepId: 'plan' }, { gates, ...(context.planJobs === undefined ? {} : { jobs: context.planJobs }), enqueue: (gateId, ticketId) => queuePlanResume(gateId, ticketId, 'revise'), afterCurrentJobs: (settle) => void queue.whenIdle().then(settle) });
   const runOptions = { logger, hooks: pipelineDeps.hooks, personas: pipelineDeps.personas, events, registry };
   const gateRouter = createGateRouter({
     store: gates,
