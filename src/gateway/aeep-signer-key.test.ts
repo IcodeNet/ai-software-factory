@@ -36,6 +36,27 @@ describe('reading AEEP\'s public signing key from PEM text', () => {
     expect(() => aeepSignerPublicKeyFromPem(`${publicPem}trailing`)).toThrow('expected exactly one PEM "PUBLIC KEY" block');
   });
 
+  it('should refuse a byte order mark at the start of the text, or anywhere in the blank space around the block', () => {
+    // U+FEFF is the byte order mark some editors write first; Node would still read the key, so the reader must refuse it itself.
+    expect(() => aeepSignerPublicKeyFromPem(`\uFEFF${publicPem}`)).toThrow('AEEP signing key: the text holds a byte order mark');
+    expect(() => aeepSignerPublicKeyFromPem(`${publicPem}\uFEFF`)).toThrow('AEEP signing key: the text holds a byte order mark');
+  });
+
+  it('should refuse a block that holds extra bytes after the key data, without repeating the text', () => {
+    // Node reads the key from the front of the block and ignores what follows, so these extra bytes would otherwise pass.
+    const der = aeep.publicKey.export({ type: 'spki', format: 'der' });
+    const padded = Buffer.concat([der, Buffer.from('extra-bytes')]).toString('base64');
+    const withExtra = `-----BEGIN PUBLIC KEY-----\n${padded}\n-----END PUBLIC KEY-----\n`;
+    expect(() => aeepSignerPublicKeyFromPem(withExtra)).toThrow('AEEP signing key: the PEM block holds more than the key');
+    expect(() => aeepSignerPublicKeyFromPem(withExtra)).not.toThrow(padded);
+  });
+
+  it('should still read the key when its base64 lines are wrapped at another width', () => {
+    const body = aeep.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const wrapped = `-----BEGIN PUBLIC KEY-----\n${body.slice(0, 20)}\n${body.slice(20)}\n-----END PUBLIC KEY-----\n`;
+    expect(aeepSignerPublicKeyFromPem(wrapped).asymmetricKeyType).toBe('ed25519');
+  });
+
   it('should refuse a public key of another kind', () => {
     const other = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ type: 'spki', format: 'pem' }).toString();
     expect(() => aeepSignerPublicKeyFromPem(other)).toThrow('the key is not an Ed25519 public key');

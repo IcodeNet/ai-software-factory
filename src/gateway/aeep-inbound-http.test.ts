@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AEEP_GRANT_MAX_SKEW_MS, AeepGrantIntakeCore, Ed25519GrantAuthenticator, canonicalGrantBytes, type AeepGrantMessage } from './aeep-grant-intake';
 import { AEEP_INBOUND_BASE_PATH, AEEP_INBOUND_BODY_LIMIT_BYTES, AEEP_INBOUND_MAX_IN_FLIGHT, AEEP_INBOUND_RECEIVE_TIMEOUT_MS, AEEP_INBOUND_SERVER_HEADERS_TIMEOUT_MS,
   AEEP_INBOUND_SERVER_REQUEST_TIMEOUT_MS, createAeepInboundRouter, limitAeepInboundServerTimes, machineSenderCheck } from './aeep-inbound-http';
-import { AeepPrGateway, AeepRevocationCore, canonicalRevocationBytes, type AeepEffectPort, type AeepRevocationMessage } from './aeep-pr-gateway';
+import { AEEP_REVOCATION_MAX_SKEW_MS, AeepPrGateway, AeepRevocationCore, canonicalRevocationBytes, type AeepEffectPort, type AeepRevocationMessage } from './aeep-pr-gateway';
 import { Ed25519RevocationAuthenticator } from './aeep-revocation-check';
 import { aeepSignerPublicKeyFromPem } from './aeep-signer-key';
 import { PinnedControllerVerifier } from './aeep-trusted-authority';
@@ -758,7 +758,7 @@ describe('AEEP inbound route: a revocation signed as AEEP signs it, end to end (
 
   it('should answer 422 for a correctly signed revocation dated more than 5 minutes from the gateway clock, and revoke nothing', async () => {
     const w = wired();
-    await w.post(w.revocation({ issuedAtMs: w.clock.nowMs() - AEEP_GRANT_MAX_SKEW_MS - 1 })).expect(422, { status: 'rejected', reason: 'stale-message' });
+    await w.post(w.revocation({ issuedAtMs: w.clock.nowMs() - AEEP_REVOCATION_MAX_SKEW_MS - 1 })).expect(422, { status: 'rejected', reason: 'stale-message' });
     expect(w.ledger.readAeepFence('in-task', 1)).toBe('ok');
   });
 
