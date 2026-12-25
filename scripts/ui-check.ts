@@ -536,26 +536,41 @@ async function main(): Promise<void> {
       return equal([drawn.nodes, drawn.locked, drawn.switches, drawn.selects, drawn.readonly, drawn.names[0], drawn.names[2], planOff, baselineOn, afterOff, switchOff, afterOn, autoSaved, draftSaved], [11, 5, 1, 2, 2, 'Triage', 'Plan', 'off', true, true, true, true, true, true]);
     });
 
-    await check('Pipeline: with the plan stage on in factory.json, the Plan box, the gate node and the dashed loop label show, the snippet holds the values, and the screen fits 390 px', async () => {
+    await check('Pipeline: with the plan stage on in factory.json, the Plan box, the gate node with a count and the dashed loop label show, Copy copies the snippet with its values, the shown block does not reach the gate box, and the screen fits 390 px', async () => {
       const saved = fs.readFileSync(envFile, 'utf8');
       const definitionFile = path.join(sandbox.root, 'factory.json');
-      fs.writeFileSync(definitionFile, '{"schemaVersion":1,"name":"acme-widgets","workflows":{"ticketToPr":{"plan":{"enabled":true,"maxRevisions":2,"gate":{"expiryHours":48}}}}}');
-      fs.writeFileSync(envFile, `${saved.trimEnd()}\nFACTORY_DEFINITION=factory.json\n`, { mode: 0o600 });
       try {
+        fs.writeFileSync(definitionFile, '{"schemaVersion":1,"name":"acme-widgets","workflows":{"ticketToPr":{"plan":{"enabled":true,"maxRevisions":2,"gate":{"expiryHours":48}}}}}');
+        fs.writeFileSync(envFile, `${saved.trimEnd()}\nFACTORY_DEFINITION=factory.json\n`, { mode: 0o600 });
         await open.setViewport(1280, 900);
         await open.eval("location.hash='#/dashboard'");
         await open.eval("location.hash='#/pipeline'");
         await open.waitFor("document.querySelectorAll('.react-flow__node').length === 12", 15000);
         // React Flow draws edges only once it has measured the nodes, and can hide a node while it measures it again, so text is read with textContent.
         await open.waitFor("!!document.querySelector('.stage-gate .stage-gate-count') && document.querySelectorAll('.react-flow__edge-text').length > 0", 15000);
+        // The count comes from the gateway's inbox, read once per visit; a busy gateway can miss one read, so the screen is opened again.
+        for (let visit = 0; visit < 3 && !/^Waiting now: \d+$/.test(await open.eval<string>("document.querySelector('.stage-gate .stage-gate-count').textContent")); visit++) {
+          await open.eval("location.hash='#/dashboard'");
+          await sleep(500);
+          await open.eval("location.hash='#/pipeline'");
+          await open.waitFor("!!document.querySelector('.stage-gate .stage-gate-count') && document.querySelectorAll('.react-flow__edge-text').length > 0", 15000);
+          await sleep(1000);
+        }
         const shown = await open.eval<{ summary: string; gate: string; loop: string; snippet: string }>("({summary: document.querySelector('.stage-plan-summary').textContent, gate: document.querySelector('.stage-gate .stage-gate-count').textContent, loop: [...document.querySelectorAll('.react-flow__edge-text')].map(e=>e.textContent).join('|'), snippet: document.querySelector('.stage-plan-snippet').textContent})");
+        // The clipboard is replaced for the click, so the check sees what was copied without needing clipboard permission.
+        await open.eval("(()=>{window.__copied=undefined; Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(text)=>{window.__copied=text;}}}); document.querySelector('.stage-plan-copy').click(); return true})()");
+        await open.waitFor("window.__copied !== undefined && document.querySelector('.stage-plan [role=status]').textContent === 'Copied to the clipboard.'", 8000);
+        const copied = await open.eval<string>('window.__copied');
+        await open.eval("(()=>{document.querySelector('.stage-plan details').open=true; return true})()");
+        await sleep(300);
+        const overlap = await open.eval<boolean>("(()=>{const plan=document.querySelector('.react-flow__node[data-id=plan]').getBoundingClientRect(); const gate=document.querySelector('.react-flow__node[data-id=plan-gate]').getBoundingClientRect(); return plan.bottom > gate.top})()");
         await shoot('pipeline-plan-on');
         await open.setViewport(390, 800);
         await sleep(300);
         const wide = await open.eval<boolean>('document.documentElement.scrollWidth > innerWidth + 1');
         await open.setViewport(1280, 900);
         const snippet = JSON.parse(shown.snippet) as { workflows: { ticketToPr: { plan: unknown } } };
-        return equal([shown.summary, shown.gate.startsWith('Waiting now: '), shown.loop.includes('changes requested, at most 2'), snippet.workflows.ticketToPr.plan, wide], ['on: at most 2 change requests, gate expires after 48 hours', true, true, { enabled: true, maxAttempts: 1, maxRevisions: 2, gate: { expiryHours: 48 } }, false]);
+        return equal([shown.summary, /^Waiting now: \d+$/.test(shown.gate), shown.loop.includes('changes requested, at most 2'), snippet.workflows.ticketToPr.plan, copied === shown.snippet, overlap, wide], ['on: at most 2 change requests, gate expires after 48 hours', true, true, { enabled: true, maxAttempts: 1, maxRevisions: 2, gate: { expiryHours: 48 } }, true, false, false]);
       } finally {
         fs.writeFileSync(envFile, saved, { mode: 0o600 });
         fs.rmSync(definitionFile, { force: true });

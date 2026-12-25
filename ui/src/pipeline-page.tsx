@@ -14,7 +14,8 @@ interface SettingsData {
 }
 
 const NODE_TYPES = { stage: StageFlowNode, gate: GateFlowNode };
-const GATE_ROW_Y = 300;
+/** Below the Plan box even with its block shown, which the stylesheet caps at 8rem and scrolls. */
+const GATE_ROW_Y = 480;
 const COLUMN_WIDTH = 270;
 
 export function PipelinePage(): ReactElement {
@@ -83,7 +84,7 @@ export function PipelinePage(): ReactElement {
           {status}
         </p>
       )}
-      <div className="pipeline-flow" style={{ height: plan === null ? 340 : 560 }}>
+      <div className="pipeline-flow" style={{ height: plan === null ? 340 : 740 }}>
         <ReactFlow nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} defaultViewport={{ x: 16, y: 16, zoom: 1 }} minZoom={0.5} panOnDrag zoomOnScroll={false} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} proOptions={{ hideAttribution: true }}>
           <Background />
           <Controls showInteractive={false} />

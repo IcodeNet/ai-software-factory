@@ -43,7 +43,7 @@ export function StageFlowNode({ data }: NodeProps<StageNodeType>): ReactElement 
           </select>
         </label>
       )}
-      {control.kind === 'plan' && <PlanControl summary={control.summary} snippet={control.snippet} />}
+      {control.kind === 'plan' && <PlanControl key={control.snippet} summary={control.summary} snippet={control.snippet} />}
       {control.kind === 'readonly' && (
         <p className="stage-control nodrag nopan">
           <span>{control.summary}</span> <a href="#/setup">Edit in Setup</a>
