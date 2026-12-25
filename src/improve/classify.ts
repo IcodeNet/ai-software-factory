@@ -56,21 +56,25 @@ export function parseClassifyAnswer(reply: string): string | undefined {
   return parsed.success && CLASSIFIABLE_CODES.includes(parsed.data.code) ? parsed.data.code : undefined;
 }
 
-async function askModel(models: TieredModels, text: string, timeoutMs: number): Promise<string | undefined> {
+/** One call's answer, and whether its own timer ended it; `timedOut` is what stops the step at its total limit. */
+async function askModel(models: TieredModels, text: string, timeoutMs: number): Promise<{ code?: string; timedOut: boolean }> {
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   // The race gives up even on an adapter that ignores the abort signal.
-  const timeout = new Promise<undefined>((resolve) => {
+  const timeout = new Promise<{ timedOut: true }>((resolve) => {
     timer = setTimeout(() => {
       controller.abort();
-      resolve(undefined);
+      resolve({ timedOut: true });
     }, timeoutMs);
   });
   try {
-    const call = models.complete(buildClassifyPrompt(text), { tier: 'low', json: true, temperature: 0, maxTokens: CLASSIFY_MAX_TOKENS, signal: controller.signal }).then((completion) => parseClassifyAnswer(completion.text));
+    const call = models.complete(buildClassifyPrompt(text), { tier: 'low', json: true, temperature: 0, maxTokens: CLASSIFY_MAX_TOKENS, signal: controller.signal }).then((completion) => {
+      const code = parseClassifyAnswer(completion.text);
+      return code === undefined ? { timedOut: false } : { code, timedOut: false };
+    });
     return await Promise.race([call, timeout]);
   } catch {
-    return undefined;
+    return { timedOut: controller.signal.aborted };
   } finally {
     clearTimeout(timer);
   }
@@ -95,9 +99,12 @@ export async function classifyUnclassified(jobs: readonly FailedJob[], models: T
       break;
     }
     sent += 1;
-    const code = await askModel(models, job.lastError ?? job.result ?? '', Math.min(callMs, remaining));
-    if (code !== undefined) labelled.push({ job, code });
-    else if (Date.now() >= deadline) stoppedAtTimeLimit = true;
+    // The step's own limit set this call's timer, so that timer firing is the stop: a clock read can be a few ms short.
+    const endsAtStepLimit = remaining <= callMs;
+    const answer = await askModel(models, job.lastError ?? job.result ?? '', Math.min(callMs, remaining));
+    if (answer.code !== undefined) labelled.push({ job, code: answer.code });
+    else if ((answer.timedOut && endsAtStepLimit) || Date.now() >= deadline) stoppedAtTimeLimit = true;
+    if (stoppedAtTimeLimit) break;
   }
   return { maxRuns, unclassified: unclassified.length, sent, left: sent - labelled.length, stoppedAtTimeLimit, groups: groupJobs(labelled) };
 }
