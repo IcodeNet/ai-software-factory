@@ -37,6 +37,8 @@ To try it without a tracker, use `TICKET_ADAPTER=stdout` and send a ticket from 
 
 A ticket the triage step skipped, and an event that is not a ticket (a bug report or an alert), get no comment. A Jira or Azure Boards item of type Bug or Defect sent to its `/sources` route is a bug report, so it gets none; the same item sent to the plain webhook runs as a ticket and does.
 
+A ticket that started in a Slack thread gets the same words as one reply in that thread instead; see [chat intake](chat-intake.md).
+
 ## Where you see the result
 
 - On the ticket: one comment from the account that owns `TICKET_TOKEN`.

@@ -53,6 +53,7 @@ A source implements `SourcePort`. `handleWebhook` checks the signature or token 
 | `github-issues` | push | `X-Hub-Signature-256` | [GitHub webhook payloads](https://docs.github.com/en/webhooks/webhook-events-and-payloads#issues), [validating deliveries](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) |
 | `sentry` | push | `Sentry-Hook-Signature` (hex HMAC) | [Sentry issue alerts](https://docs.sentry.io/organization/integrations/integration-platform/webhooks/issue-alerts/), [Sentry webhooks](https://docs.sentry.io/organization/integrations/integration-platform/webhooks/) |
 | `incident-io` | push | `webhook-signature` over `id.timestamp.body`, 5 minute timestamp window | [incident.io webhooks](https://docs.incident.io/api-reference/webhooks), [OpenAPI](https://docs.incident.io/openapi/webhooks.json), [Svix manual check](https://docs.svix.com/receiving/verifying-payloads/how-manual) |
+| `slack` | push | `X-Slack-Signature: v0=<hex HMAC of v0:timestamp:body>`, 5 minute timestamp window; `url_verification` answered; retries deduped by the body's `event_id` | [Verifying requests](https://api.slack.com/authentication/verifying-requests-from-slack), [Events API](https://api.slack.com/apis/events-api), [app_mention](https://api.slack.com/events/app_mention), [chat.postMessage](https://api.slack.com/methods/chat.postMessage) (read 2026-12-25; ADR 0145) |
 | `jira` | push | `X-Hub-Signature: sha256=…` | [Jira Cloud webhooks](https://developer.atlassian.com/cloud/jira/platform/webhooks/#secure-admin-webhooks); payload parsing reuses `webhook.ts` |
 | `azure-devops-boards` | push | Basic auth password, or `x-factory-token` | [Service hook webhooks](https://learn.microsoft.com/en-us/azure/devops/service-hooks/services/webhooks), [events](https://learn.microsoft.com/en-us/azure/devops/service-hooks/events); parsing reuses `webhook.ts` |
 
@@ -64,6 +65,7 @@ Mapping notes:
 
 - `sentry`: `level` maps `fatal→critical`, `error→high`, `warning→medium`, `info`/`debug→info`. The fingerprint is the issue id, so every event of one issue dedupes together.
 - `incident-io`: severity names are set per organisation, so they become a `severity:<name>` label and are never mapped onto our scale. Private incidents send only an id, so they are ignored.
+- `slack`: only `app_mention` starts work. The message text, without the mention, is the ticket body (untrusted text, ADR 0127). A bot's post, an edited message and the app's own user are ignored, so the reply never starts a new run.
 - `jira`, `azure-devops-boards`: a tracker type of `Bug` or `Defect` gives `kind: defect`, anything else `kind: ticket`.
 
 ## Routing rules

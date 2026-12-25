@@ -6,6 +6,10 @@ import { createGenericJsonSource, GENERIC_JSON_ID } from './generic-json';
 import { createGithubIssuesSource, GITHUB_ISSUES_ID } from './github-issues';
 import { createIncidentIoSource, INCIDENT_IO_ID } from './incident-io';
 import { createSentrySource, SENTRY_ID } from './sentry';
+import { createSlackSource, createSlackThreadReply, SLACK_ID, slackThreadRefOf } from './slack';
+import type { FetchLike } from '../../lib/http';
+import type { TicketPort } from '../../ports/ticket';
+import type { WorkEvent } from '../../ports/work-event';
 import { AZURE_DEVOPS_BOARDS_ID, createAzureDevOpsBoardsSource, createJiraSource, JIRA_ID } from './trackers';
 
 export type SourceId = (typeof SOURCE_ADAPTER_IDS)[number];
@@ -26,6 +30,7 @@ export function buildSource(id: SourceId, settings: SourceSettings, logger: Logg
   if (id === GITHUB_ISSUES_ID) return createGithubIssuesSource({ secret });
   if (id === SENTRY_ID) return createSentrySource({ secret });
   if (id === INCIDENT_IO_ID) return createIncidentIoSource({ secret });
+  if (id === SLACK_ID) return createSlackSource({ secret });
   if (id === JIRA_ID) return createJiraSource({ secret });
   if (id === AZURE_DEVOPS_BOARDS_ID) return createAzureDevOpsBoardsSource({ secret });
   throw new Error(`no source adapter for ${String(id satisfies never)}`);
@@ -34,4 +39,16 @@ export function buildSource(id: SourceId, settings: SourceSettings, logger: Logg
 /** Keyed by id, so the gateway can mount `/sources/:id` and look the adapter up by path. */
 export function buildSources(settings: SourceSettings, logger: Logger): Map<SourceId, SourcePort> {
   return new Map(settings.SOURCE_ADAPTERS.map((id) => [id, buildSource(id, settings, logger)]));
+}
+
+/** Where a chat source's result is posted: the thread the ticket came from. */
+export interface ChatReply {
+  port: Pick<TicketPort, 'id' | 'comment'>;
+  refFor: (event: Pick<WorkEvent, 'kind' | 'source' | 'links'>) => string | undefined;
+}
+
+/** Undefined unless a chat source is listed and CHAT_REPLY_TOKEN is set. */
+export function buildChatReply(settings: { SOURCE_ADAPTERS?: SourceId[]; CHAT_REPLY_TOKEN?: string }, fetchImpl?: FetchLike): ChatReply | undefined {
+  if (!(settings.SOURCE_ADAPTERS ?? []).includes(SLACK_ID) || !settings.CHAT_REPLY_TOKEN) return undefined;
+  return { port: createSlackThreadReply({ token: settings.CHAT_REPLY_TOKEN, ...(fetchImpl === undefined ? {} : { fetchImpl }) }), refFor: slackThreadRefOf };
 }

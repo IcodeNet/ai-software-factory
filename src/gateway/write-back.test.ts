@@ -35,6 +35,7 @@ const SITE = 'https://acme-widgets.tracker.example';
 const JIRA_ON = { TICKET_WRITE_BACK: 'on' as const, TICKET_ADAPTER: 'jira' as const, TICKET_URL: SITE };
 const ITEM: WorkItem = { id: 'SHOP-12', title: 'Add gift wrap', description: '', acceptanceCriteria: '', origin: `${SITE}/browse/SHOP-12` };
 const NO_CHANGES = { status: 'no_changes', ticketId: 'SHOP-12' };
+const CHAT_EVENT: LabelledWorkEvent = { ...EVENT, id: 'slack:Ev0SAMPLE0001', source: 'slack', links: [{ rel: 'origin', url: 'https://slack.com/archives/C0WIDGETS1/p1792659500000100' }] };
 
 function makeTicket(comment: TicketPort['comment'] = vi.fn(async () => ({ commentId: 'c-1' }))): TicketPort {
   return { id: 'fake', create: vi.fn() as TicketPort['create'], update: vi.fn(), transition: vi.fn(), comment };
@@ -210,5 +211,30 @@ describe('buildWriteBacks', () => {
 
     expect(comment).not.toHaveBeenCalled();
     expect(lines).toContainEqual(expect.objectContaining({ ticketHost: 'old-site.tracker.example' }));
+  });
+
+  it('should post a chat ticket only in its own thread when a chat reply token is set', async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ ok: true, ts: '1792659700.000300' })));
+    vi.stubGlobal('fetch', fetchImpl);
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const settings = { TICKET_WRITE_BACK: 'on' as const, TICKET_ADAPTER: 'stdout' as const, SOURCE_ADAPTERS: ['slack' as const], CHAT_REPLY_TOKEN: 'test-chat-reply-token' };
+
+    await buildWriteBacks(settings, makeTicket(comment), makeMockLogger()).event?.(CHAT_EVENT, NO_CHANGES);
+    vi.unstubAllGlobals();
+
+    expect(comment).not.toHaveBeenCalled();
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('https://slack.com/api/chat.postMessage');
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1].body))).toMatchObject({ channel: 'C0WIDGETS1', thread_ts: '1792659500.000100', text: 'Update from the software factory:\n\nResult: no changes were needed.' });
+  });
+
+  it('should post nothing when the chat ticket link names another host', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{"ok":true}'));
+    vi.stubGlobal('fetch', fetchImpl);
+    const settings = { TICKET_WRITE_BACK: 'on' as const, TICKET_ADAPTER: 'file' as const, SOURCE_ADAPTERS: ['slack' as const], CHAT_REPLY_TOKEN: 'test-chat-reply-token' };
+
+    await buildWriteBacks(settings, makeTicket(), makeMockLogger()).event?.({ ...CHAT_EVENT, links: [{ rel: 'origin', url: 'https://hooks.attacker.example/archives/C0WIDGETS1/p1792659500000100' }] }, NO_CHANGES);
+    vi.unstubAllGlobals();
+
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

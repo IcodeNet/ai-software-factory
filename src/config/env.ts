@@ -80,7 +80,7 @@ const defectResponderSchema = {
 };
 
 /** Adapter ids for the pluggable edges. Each vendor id has an adapter under src/adapters that cites its docs. */
-export const SOURCE_ADAPTER_IDS = ['generic-json', 'file', 'github-issues', 'sentry', 'incident-io', 'jira', 'azure-devops-boards'] as const;
+export const SOURCE_ADAPTER_IDS = ['generic-json', 'file', 'github-issues', 'sentry', 'incident-io', 'slack', 'jira', 'azure-devops-boards'] as const;
 export const TICKET_ADAPTER_IDS = ['file', 'stdout', 'github-issues', 'jira', 'azure-devops-boards'] as const;
 /** Hosted ticket adapters that need TICKET_TOKEN; the last two also need the tracker's address and can only comment so far. */
 const TOKEN_TICKET_ADAPTERS: readonly string[] = ['github-issues', 'jira', 'azure-devops-boards'];
@@ -127,6 +127,8 @@ const edgesSchema = {
   TICKET_USER: optionalText,
   /** `on` posts each ticket's result as one comment on the ticket it came from, through TICKET_ADAPTER. */
   TICKET_WRITE_BACK: z.enum(['off', 'on']).default('off'),
+  /** Bot token for posting a chat ticket's result in its thread; only read when TICKET_WRITE_BACK is on and a chat source is listed. */
+  CHAT_REPLY_TOKEN: optionalSecret,
   NOTIFY_ADAPTER: z.enum(NOTIFY_ADAPTER_IDS).default('file'),
   NOTIFY_DIR: z.string().min(1).default('./data/notices'),
   /** Defect notices only when the diagnosis is confident enough to act on (DEFECT_FIX_CONFIDENCE). */

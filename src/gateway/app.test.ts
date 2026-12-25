@@ -249,6 +249,31 @@ describe('createApp intake guards', () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
+  it('should echo the handshake answer and queue nothing when the source recognises a set-up request', async () => {
+    const inboundSubmit = vi.fn(() => 'accepted' as const);
+    const source: SourcePort = { id: 'chat', handshake: async () => ({ challenge: 'sample-challenge-1' }), handleWebhook: async () => [makeMockWorkEvent()] };
+    const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '1kb', isReady: () => true, submit: vi.fn(), inbound: { sources: new Map([['chat', source]]), submit: inboundSubmit } });
+
+    const response = await request(app).post('/sources/chat').send('{}');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ challenge: 'sample-challenge-1' });
+    expect(inboundSubmit).not.toHaveBeenCalled();
+  });
+
+  it('should answer 200 duplicate when a source reads the same delivery id from a retried body', async () => {
+    const inboundSubmit = vi.fn(() => 'accepted' as const);
+    const source: SourcePort = { id: 'chat', deliveryId: () => 'Ev0SAMPLE0001', handleWebhook: async () => [makeMockWorkEvent()] };
+    const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '1kb', isReady: () => true, submit: vi.fn(), inbound: { sources: new Map([['chat', source]]), submit: inboundSubmit }, intake: { now: () => NOW, deliveryIds: deliveryIds() } });
+    await request(app).post('/sources/chat').send('{}');
+
+    const response = await request(app).post('/sources/chat').send('{}');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ status: 'duplicate' });
+    expect(inboundSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it('should answer 409 conflict on a source route when its delivery id repeats with a different body', async () => {
     const { app, inboundSubmit } = makeGuardedApp({ deliveryIds: deliveryIds() });
     await request(app).post('/sources/incident-io').set('webhook-id', 'msg_1').send('{"n":1}');
