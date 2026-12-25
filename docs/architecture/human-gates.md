@@ -10,7 +10,9 @@ A gate is a point where a workflow stops and waits for a person.
 
 ## Two-gate pattern
 
-Implementation status: partly built. `defect-responder` uses one gate, before a fix. `ticket-to-pr` can open one `work-plan` gate, before any code ([ADR 0130](../decisions/0130-stages-as-data.md)), when `factory.json` switches its plan stage on. Ticket-draft gates are not built.
+Implementation status: partly built. `defect-responder` uses one gate, before a fix. Ticket-draft gates are not built.
+
+For tickets the two gates are: **gate 1**, the `work-plan` gate, where a person reviews the plan before any code is written ([ADR 0130](../decisions/0130-stages-as-data.md), on when `factory.json` switches the plan stage on); and **gate 2**, the pull request, which a person reviews and merges on the code host. The factory never merges, so gate 2 is always there.
 
 Workflows that create things in other systems use two gates:
 

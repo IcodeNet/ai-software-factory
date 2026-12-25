@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "name": "acme-widgets",
-  "description": "Factory definition for the Acme Widgets shop. Copy to factory.json and change it by pull request. Secrets (keys, tokens, webhook secrets) never go here: they stay in the shell or .env. Check it with: npm run factory -- definition validate",
+  "description": "Factory definition for the Acme Widgets shop. Copy to factory.json and change it by pull request. Secrets (keys, tokens, webhook secrets) never go here: they stay in the shell or .env. Check it with: npm run factory -- definition validate. The workflows block is plan review, off here: see docs/guide/plan-review.md",
   "repository": {
     "path": "../acme-widgets",
     "verify": ["npm run --if-present lint", "npm test", "npm run build"],
@@ -45,5 +45,15 @@
     "changeRisk": "note",
     "protectedPaths": ["infra/**", "deploy/**"],
     "gateExpiryHours": 72
+  },
+  "workflows": {
+    "ticketToPr": {
+      "plan": {
+        "enabled": false,
+        "maxAttempts": 1,
+        "maxRevisions": 1,
+        "gate": { "expiryHours": 48 }
+      }
+    }
   }
 }
