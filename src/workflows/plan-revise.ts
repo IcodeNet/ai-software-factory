@@ -79,7 +79,7 @@ export async function revisePlan(gateId: string, deps: PlanReviseDeps, recovered
  * "changes requested" and a revision job is queued, so one reject click starts an agent run. At the limit the run ends,
  * needing a person. Other gates are left alone.
  */
-export async function onPlanRejected(gate: Pick<Gate, 'id' | 'workflowId' | 'stepId' | 'correlationId'>, deps: { gates: Pick<GateStore, 'resumePoint'>; jobs?: PlanResumeDeps['jobs']; enqueue: (gateId: string, ticketId: string) => 'accepted' | 'duplicate' | 'closed' }): Promise<'revise' | 'ended' | 'refused' | 'skipped'> {
+export async function onPlanRejected(gate: Pick<Gate, 'id' | 'workflowId' | 'stepId' | 'correlationId'>, deps: { gates: Pick<GateStore, 'resumePoint'>; jobs?: PlanResumeDeps['jobs']; enqueue: (gateId: string, ticketId: string) => 'accepted' | 'duplicate' | 'closed'; afterCurrentJobs?: (settle: () => void) => void }): Promise<'revise' | 'ended' | 'refused' | 'skipped'> {
   if (gate.workflowId !== TICKET_TO_PR_ID || gate.stepId !== PLAN_STEP.id) return 'skipped';
   const round = (await deps.gates.resumePoint(gate.id))?.plan ?? NO_ROUND;
   if (round.revision < round.maxRevisions) {
@@ -88,6 +88,8 @@ export async function onPlanRejected(gate: Pick<Gate, 'id' | 'workflowId' | 'ste
     deps.jobs?.replaceResult(gate.correlationId, awaitingResultLine(gate.id), 'done', revisingResultLine(gate.id));
     return 'revise';
   }
-  deps.jobs?.replaceResult(gate.correlationId, awaitingResultLine(gate.id), 'done', rejectedAtLimitLine(gate.id));
+  const end = (): boolean => deps.jobs?.replaceResult(gate.correlationId, awaitingResultLine(gate.id), 'done', rejectedAtLimitLine(gate.id)) === true;
+  // The first job may still be writing its pause; once the jobs now running end, the waiting line it writes is ended too.
+  if (!end()) deps.afterCurrentJobs?.(() => void end());
   return 'ended';
 }

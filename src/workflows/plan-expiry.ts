@@ -15,10 +15,13 @@ export const PLAN_EXPIRY_EVERY_MS = 15 * 60 * 1000;
  * the waiting row is moved on.
  * The store calls this once per gate, when the gate turns expired. No worktree exists, so nothing is quarantined.
  */
-export async function onPlanExpired(gate: Pick<Gate, 'id' | 'workflowId' | 'stepId' | 'correlationId'>, deps: { gates: Pick<GateStore, 'resumePoint'>; jobs?: PlanResumeDeps['jobs']; events?: EventSink }): Promise<void> {
+export async function onPlanExpired(gate: Pick<Gate, 'id' | 'workflowId' | 'stepId' | 'correlationId'>, deps: { gates: Pick<GateStore, 'resumePoint'>; jobs?: PlanResumeDeps['jobs']; events?: EventSink; runFinished?: (runId: string) => boolean | undefined }): Promise<void> {
   if (gate.workflowId !== TICKET_TO_PR_ID || gate.stepId !== PLAN_STEP.id) return;
   endPlanWait(deps.jobs, gate);
-  deps.events?.emit(expiredEvent(gate.id, await runIdOf(gate.id, deps.gates)));
+  const runId = await runIdOf(gate.id, deps.gates);
+  // The start-up backfill may have finished this run already; one event per gate, whichever writes first.
+  if (deps.runFinished?.(runId) === true) return;
+  deps.events?.emit(expiredEvent(gate.id, runId));
 }
 
 /** The run that paused at the gate, so its own event stream ends; a gate from before the id was stored uses its own id. */

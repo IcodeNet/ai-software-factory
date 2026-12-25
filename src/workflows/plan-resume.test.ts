@@ -291,7 +291,7 @@ describe('endPlanWait', () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     const [row] = ledger.list({ limit: 1 }).jobs;
-    expect([row?.state, row?.result]).toEqual(['failed', 'plan gate expired at gate ticket-to-pr:PROJ-1:abcd1234: no one answered in time, so the run ended with no branch']);
+    expect([row?.state, row?.result]).toEqual(['failed', 'plan gate ticket-to-pr:PROJ-1:abcd1234 expired: no one answered in time, so the run ended with no branch']);
   });
 
   it('should leave a gate of another workflow alone', () => {
