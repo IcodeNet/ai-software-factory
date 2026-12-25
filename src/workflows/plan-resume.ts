@@ -4,7 +4,7 @@ import { PENDING_STATES, type GateStore } from '../gate/types';
 import type { Gate } from '../ports/gate';
 import { awaitingResultLine, finalStateOf, resultOf, resumingResultLine } from '../gateway/job-result';
 import fs from 'node:fs';
-import { shellQuote } from '../cli/fixes';
+import { shellQuote } from '../lib/shell-quote';
 import type { FinalJobState, JobState } from '../ledger/job-ledger';
 import { checkOutput } from '../personas/output-schemas';
 import type { WorkItem } from '../ports/work-item';
@@ -92,7 +92,7 @@ export async function resumePlan(gateId: string, deps: PlanResumeDeps, recovered
 }
 
 export interface PlanInFlightSources {
-  gates: Pick<GateStore, 'latestFor' | 'wasResumed'>;
+  gates: Pick<GateStore, 'latestFor' | 'wasResumed' | 'resumePoint'>;
   jobs: { latestStateOf(key: string): JobState | undefined };
 }
 
@@ -104,16 +104,19 @@ const FINISHED: readonly JobState[] = ['done', 'failed', 'quarantined'];
  * ended at the pause, so queue keys alone cannot catch this. `resume_missing`: the gate was confirmed but no resume job
  * was ever written (a lost enqueue or a crash), so the caller queues that resume instead of dropping the ticket for good.
  */
-export type PlanStanding = { state: 'none' } | { state: 'waiting' } | { state: 'resume_missing'; gateId: string };
+export type PlanStanding = { state: 'none' } | { state: 'waiting' } | { state: 'resume_missing'; gateId: string; decision: 'confirmed' | 'revise' };
 
 export async function planStanding(ticketId: string, sources: PlanInFlightSources): Promise<PlanStanding> {
   const gate = await sources.gates.latestFor(TICKET_TO_PR_ID, PLAN_STEP.id, ticketId);
   if (gate === undefined) return { state: 'none' };
   if (PENDING_STATES.includes(gate.state)) return { state: 'waiting' };
-  if (gate.state !== 'confirmed') return { state: 'none' };
+  if (gate.state !== 'confirmed' && gate.state !== 'rejected') return { state: 'none' };
   const resume = await resumeStateOf(gate.id, sources);
-  if (resume === 'missing') return { state: 'resume_missing', gateId: gate.id };
-  return resume === 'pending' ? { state: 'waiting' } : { state: 'none' };
+  if (resume === 'pending') return { state: 'waiting' };
+  if (resume === 'finished') return { state: 'none' };
+  // A rejected gate is followed up only while change requests are left; at the limit its run has ended.
+  if (gate.state === 'rejected' && !(await revisionsLeft(gate.id, sources.gates))) return { state: 'none' };
+  return { state: 'resume_missing', gateId: gate.id, decision: gate.state === 'rejected' ? 'revise' : 'confirmed' };
 }
 
 /**
@@ -129,33 +132,49 @@ export async function resumeStateOf(gateId: string, sources: Pick<PlanInFlightSo
   return row === undefined ? 'missing' : 'finished';
 }
 
+/** Whether a rejected plan gate may still ask the planner again; the round is read from the stored resume point. */
+export async function revisionsLeft(gateId: string, gates: Pick<GateStore, 'resumePoint'>): Promise<boolean> {
+  const round = (await gates.resumePoint(gateId))?.plan;
+  return round !== undefined && round.revision < round.maxRevisions;
+}
+
 /** True once a confirmed gate's resume is over, so a ticket may plan afresh; see `resumeStateOf`. */
 export function resumeFinishedIn(sources: Pick<PlanInFlightSources, 'jobs'> & { gates: Pick<GateStore, 'wasResumed'> }): (gateId: string) => Promise<boolean> {
   return async (gateId) => (await resumeStateOf(gateId, sources)) === 'finished';
 }
 
 export interface ReconcileSources {
-  gates: { confirmedUnresumed(workflowId: string, stepId: string): Promise<{ id: string; correlationId: string }[]>; endedFor(workflowId: string, stepId: string): Promise<{ id: string; correlationId: string; state: 'rejected' | 'expired' }[]> };
+  gates: Pick<GateStore, 'wasResumed' | 'resumePoint'> & { confirmedUnresumed(workflowId: string, stepId: string): Promise<{ id: string; correlationId: string }[]>; endedFor(workflowId: string, stepId: string): Promise<{ id: string; correlationId: string; state: 'rejected' | 'expired' }[]> };
   jobs: PlanInFlightSources['jobs'] & NonNullable<PlanResumeDeps['jobs']>;
 }
 
 /**
  * The startup sweep. It queues the resume of every confirmed plan gate whose claim was never taken and that has no
- * resume job (a lost confirm), idempotent by key: a gate with a ledger row, or already queued, is left. It also ends
- * the waiting row of every rejected or expired plan gate, in case a stop came between that change and its row
- * update; a row already moved on is left, because only the exact waiting line is replaced. Returns the resumes queued.
+ * resume job (a lost confirm), idempotent by key: a gate with a ledger row, or already queued, is left. A rejected gate
+ * whose follow-up was never written gets it now (`onRejected`): a revision while change requests are left, or the end of
+ * its run at the limit. An expired gate's waiting row is ended, in case a stop came between the change and its row
+ * update; a row already moved on is left, because only the exact waiting line is replaced. Returns the follow-ups queued.
  */
-export async function reconcilePlans(sources: ReconcileSources, enqueue: (gateId: string, ticketId: string) => unknown): Promise<number> {
+export async function reconcilePlans(sources: ReconcileSources, enqueue: (gateId: string, ticketId: string, decision: 'confirmed' | 'revise') => unknown, onRejected: (gate: { id: string; correlationId: string }) => Promise<unknown>): Promise<number> {
   const missing = (await sources.gates.confirmedUnresumed(TICKET_TO_PR_ID, PLAN_STEP.id)).filter((gate) => sources.jobs.latestStateOf(planResumeKey(gate.id)) === undefined);
-  for (const gate of missing) enqueue(gate.id, gate.correlationId);
-  for (const gate of await sources.gates.endedFor(TICKET_TO_PR_ID, PLAN_STEP.id)) endPlanWait(sources.jobs, { ...gate, workflowId: TICKET_TO_PR_ID, stepId: PLAN_STEP.id }, gate.state);
-  return missing.length;
+  for (const gate of missing) enqueue(gate.id, gate.correlationId, 'confirmed');
+  let revisions = 0;
+  for (const gate of await sources.gates.endedFor(TICKET_TO_PR_ID, PLAN_STEP.id)) {
+    if (gate.state === 'expired') endPlanWait(sources.jobs, { ...gate, workflowId: TICKET_TO_PR_ID, stepId: PLAN_STEP.id });
+    else if ((await resumeStateOf(gate.id, sources)) === 'missing' && (await onRejected(gate)) === 'revise') revisions += 1;
+  }
+  return missing.length + revisions;
 }
 
-/** Ends a waiting plan's mark on the ticket row when its gate is rejected or expires: finished, and not delivered. */
-export function endPlanWait(jobs: PlanResumeDeps['jobs'], gate: Pick<Gate, 'id' | 'workflowId' | 'stepId' | 'correlationId'>, how: 'rejected' | 'expired'): void {
+/** The ledger line of a ticket whose plan gate expired: the run ended, finished and not delivered. */
+export function expiredResultLine(gateId: string): string {
+  return `plan gate expired at gate ${gateId}: no one answered in time, so the run ended with no branch`;
+}
+
+/** Ends an expired plan's waiting row as failed, the outcome ADR 0130 gives an expiry; only the exact waiting line moves. */
+export function endPlanWait(jobs: PlanResumeDeps['jobs'], gate: Pick<Gate, 'id' | 'workflowId' | 'stepId' | 'correlationId'>): void {
   if (gate.workflowId !== TICKET_TO_PR_ID || gate.stepId !== PLAN_STEP.id) return;
-  jobs?.replaceResult(gate.correlationId, awaitingResultLine(gate.id), 'done', `plan ${how} at gate ${gate.id}; the run ended with no branch`);
+  jobs?.replaceResult(gate.correlationId, awaitingResultLine(gate.id), 'failed', expiredResultLine(gate.id));
 }
 
 /**

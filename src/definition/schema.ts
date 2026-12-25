@@ -86,12 +86,18 @@ const scorersSchema = z.strictObject({
   threshold: z.number().min(0).max(1).optional(),
 });
 
-/** The optional plan stage of ticket-to-pr (ADR 0130). `maxRevisions` (asking for changes) comes with build step 4. */
-const planSchema = z.strictObject({
-  enabled: z.boolean().optional(),
-  maxAttempts: z.number().int().min(1).max(3).optional(),
-  gate: z.strictObject({ expiryHours: z.number().int().min(1).max(168).optional() }).optional(),
-});
+/** Planner runs per ticket stay at 6 or fewer: attempts per round times rounds (ADR 0130, "Counting agent runs"). */
+const MAX_PLANNER_RUNS = 6;
+
+/** The optional plan stage of ticket-to-pr (ADR 0130). Defaults are applied in plan-section.ts, so the rule checks them too. */
+const planSchema = z
+  .strictObject({
+    enabled: z.boolean().optional(),
+    maxAttempts: z.number().int().min(1).max(3).optional(),
+    maxRevisions: z.number().int().min(0).max(2).optional(),
+    gate: z.strictObject({ expiryHours: z.number().int().min(1).max(168).optional() }).optional(),
+  })
+  .refine((plan) => (plan.maxAttempts ?? 1) * ((plan.maxRevisions ?? 1) + 1) <= MAX_PLANNER_RUNS, { message: `maxAttempts × (maxRevisions + 1) must be ${MAX_PLANNER_RUNS} or less, so one ticket makes at most ${MAX_PLANNER_RUNS} planner runs`, path: ['maxRevisions'] });
 
 const workflowsSchema = z.strictObject({ ticketToPr: z.strictObject({ plan: planSchema.optional() }).optional() });
 

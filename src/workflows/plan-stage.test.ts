@@ -200,11 +200,18 @@ describe('where the plan stage is reachable', () => {
     expect(parsed.success).toBe(true);
   });
 
-  it('should refuse maxRevisions in the plan section before changes requested is built', () => {
-    const parsed = factoryDefinitionSchema.safeParse({ schemaVersion: 1, name: 'acme-widgets', workflows: { ticketToPr: { plan: { maxRevisions: 1 } } } });
+  it('should accept maxRevisions when attempts times rounds stays at six planner runs or fewer', () => {
+    const parsed = factoryDefinitionSchema.safeParse({ schemaVersion: 1, name: 'acme-widgets', workflows: { ticketToPr: { plan: { enabled: true, maxAttempts: 2, maxRevisions: 2 } } } });
 
-    expect(parsed.success).toBe(false);
+    expect(parsed.success).toBe(true);
   });
+
+  it('should refuse a plan section whose attempts times rounds is more than six planner runs', () => {
+    const parsed = factoryDefinitionSchema.safeParse({ schemaVersion: 1, name: 'acme-widgets', workflows: { ticketToPr: { plan: { maxAttempts: 3, maxRevisions: 2 } } } });
+
+    expect(parsed.error?.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)).toEqual(['workflows.ticketToPr.plan.maxRevisions: maxAttempts × (maxRevisions + 1) must be 6 or less, so one ticket makes at most 6 planner runs']);
+  });
+
 });
 
 describe('runTicketToPr with the plan gate', () => {

@@ -51,7 +51,7 @@ const STEP_ASK: Record<string, string> = {
   'defect-responder/gate': 'Approve or reject the proposed fix before the factory makes it.',
   'risk-capture/signal-review': 'Review the risk signals found; approve the ones worth scoring and reject the rest.',
   'risk-capture/ticket-review': 'Review the ticket drafts; approve the ones to create in the tracker and reject the rest.',
-  'ticket-to-pr/plan': 'Approve the plan, or edit it and confirm, before any code is written. Reject all ends the run; asking for changes is not built yet.',
+  'ticket-to-pr/plan': 'Approve the plan, or edit it and confirm, before any code is written. Reject all with a reason asks for a new plan, and that one reject starts an agent run, while change requests are left (workflows.ticketToPr.plan.maxRevisions in factory.json); after that, a reject ends the run.',
 };
 
 const GATE_ROUTE_TOKEN = 'GATE_APPROVE_TOKEN';

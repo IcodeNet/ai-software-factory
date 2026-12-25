@@ -19,7 +19,7 @@ export type WorkItemOrigin = 'webhook' | 'scan';
 
 const payloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('work-item'), item: workItemSchema, origin: z.unknown().optional() }),
-  z.object({ kind: z.literal('plan-resume'), gateId: z.string().min(1).max(200), decision: z.literal('confirmed') }),
+  z.object({ kind: z.literal('plan-resume'), gateId: z.string().min(1).max(200), decision: z.enum(['confirmed', 'revise']) }),
   z.object({ kind: z.literal('event'), event: workEventSchema.omit({ raw: true }).extend({ labels: z.array(z.string()).optional() }) }),
 ]);
 
@@ -32,8 +32,8 @@ export function workItemRecord(item: WorkItem, origin: WorkItemOrigin): JobRecor
 }
 
 /** A confirmed plan's resume job (ADR 0130). Only ids are stored: the ticket and the plan stay in the gate store. */
-export function planResumeRecord(gateId: string, ticketId: string): JobRecordInput {
-  return { source: PLAN_RESUME_SOURCE, summary: `resume ${ticketId} after its plan was approved`, payload: { kind: 'plan-resume', gateId, decision: 'confirmed' } };
+export function planResumeRecord(gateId: string, ticketId: string, decision: 'confirmed' | 'revise' = 'confirmed'): JobRecordInput {
+  return { source: PLAN_RESUME_SOURCE, summary: decision === 'revise' ? `plan ${ticketId} again after changes were asked for` : `resume ${ticketId} after its plan was approved`, payload: { kind: 'plan-resume', gateId, decision } };
 }
 
 /** `raw` is the vendor payload; it is left out, so a recovered run works from the neutral fields only. */

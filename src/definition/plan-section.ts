@@ -5,6 +5,8 @@ import type { FactoryDefinition } from './schema';
 export interface PlanStageSettings {
   /** Planner runs per round, 1 to 3. */
   maxAttempts: number;
+  /** How many times a person may ask for changes, 0 to 2. */
+  maxRevisions: number;
   /** Hours until the plan gate expires; unset falls back to GATE_EXPIRY_HOURS. */
   expiryHours?: number;
 }
@@ -14,7 +16,7 @@ export function planStageFrom(definition: Pick<FactoryDefinition, 'workflows'>):
   const plan = definition.workflows?.ticketToPr?.plan;
   if (plan?.enabled !== true) return undefined;
   const expiryHours = plan.gate?.expiryHours;
-  return { maxAttempts: plan.maxAttempts ?? 1, ...(expiryHours === undefined ? {} : { expiryHours }) };
+  return { maxAttempts: plan.maxAttempts ?? 1, maxRevisions: plan.maxRevisions ?? 1, ...(expiryHours === undefined ? {} : { expiryHours }) };
 }
 
 /** Makes the token once, keeps it in a file only the owner can read, and reads it back in every later shell. */

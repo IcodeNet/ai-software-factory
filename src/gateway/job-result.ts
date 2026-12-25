@@ -29,9 +29,22 @@ export function resumingResultLine(gateId: string): string {
   return `${RESUMING_LEAD}${gateId}; the run is going on as job plan-resume:${gateId}`;
 }
 
-/** A ticket row whose plan waits at its gate or is being resumed: not finished yet, so metrics leave it out. */
+const REVISING_LEAD = 'plan changes requested at gate ';
+
+/** The ledger result line of a ticket whose plan a person sent back for changes; the planner runs again. */
+export function revisingResultLine(gateId: string): string {
+  return `${REVISING_LEAD}${gateId}; re-planning as job plan-resume:${gateId}`;
+}
+
+/** A plan resumed or re-planned after a person answered its gate: still in progress, so it is not shown as done. */
+export function isPlanInProgressJob(job: { state: string; result?: string | undefined }): boolean {
+  if (job.state !== 'done' || job.result === undefined) return false;
+  return (job.result.startsWith(RESUMING_LEAD) && job.result.includes('; the run is going on as job plan-resume:')) || (job.result.startsWith(REVISING_LEAD) && job.result.includes('; re-planning as job plan-resume:'));
+}
+
+/** A ticket row whose plan waits at its gate, is being resumed or is being re-planned: not finished yet, so metrics leave it out. */
 export function isPlanPendingJob(job: { state: string; result?: string | undefined }): boolean {
-  return isAwaitingReviewJob(job) || (job.state === 'done' && job.result?.startsWith(RESUMING_LEAD) === true && job.result.includes('; the run is going on as job plan-resume:'));
+  return isAwaitingReviewJob(job) || isPlanInProgressJob(job);
 }
 
 /** The ledger result line of a ticket whose plan waits at gate `gateId`. */

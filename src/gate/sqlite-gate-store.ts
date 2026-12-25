@@ -246,6 +246,11 @@ export class SqliteGateStore implements GateStore {
     return row === undefined ? undefined : this.get(row.id);
   }
 
+  async claimRevision(gateId: string): Promise<boolean> {
+    const result = this.db.prepare(`UPDATE gates SET resumed_at = ? WHERE id = ? AND state = 'rejected' AND resumed_at IS NULL`).run(this.now().toISOString(), gateId);
+    return result.changes === 1;
+  }
+
   async wasResumed(gateId: string): Promise<boolean> {
     return this.db.prepare<[string], { resumed_at: string | null }>('SELECT resumed_at FROM gates WHERE id = ?').get(gateId)?.resumed_at != null;
   }

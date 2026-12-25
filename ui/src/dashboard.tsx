@@ -138,7 +138,7 @@ export function DashboardPage(): ReactElement {
                         <code>{job.key}</code>
                         <div className="match-section">{job.source}</div>
                       </th>
-                      <td className={job.awaitingReview === true ? undefined : job.state === 'done' ? 'ok' : job.state === 'failed' || job.state === 'quarantined' ? 'fail' : undefined}>{jobStateLabel(job)}</td>
+                      <td className={job.awaitingReview === true || job.planInProgress === true ? undefined : job.state === 'done' ? 'ok' : job.state === 'failed' || job.state === 'quarantined' ? 'fail' : undefined}>{jobStateLabel(job)}</td>
                       <td>{job.attempts}</td>
                       <td title={job.updatedAt}>{ageText(job.updatedAt, now)}</td>
                       <td>

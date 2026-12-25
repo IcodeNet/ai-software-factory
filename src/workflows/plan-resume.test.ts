@@ -198,7 +198,7 @@ describe('a ticket sent again while its plan is in flight', () => {
     await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
     await store.confirm(gateId, makeMockApprover());
 
-    await expect(planStanding('PROJ-1', { gates: store, jobs })).resolves.toEqual({ state: 'resume_missing', gateId });
+    await expect(planStanding('PROJ-1', { gates: store, jobs })).resolves.toEqual({ state: 'resume_missing', gateId, decision: 'confirmed' });
   });
 
   it('should not count as in flight, and not as a missing resume, when the claim was taken and the resume row was purged', async () => {
@@ -217,6 +217,15 @@ describe('a ticket sent again while its plan is in flight', () => {
     await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
     await store.confirm(gateId, makeMockApprover());
     jobs.record(planResumeKey(gateId), planResumeRecord(gateId, 'PROJ-1'));
+
+    await expect(planStanding('PROJ-1', { gates: store, jobs })).resolves.toEqual({ state: 'waiting' });
+  });
+
+  it('should count as in flight when a rejected gate has its revision job queued', async () => {
+    const { store, gateId } = await pausedTicket();
+    jobs = new SqliteJobLedger(':memory:');
+    await store.decide(gateId, makeMockApprover(), { kind: 'reject', itemId: 'plan', reason: 'wrong approach' });
+    jobs.record(planResumeKey(gateId), planResumeRecord(gateId, 'PROJ-1', 'revise'));
 
     await expect(planStanding('PROJ-1', { gates: store, jobs })).resolves.toEqual({ state: 'waiting' });
   });
@@ -245,45 +254,34 @@ describe('reconcilePlans', () => {
     jobs = new SqliteJobLedger(':memory:');
     await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
     await store.confirm(gateId, makeMockApprover());
-    const enqueue = vi.fn((key: string) => jobs?.record(planResumeKey(key), planResumeRecord(key, 'PROJ-1')));
+    const enqueue = vi.fn((key: string, _ticketId: string, _decision: string) => jobs?.record(planResumeKey(key), planResumeRecord(key, 'PROJ-1')));
 
-    const first = await reconcilePlans({ gates: store, jobs }, enqueue);
-    const second = await reconcilePlans({ gates: store, jobs }, enqueue);
+    const first = await reconcilePlans({ gates: store, jobs }, enqueue, vi.fn());
+    const second = await reconcilePlans({ gates: store, jobs }, enqueue, vi.fn());
 
-    expect([first, second, enqueue.mock.calls]).toEqual([1, 0, [[gateId, 'PROJ-1']]]);
+    expect([first, second, enqueue.mock.calls]).toEqual([1, 0, [[gateId, 'PROJ-1', 'confirmed']]]);
   });
 });
 
 describe('reconcilePlans for ended gates', () => {
-  it('should end the waiting row of a plan gate that was rejected before its row was updated', async () => {
+  it('should hand a rejected plan gate whose follow-up was never written to the reject handling', async () => {
     const { store, gateId } = await pausedTicket();
     jobs = new SqliteJobLedger(':memory:');
-    jobs.recordFinished('PROJ-1', workItemRecord(makeMockWorkItem(), 'webhook'), 'done', `waiting for a person to review the plan at gate ${gateId}`);
     await store.decide(gateId, makeMockApprover(), { kind: 'reject', itemId: 'plan', reason: 'wrong approach' });
+    const onRejected = vi.fn(async () => 'ended' as const);
 
-    await reconcilePlans({ gates: store, jobs }, vi.fn());
+    await reconcilePlans({ gates: store, jobs }, vi.fn(), onRejected);
 
-    expect(jobs.list({ limit: 1 }).jobs[0]?.result).toBe(`plan rejected at gate ${gateId}; the run ended with no branch`);
+    expect(onRejected.mock.calls).toEqual([[{ id: gateId, correlationId: 'PROJ-1', state: 'rejected' }]]);
   });
 });
 
 describe('endPlanWait', () => {
-  it('should end the ticket row as finished and not delivered when its plan gate is rejected', async () => {
-    jobs = new SqliteJobLedger(':memory:');
-    const gate = { id: 'ticket-to-pr:PROJ-1:abcd1234', workflowId: 'ticket-to-pr', stepId: 'plan', correlationId: 'PROJ-1' };
-    jobs.recordFinished('PROJ-1', workItemRecord(makeMockWorkItem(), 'webhook'), 'done', `waiting for a person to review the plan at gate ${gate.id}`);
-
-    endPlanWait(jobs, gate, 'rejected');
-
-    const [row] = jobs.list({ limit: 1 }).jobs;
-    expect([row?.state, row?.result, isAwaitingReviewJob({ state: row?.state ?? '', result: row?.result })]).toEqual(['done', 'plan rejected at gate ticket-to-pr:PROJ-1:abcd1234; the run ended with no branch', false]);
-  });
-
   it('should end the ticket row when the store expires its plan gate on a later read', async () => {
     jobs = new SqliteJobLedger(':memory:');
     const ledger = jobs;
     let now = new Date('2026-12-25T09:00:00.000Z');
-    const store = new SqliteGateStore(':memory:', { now: () => now, onExpired: (gate) => endPlanWait(ledger, gate, 'expired') });
+    const store = new SqliteGateStore(':memory:', { now: () => now, onExpired: (gate) => endPlanWait(ledger, gate) });
     gates = store;
     await store.open(makeMockPlanGateInput());
     ledger.recordFinished('PROJ-1', workItemRecord(makeMockWorkItem(), 'webhook'), 'done', 'waiting for a person to review the plan at gate ticket-to-pr:PROJ-1:abcd1234');
@@ -292,14 +290,15 @@ describe('endPlanWait', () => {
     await store.listPending();
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(ledger.list({ limit: 1 }).jobs[0]?.result).toBe('plan expired at gate ticket-to-pr:PROJ-1:abcd1234; the run ended with no branch');
+    const [row] = ledger.list({ limit: 1 }).jobs;
+    expect([row?.state, row?.result]).toEqual(['failed', 'plan gate expired at gate ticket-to-pr:PROJ-1:abcd1234: no one answered in time, so the run ended with no branch']);
   });
 
   it('should leave a gate of another workflow alone', () => {
     jobs = new SqliteJobLedger(':memory:');
     jobs.recordFinished('DEF-1', workItemRecord(makeMockWorkItem({ id: 'DEF-1' }), 'webhook'), 'done', 'waiting for a person to review the plan at gate defect-responder:DEF-1:abcd1234');
 
-    endPlanWait(jobs, { id: 'defect-responder:DEF-1:abcd1234', workflowId: 'defect-responder', stepId: 'gate', correlationId: 'DEF-1' }, 'rejected');
+    endPlanWait(jobs, { id: 'defect-responder:DEF-1:abcd1234', workflowId: 'defect-responder', stepId: 'gate', correlationId: 'DEF-1' });
 
     expect(jobs.list({ limit: 1 }).jobs[0]?.result).toBe('waiting for a person to review the plan at gate defect-responder:DEF-1:abcd1234');
   });

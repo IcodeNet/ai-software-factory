@@ -239,3 +239,11 @@ describe('a job whose plan waits at its gate', () => {
     expect([visibleJobs([AWAITING], { delivered: false, showFinished: false }), deliveredLine([AWAITING])]).toEqual([{ shown: [AWAITING], hiddenFinished: 0 }, undefined]);
   });
 });
+
+describe('a job whose plan is being carried on after review', () => {
+  const RESUMING: JobSummary = { ...JOB, key: 'PROJ-10', state: 'done', lastError: undefined, result: 'plan approved at gate ticket-to-pr:PROJ-10:abcd1234; the run is going on as job plan-resume:ticket-to-pr:PROJ-10:abcd1234', planInProgress: true };
+
+  it('should read as in progress, stay in view and stay out of the finished count when the gateway marks it', () => {
+    expect([jobStateLabel(RESUMING), visibleJobs([RESUMING], { delivered: false, showFinished: false }), deliveredLine([RESUMING])]).toEqual(['In progress after plan review', { shown: [RESUMING], hiddenFinished: 0 }, undefined]);
+  });
+});

@@ -125,6 +125,20 @@ describe('the work-plan gate', () => {
 
     const result = ledger.list({ limit: 1 }).jobs[0]?.result;
     ledger.close();
-    expect([rejected.status, result]).toEqual([200, 'plan rejected at gate ticket-to-pr:PROJ-1:abcd1234; the run ended with no branch']);
+    expect([rejected.status, result]).toEqual([200, 'plan rejected at gate ticket-to-pr:PROJ-1:abcd1234 with no change requests left; the run ended with no branch and a person must take the ticket on']);
+  });
+
+  it('should read the round from the stored resume point and ignore a revision count sent in the request', async () => {
+    const ledger = new SqliteJobLedger(':memory:');
+    const app = await planGateApp(ledger, makeMockPipelineDeps(), false);
+    const input = makeMockPlanGateInput();
+    await wired().gates.open(input, { resume: { workflowId: 'ticket-to-pr', stepId: 'plan', event: { id: 'PROJ-1', kind: 'ticket', source: 'work-item', receivedAt: '2026-12-25T09:00:00.000Z', title: 'Add greet helper', body: '', links: [], fingerprint: 'work-item:PROJ-1', correlationId: 'PROJ-1', hops: 0, revision: 0, redacted: true }, previous: {}, workItem: makeMockWorkItem(), plan: { revision: 1, maxRevisions: 1, maxAttempts: 1 } } });
+
+    const rejected = await post(app, '/reject', { reason: 'still wrong', revision: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const rows = ledger.list({ limit: 10 }).jobs.map((job) => job.key);
+    ledger.close();
+    expect([rejected.status, rows]).toEqual([200, []]);
   });
 });

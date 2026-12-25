@@ -91,9 +91,10 @@ This section fills no setting. The gateway reads it into the ticket-to-pr runtim
 | --- | --- | --- | --- |
 | `workflows.ticketToPr.plan.enabled` | boolean | `false` | Runs the plan stage for new webhook tickets. |
 | `workflows.ticketToPr.plan.maxAttempts` | 1 to 3 | 1 | Planner runs per round. An answer that is not a valid work plan, or a failed agent run, uses one. |
+| `workflows.ticketToPr.plan.maxRevisions` | 0 to 2 | 1 | How many times a person may reject a plan with a reason and get a new one. Each costs a planner run. `maxAttempts × (maxRevisions + 1)` must be 6 or less. |
 | `workflows.ticketToPr.plan.gate.expiryHours` | 1 to 168 (one week) | `GATE_EXPIRY_HOURS` | Hours until the plan gate expires. |
 
-Only webhook tickets plan. Scan tickets, defect fixes, resumed runs and catalogue-routed events never do. With the stage on, the gateway refuses to start unless `GATE_APPROVE_TOKEN` is set (or no one could approve a plan) and the job ledger is on (`JOB_LEDGER_ENABLED=true`, or a confirmed plan could be lost in a restart). Each refusal ends with a Fix line. `maxRevisions` (asking for changes) is not accepted yet; it comes with build step 4, so until then a reject ends the run.
+Only webhook tickets plan. Scan tickets, defect fixes, resumed runs and catalogue-routed events never do. With the stage on, the gateway refuses to start unless `GATE_APPROVE_TOKEN` is set (or no one could approve a plan) and the job ledger is on (`JOB_LEDGER_ENABLED=true`, or a confirmed plan could be lost in a restart). Each refusal ends with a Fix line. A reject with a reason asks for a new plan while change requests are left; after that, a reject ends the run and a person takes the ticket on. An unanswered gate expires (checked every 15 minutes) and ends the run.
 
 With it on, a person approves the plan, or edits it and confirms, through the gate routes ([human gates](human-gates.md)). The confirm queues a resume job (ledger key `plan-resume:<gate id>`) that carries the ticket on from the coding step to a pull request. While a ticket's plan waits or its resume job has not finished, the same ticket sent again is answered `already_queued` and dropped.
 

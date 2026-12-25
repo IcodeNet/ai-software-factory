@@ -24,6 +24,16 @@ export interface PlanGateOptions {
   expiryHours: number;
   /** Sends "a plan waits for review"; unset sends nothing. */
   notify?: NotifyPort;
+  /** Which round of changes this gate is and how many are allowed; kept in the resume point, never read from a request. Default round 0 of 0. */
+  round?: PlanRound;
+}
+
+/** A plan gate's place in the "changes requested" loop (ADR 0130, step 4). */
+export interface PlanRound {
+  /** Change requests used before this gate; 0 for the first plan. */
+  revision: number;
+  /** How many a person may ask for, 0 to 2 (`plan.maxRevisions`). */
+  maxRevisions: number;
 }
 
 /**
@@ -34,6 +44,8 @@ export interface PlanOptions {
   /** Planner runs allowed; output that is not a valid plan uses one. 1 to 3, default 1. */
   maxAttempts?: number;
   gate?: PlanGateOptions;
+  /** A reviewer's reason for asking for changes; it reaches the planner as untrusted text (ADR 0127). */
+  feedback?: string;
 }
 
 /** The gate item type a plan is reviewed as; its gate holds the one plan, so a reviewer edits it and cannot add another. */
@@ -73,12 +85,13 @@ export function planFromPrevious(previous: Readonly<Record<string, unknown>>, lo
   return parsed.success ? parsed.data : undefined;
 }
 
-export function planPrompt(item: WorkItem, lessons: readonly Episode[]): string {
+export function planPrompt(item: WorkItem, lessons: readonly Episode[], feedback?: string): string {
   const requirements = item.acceptanceCriteria || item.description;
   const lessonLines = lessons.map((lesson) => `- ${lesson.remedy} (seen before: ${lesson.failureReason})`).join('\n');
   return [
     untrustedBlock('ticket', `Ticket ${item.id}: ${item.title}\nRequirements:\n${requirements}`),
     ...(lessons.length === 0 ? [] : ['Lessons from earlier runs in this repository:', untrustedBlock('lessons from earlier runs', lessonLines)]),
+    ...(feedback === undefined ? [] : ['A person asked for changes to the last plan:', untrustedBlock('reviewer findings', feedback)]),
     'Plan the change. Do not edit any file; a changed file ends the run.',
     'Answer with one JSON object and nothing after it:',
     '{"steps": [{"summary": "what to change", "files": ["path"]}], "risks": ["what could go wrong"]}',
@@ -104,6 +117,8 @@ export interface PlanStageContext {
   lessons: readonly Episode[];
   tier: 'low' | 'high';
   agentName: string;
+  /** The reviewer's reason when this is a revision round. */
+  feedback?: string;
   /** Where the temporary read-only checkout goes; it is removed before the step returns. */
   planPath: string;
   log: Pick<Logger, 'warn'>;
@@ -155,7 +170,7 @@ export async function runPlanStep(deps: PlanStageDeps, context: PlanStageContext
 async function planInCheckout(deps: PlanStageDeps, context: PlanStageContext, input: StepContext, createReadOnly: (workspacePath: string) => Promise<string>, readOnlyChanges: (workspacePath: string, head: string) => Promise<string[]>): Promise<EngineStepResult> {
   const persona = PLAN_PERSONA;
   const head = await createReadOnly(context.planPath);
-  const run = await deps.launchAgent({ agentName: context.agentName, taskInstruction: planPrompt(context.item, context.lessons), workspacePath: context.planPath, tier: context.tier, role: 'plan', persona, captureOutput: true, onOutput: input.heartbeat, signal: input.signal });
+  const run = await deps.launchAgent({ agentName: context.agentName, taskInstruction: planPrompt(context.item, context.lessons, context.feedback), workspacePath: context.planPath, tier: context.tier, role: 'plan', persona, captureOutput: true, onOutput: input.heartbeat, signal: input.signal });
   if (run.status === 'policy_refused') return refuse(`persona policy refused the plan run: ${run.reason}`);
   const failure = agentRunFailure(run, persona);
   if (failure?.status === 'stopped') return refuse(failure.reason);
@@ -177,6 +192,8 @@ export interface PlanGateContext {
   item: WorkItem;
   workflowId: string;
   plan: WorkPlan;
+  /** Planner attempts per round, kept for a revision round. */
+  maxAttempts: number;
   log: Pick<Logger, 'info' | 'warn'>;
 }
 
@@ -199,7 +216,7 @@ export async function openPlanGate(gate: PlanGateOptions, context: PlanGateConte
         policy: { requiredApproverRole: GATE_APPROVER_ROLE, expiresAfterHours: gate.expiryHours, requireSecondPerson: false },
         items: [{ id: 'plan', type: WORK_PLAN_TYPE, payload: context.plan, hash: '', origin: 'workflow' }],
       },
-      { resume: { workflowId, stepId: PLAN_STEP.id, event: redactWorkEvent(input.event), previous: { triage: input.previous['triage'], recall: input.previous['recall'] }, workItem } },
+      { resume: { workflowId, stepId: PLAN_STEP.id, event: redactWorkEvent(input.event), previous: { triage: input.previous['triage'], recall: input.previous['recall'] }, workItem, plan: { ...(gate.round ?? { revision: 0, maxRevisions: 0 }), maxAttempts: context.maxAttempts } } },
     );
   } catch (error) {
     return refuse(`the plan gate could not be opened: ${error instanceof Error ? error.message : 'unknown error'}`);

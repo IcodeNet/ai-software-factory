@@ -46,7 +46,8 @@ The plan stage of ticket-to-pr opens it after the planner answers with a valid w
 
 - **Approve, or edit and confirm.** An edited plan is masked like any edit, and the confirm (`/confirm` or `/approve`) is refused with `409` while any plan on the gate is not a valid work plan.
 - **No add.** A `work-plan` gate holds one plan, so an `add` decision is refused with `409` (`SINGLE_ITEM_TYPES` in `src/gate/types.ts`).
-- **Reject** ends the run for now: the ticket's job row moves to "plan rejected at gate <id>". An expired gate does the same ("plan expired …") when it is next read, because expiry is lazy. Asking for changes, which re-runs the planner, and the timed expiry sweep come with build step 4.
+- **Reject asks for changes.** A reject needs a reason. While change requests are left (`plan.maxRevisions`, kept in the resume point, never taken from the request), it queues one revision job that runs the planner again with the reason as untrusted "reviewer findings" and opens a new gate. **So one reject click starts an agent run.** At the limit a reject ends the run, and a person takes the ticket on.
+- **Expiry.** A sweep expires overdue gates at start-up and every 15 minutes. An expired plan gate writes one `run.finished` event with the fault `GATE_EXPIRED` and ends the ticket's row as failed. Nothing is quarantined.
 
 ## Explicit final confirmation by a named human
 
