@@ -190,7 +190,7 @@ export function jobStateLabel(job: Pick<JobSummary, 'state' | 'awaitingReview'>)
 
 /** What a person can do about a job that is not going to finish by itself. Other states need nothing. */
 export function nextStep(job: Pick<JobSummary, 'state' | 'recoveries' | 'awaitingReview'>): string | undefined {
-  if (job.awaitingReview === true) return 'Open the gate named above. Approve the plan, or edit it and confirm. No code is written until then.';
+  if (job.awaitingReview === true) return 'Its gate is listed under Waiting on you. Approve the plan, or edit it and confirm, with the gate calls in the Human gates guide (Docs). No code is written until then.';
   if (job.state === 'quarantined') return job.recoveries > 0 ? 'The run was cut off twice. Read the error, fix the cause, then send the ticket again.' : 'Read the error, fix the cause, then send the ticket again.';
   if (job.state === 'failed') return 'Read the error. Fix the cause and send the ticket again, or run: npm run factory -- resume --ticket <file>';
   return undefined;

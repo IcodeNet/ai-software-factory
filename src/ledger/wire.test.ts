@@ -219,6 +219,14 @@ describe('jobRebuilder', () => {
     expect(runWorkItem).toHaveBeenCalledWith(makeMockWorkItem(), 'scan');
   });
 
+  it.each([[null], ['w'.repeat(500)], [7]])('should still rebuild the job as a scan job when its origin is %j', async (origin) => {
+    const runWorkItem = vi.fn(async () => undefined);
+
+    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith({ kind: 'work-item', item: makeMockWorkItem(), origin }))?.();
+
+    expect(runWorkItem).toHaveBeenCalledWith(makeMockWorkItem(), 'scan');
+  });
+
   it('should rebuild an event job with no raw payload', async () => {
     const runEvent = vi.fn(async () => undefined);
     const job = jobRebuilder({ runWorkItem: vi.fn(), runEvent })(rowWith(eventRecord(makeMockWorkEvent()).payload));

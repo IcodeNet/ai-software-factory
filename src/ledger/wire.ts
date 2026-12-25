@@ -13,11 +13,11 @@ export const LEGACY_WEBHOOK_SOURCE = 'jira-or-ado';
 
 const workItemSchema = z.object({ id: z.string(), title: z.string(), description: z.string(), acceptanceCriteria: z.string(), origin: z.string().max(2000).optional() });
 
-/** Where a ticket job came from. A plan stage runs only for `webhook`; an old row without the field counts as `scan`. */
+/** Where a ticket job came from. A plan stage runs only for `webhook`; any other stored value, or none, counts as `scan`, and never stops the row from being recovered. */
 export type WorkItemOrigin = 'webhook' | 'scan';
 
 const payloadSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('work-item'), item: workItemSchema, origin: z.string().max(20).optional() }),
+  z.object({ kind: z.literal('work-item'), item: workItemSchema, origin: z.unknown().optional() }),
   z.object({ kind: z.literal('event'), event: workEventSchema.omit({ raw: true }).extend({ labels: z.array(z.string()).optional() }) }),
 ]);
 

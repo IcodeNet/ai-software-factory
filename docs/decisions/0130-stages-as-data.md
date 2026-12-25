@@ -153,6 +153,12 @@ Each step is one pull request of less than about 600 changed lines, with its tes
 
 The tests are in `src/workflows/plan-stage.test.ts`, `src/gateway/edges-plan-gate.test.ts`, `src/definition/plan-section.test.ts`, `src/ledger/wire.test.ts`, `src/gateway/job-result.test.ts`, `src/metrics/summary.test.ts`, `src/gateway/index.test.ts`, `ui/src/jobs.test.ts` and one browser check in `scripts/ui-check.ts`. The event-sequence test and the golden replay are unchanged.
 
+**Moved to step 3b by the review of 3a.** Step 3b must also do these, or the stage stays off:
+
+- **Check the confirmed plan again on resume.** `planFromPrevious` drops a plan it cannot read and goes on without one, so the resume must refuse a confirmed plan that is not a valid work plan instead (or the store must check it inside the confirm transaction). The `beforeConfirm` check in 3a is not enough on its own, because it runs outside that transaction.
+- **One gate per ticket after a recovery.** Ledger recovery can run a webhook job again after its gate was saved but before the job was marked done. Gate ids end in a random part, so the second run would open a second gate, and the submit duplicate drop does not cover recovery. 3b must reuse the open `work-plan` gate for that ticket (by `correlationId`), or give the gate an id fixed by the ticket.
+- **Clear "waiting for plan review".** `GET /jobs` marks a job `awaitingReview` from its result line alone, so the mark stays after the gate closes, and the ticket's last ledger row is never counted as finished. 3b (for a confirm) and step 4 (for a reject or an expiry) must clear it, for example when the resume or revision job writes the ticket's next row.
+
 The stage can first be switched on in `factory.json` with step 3b, so it never runs without its gate and its resume. Until step 4, `maxRevisions` is fixed at 0: a reject stops the run.
 
 ## Phase 2: the general blueprint, when a second optional stage exists

@@ -775,7 +775,7 @@ async function main(): Promise<void> {
       await open.eval("location.hash='#/dashboard'");
       await open.waitFor("!!document.querySelector('.dashboard tbody') && document.querySelector('.dashboard tbody').innerText.includes('PLAN-1')", 15000);
       const row = await open.eval<{ state: string; next: string }>("(()=>{const r=[...document.querySelectorAll('.dashboard tbody tr')].find(t=>t.innerText.includes('PLAN-1')); const n=r.querySelector('p.count'); return {state:r.children[1].innerText.trim(), next:n?n.innerText:''}})()");
-      return equal(row, { state: 'Waiting for plan review', next: 'Open the gate named above. Approve the plan, or edit it and confirm. No code is written until then.' });
+      return equal(row, { state: 'Waiting for plan review', next: 'Its gate is listed under Waiting on you. Approve the plan, or edit it and confirm, with the gate calls in the Human gates guide (Docs). No code is written until then.' });
     });
 
     await check('phone width (390 px): no screen scrolls sideways', async () => {

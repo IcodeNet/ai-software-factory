@@ -232,7 +232,7 @@ describe('a job whose plan waits at its gate', () => {
   });
 
   it('should tell the person to approve or edit the plan when the gateway marks it awaiting review', () => {
-    expect(nextStep(AWAITING)).toBe('Open the gate named above. Approve the plan, or edit it and confirm. No code is written until then.');
+    expect(nextStep(AWAITING)).toBe('Its gate is listed under Waiting on you. Approve the plan, or edit it and confirm, with the gate calls in the Human gates guide (Docs). No code is written until then.');
   });
 
   it('should stay in view with the waiting jobs and out of the finished count when nothing is picked', () => {
