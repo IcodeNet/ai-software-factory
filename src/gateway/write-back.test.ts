@@ -227,6 +227,14 @@ describe('buildWriteBacks', () => {
     expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1].body))).toMatchObject({ channel: 'C0WIDGETS1', thread_ts: '1792659500.000100', text: 'Update from the software factory:\n\nResult: no changes were needed.' });
   });
 
+  it('should never send a chat ticket to the tracker when no chat reply is set', async () => {
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+
+    await buildWriteBacks({ TICKET_WRITE_BACK: 'on', TICKET_ADAPTER: 'stdout' }, makeTicket(comment), makeMockLogger()).event?.(CHAT_EVENT, NO_CHANGES);
+
+    expect(comment).not.toHaveBeenCalled();
+  });
+
   it('should post nothing when the chat ticket link names another host', async () => {
     const fetchImpl = vi.fn(async () => new Response('{"ok":true}'));
     vi.stubGlobal('fetch', fetchImpl);

@@ -21,16 +21,24 @@ export interface SourceSettings {
   SOURCE_SECRETS: Partial<Record<SourceId, string>>;
   SOURCE_DROP_DIR: string;
   SOURCE_PROJECTS: string[];
+  CHAT_ALLOWED_WORKSPACES: string[];
 }
 
+/** Chat sources reply in their own thread, so the tracker write-back never takes their tickets. */
+export const CHAT_SOURCE_IDS: readonly string[] = [SLACK_ID];
+
 export function buildSource(id: SourceId, settings: SourceSettings, logger: Logger): SourcePort {
+  if (id === SLACK_ID) {
+    const own = settings.SOURCE_SECRETS[SLACK_ID];
+    if (own === undefined) throw new Error('the slack source needs its own SOURCE_SECRETS entry');
+    return createSlackSource({ secret: own, workspaces: settings.CHAT_ALLOWED_WORKSPACES, logger });
+  }
   const secret = settings.SOURCE_SECRETS[id] ?? settings.WEBHOOK_SECRET;
   if (id === GENERIC_JSON_ID) return createGenericJsonSource({ secret });
   if (id === FILE_SOURCE_ID) return createFileSource({ dir: settings.SOURCE_DROP_DIR, projects: settings.SOURCE_PROJECTS, logger });
   if (id === GITHUB_ISSUES_ID) return createGithubIssuesSource({ secret });
   if (id === SENTRY_ID) return createSentrySource({ secret });
   if (id === INCIDENT_IO_ID) return createIncidentIoSource({ secret });
-  if (id === SLACK_ID) return createSlackSource({ secret });
   if (id === JIRA_ID) return createJiraSource({ secret });
   if (id === AZURE_DEVOPS_BOARDS_ID) return createAzureDevOpsBoardsSource({ secret });
   throw new Error(`no source adapter for ${String(id satisfies never)}`);

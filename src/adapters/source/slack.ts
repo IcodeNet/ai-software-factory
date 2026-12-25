@@ -5,11 +5,12 @@
  * - `url_verification`: https://api.slack.com/events/url_verification; `app_mention`: https://api.slack.com/events/app_mention
  * - Reply: https://api.slack.com/methods/chat.postMessage
  * Signed content is `v0:<X-Slack-Request-Timestamp>:<raw body>`, hex HMAC-SHA256 keyed with the signing secret, sent as
- * `v0=<hex>` in `X-Slack-Signature`. Fields read: `type`, `challenge`, `event_id`, `team_id`, `authorizations[].user_id`,
+ * `v0=<hex>` in `X-Slack-Signature`. Fields read: `type`, `challenge`, `event_id`, `team_id`, `authorizations[].user_id` and `is_bot`,
  * `event.type`, `event.user`, `event.bot_id`, `event.subtype`, `event.text`, `event.channel`, `event.ts`, `event.thread_ts`.
  */
 import { z } from 'zod';
 import { describeCallFailure, type FetchLike } from '../../lib/http';
+import type { Logger } from '../../logging/logger';
 import { secretsMatch } from '../../lib/secret-compare';
 import type { InboundRequest, LabelledWorkEvent, SourcePort } from '../../ports/source';
 import { SourceAuthError, SourcePayloadError } from '../../ports/source';
@@ -41,16 +42,23 @@ const mentionSchema = z.looseObject({
   thread_ts: z.string().regex(TS).optional(),
 });
 
+const EVENT_ID = /^[A-Za-z0-9]{1,64}$/;
+export const WORKSPACE_ID = /^[TE][A-Z0-9]{2,30}$/;
+
+/** Read only for a callback that carries an `app_mention`; a bad id there is a 400, not a silent skip. */
 const callbackSchema = z.looseObject({
-  type: z.literal('event_callback'),
-  event_id: z.string().regex(/^[A-Za-z0-9]{1,64}$/),
-  team_id: z.string().max(40),
-  authorizations: z.array(z.looseObject({ user_id: z.string().max(40) })).default([]),
-  event: z.looseObject({ type: z.string() }),
+  event_id: z.string().regex(EVENT_ID),
+  team_id: z.string().regex(WORKSPACE_ID),
+  authorizations: z.array(z.looseObject({ user_id: z.string().max(40), is_bot: z.boolean().optional() })).default([]),
 });
+
+const envelopeSchema = z.looseObject({ type: z.string(), event: z.looseObject({ type: z.string() }).optional() });
 
 export interface SlackSourceOptions {
   secret: string;
+  /** Workspace (team) ids allowed to start work; an event from any other is ignored and logged. */
+  workspaces: readonly string[];
+  logger: Logger;
   now?: () => Date;
 }
 
@@ -64,9 +72,9 @@ function verify(request: InboundRequest, secret: string, now: () => Date): void 
   if (!secretsMatch(signature.trim().toLowerCase(), expected)) throw new SourceAuthError(SLACK_ID, 'X-Slack-Signature does not match');
 }
 
-/** `<@U123>` and `<@U123|name>` are the mention itself, not the work asked for. */
-function withoutMentions(text: string): string {
-  return text.replace(/<@[A-Z0-9]+(\|[^>]*)?>/g, '').trim();
+/** `<@BOT>` and `<@BOT|name>` for the app's own user are the request itself; mentions of people are kept. */
+function withoutOwnMentions(text: string, ownUsers: ReadonlySet<string>): string {
+  return text.replace(/<@([A-Z0-9]+)(\|[^>]*)?>/g, (mention, user: string) => (ownUsers.has(user) ? '' : mention)).replace(/[ \t]{2,}/g, ' ').trim();
 }
 
 export function createSlackSource(options: SlackSourceOptions): SourcePort {
@@ -79,22 +87,28 @@ export function createSlackSource(options: SlackSourceOptions): SourcePort {
       return body.success ? { challenge: body.data.challenge } : undefined;
     },
     deliveryId: (request) => {
-      const body = z.looseObject({ event_id: z.string().regex(/^[A-Za-z0-9]{1,64}$/) }).safeParse(parseJsonBody(SLACK_ID, request));
+      const body = z.looseObject({ event_id: z.string().regex(EVENT_ID) }).safeParse(parseJsonBody(SLACK_ID, request));
       return body.success ? body.data.event_id : undefined;
     },
     handleWebhook: async (request): Promise<LabelledWorkEvent[]> => {
       verify(request, options.secret, now);
       const body = parseJsonBody(SLACK_ID, request);
+      const outer = envelopeSchema.safeParse(body);
+      if (!outer.success || outer.data.type !== 'event_callback' || outer.data.event?.type !== 'app_mention') return [];
       const envelope = callbackSchema.safeParse(body);
-      if (!envelope.success) return [];
-      if (envelope.data.event.type !== 'app_mention') return [];
-      const parsed = mentionSchema.safeParse(envelope.data.event);
+      if (!envelope.success) throw new SourcePayloadError(SLACK_ID, zodIssues(envelope.error));
+      if (!options.workspaces.includes(envelope.data.team_id)) {
+        // Ignored with a 2xx: a refusal would make Slack retry, and repeated failures can pause the app's events for every workspace.
+        options.logger.warn({ source: SLACK_ID, teamId: envelope.data.team_id, fix: 'add the id to CHAT_ALLOWED_WORKSPACES if this workspace may start work' }, 'chat event ignored: the workspace is not in CHAT_ALLOWED_WORKSPACES');
+        return [];
+      }
+      const parsed = mentionSchema.safeParse(outer.data.event);
       if (!parsed.success) throw new SourcePayloadError(SLACK_ID, zodIssues(parsed.error));
       const mention = parsed.data;
-      const ownUsers = new Set(envelope.data.authorizations.map((entry) => entry.user_id));
-      // Loop guard: a bot's post, an edit or a message from the app's own user never starts work.
+      const ownUsers = new Set(envelope.data.authorizations.filter((entry) => entry.is_bot === true).map((entry) => entry.user_id));
+      // Loop guard: a bot's post, an edit or a message from the app's own bot user never starts work.
       if (mention.bot_id !== undefined || mention.subtype !== undefined || mention.user === undefined || ownUsers.has(mention.user)) return [];
-      const text = withoutMentions(mention.text);
+      const text = withoutOwnMentions(mention.text, ownUsers);
       if (text === '') return [];
       const thread = mention.thread_ts ?? mention.ts;
       const threadKey = `${mention.channel}:${thread}`;

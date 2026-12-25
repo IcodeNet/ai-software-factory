@@ -47,7 +47,7 @@ export function makeMockSlackMention(event: Record<string, unknown> = {}): Recor
     type: 'event_callback',
     team_id: 'T0ACME001',
     event_id: 'Ev0SAMPLE0001',
-    authorizations: [{ user_id: 'U0BOT0001' }],
+    authorizations: [{ user_id: 'U0BOT0001', is_bot: true }],
     event: { type: 'app_mention', user: 'U0PERSON01', text: '<@U0BOT0001> Add a greet helper\nIt should say hello.', channel: 'C0WIDGETS1', ts: '1792659500.000100', ...event },
   };
 }

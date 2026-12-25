@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { makeMockLogger } from '../../logging/__mocks__/makeMockLogger.mock';
 import { createSlackSource, createSlackThreadReply, slackThreadRefOf } from './slack';
 import { makeMockInboundRequest, makeMockSlackMention, makeMockSlackSignedRequest, MOCK_NOW } from './__mocks__/makeMockInboundRequest.mock';
 
-const source = createSlackSource({ secret: 'test-source-signing-secret', now: () => MOCK_NOW });
+const source = createSlackSource({ secret: 'test-source-signing-secret', workspaces: ['T0ACME001'], logger: makeMockLogger(), now: () => MOCK_NOW });
 
 function fakeFetch(answer: unknown, status = 200) {
   const calls: Array<{ url: string; init: RequestInit }> = [];
@@ -77,6 +78,39 @@ describe('slack source', () => {
 
   it('should ignore the mention when it holds no words besides the mention', async () => {
     expect(await source.handleWebhook(makeMockSlackSignedRequest(makeMockSlackMention({ text: '<@U0BOT0001>' })))).toEqual([]);
+  });
+
+  it('should ignore the mention and log the workspace when it comes from a workspace not on the list', async () => {
+    const logger = makeMockLogger();
+    const warn = vi.spyOn(logger, 'warn');
+    const guarded = createSlackSource({ secret: 'test-source-signing-secret', workspaces: ['T0ACME001'], logger, now: () => MOCK_NOW });
+
+    expect(await guarded.handleWebhook(makeMockSlackSignedRequest({ ...makeMockSlackMention(), team_id: 'TOTHER' }))).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ teamId: 'TOTHER' }), 'chat event ignored: the workspace is not in CHAT_ALLOWED_WORKSPACES');
+  });
+
+  it('should throw SourcePayloadError when a mention callback has no event_id', async () => {
+    await expect(source.handleWebhook(makeMockSlackSignedRequest({ ...makeMockSlackMention(), event_id: undefined }))).rejects.toThrow('could not read the payload');
+  });
+
+  it('should throw SourcePayloadError when a mention callback has a badly shaped team_id', async () => {
+    await expect(source.handleWebhook(makeMockSlackSignedRequest({ ...makeMockSlackMention(), team_id: 'not a team' }))).rejects.toThrow('could not read the payload');
+  });
+
+  it('should ignore a signed envelope of a type it does not handle', async () => {
+    expect(await source.handleWebhook(makeMockSlackSignedRequest({ type: 'app_rate_limited', team_id: 'T0ACME001' }))).toEqual([]);
+  });
+
+  it('should keep mentions of people and remove only the app own bot user', async () => {
+    const [event] = await source.handleWebhook(makeMockSlackSignedRequest(makeMockSlackMention({ text: '<@U0BOT0001> Ask <@U0PERSON02> to review' })));
+
+    expect(event?.body).toBe('Ask <@U0PERSON02> to review');
+  });
+
+  it('should start work when the sender is an authorized user that is not a bot', async () => {
+    const callback = { ...makeMockSlackMention(), authorizations: [{ user_id: 'U0BOT0001', is_bot: true }, { user_id: 'U0PERSON01', is_bot: false }] };
+
+    expect(await source.handleWebhook(makeMockSlackSignedRequest(callback))).toHaveLength(1);
   });
 
   it('should read the event_id as the delivery id when the body carries one', () => {

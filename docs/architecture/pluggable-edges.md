@@ -65,7 +65,7 @@ Mapping notes:
 
 - `sentry`: `level` maps `fatal→critical`, `error→high`, `warning→medium`, `info`/`debug→info`. The fingerprint is the issue id, so every event of one issue dedupes together.
 - `incident-io`: severity names are set per organisation, so they become a `severity:<name>` label and are never mapped onto our scale. Private incidents send only an id, so they are ignored.
-- `slack`: only `app_mention` starts work. The message text, without the mention, is the ticket body (untrusted text, ADR 0127). A bot's post, an edited message and the app's own user are ignored, so the reply never starts a new run.
+- `slack`: only `app_mention` from a workspace in `CHAT_ALLOWED_WORKSPACES` starts work; listing it also needs its own `SOURCE_SECRETS` entry and `DELIVERY_ID_TTL_MINUTES` above 0. The message text, without the mention of the app, is the ticket body (untrusted text, ADR 0127). A bot's post, an edited message and the app's own user are ignored, so the reply never starts a new run.
 - `jira`, `azure-devops-boards`: a tracker type of `Bug` or `Defect` gives `kind: defect`, anything else `kind: ticket`.
 
 ## Routing rules

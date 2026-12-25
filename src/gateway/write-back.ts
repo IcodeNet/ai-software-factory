@@ -1,4 +1,4 @@
-import { buildChatReply } from '../adapters/source';
+import { buildChatReply, CHAT_SOURCE_IDS } from '../adapters/source';
 import type { SourceId } from '../adapters/source';
 import { mismatchedEventHost, mismatchedWorkItemHost, originTicketRef, originWorkItemRef, trackerUrlOf, type TicketAdapterId } from '../adapters/ticket';
 import { redactText } from '../events/redact';
@@ -76,7 +76,7 @@ export interface WriteBackSettings {
   CHAT_REPLY_TOKEN?: string;
 }
 
-/** A chat ticket goes only to its thread: the tracker write-back skips any event the chat reply claims. */
+/** A chat ticket goes only to its thread: the tracker write-back skips every chat source's event, reply or not. */
 function both<T extends JobInput>(first: WriteBack<T>, second: WriteBack<T> | undefined): WriteBack<T> {
   return second === undefined ? first : async (input, outcome) => {
     await first(input, outcome);
@@ -92,7 +92,7 @@ export function buildWriteBacks(settings: WriteBackSettings, ticket: TicketPort,
   const chat = buildChatReply(settings);
   const chatWriteBack = chat === undefined ? undefined : createWriteBack<LabelledWorkEvent>({ ticket: chat.port, logger, refFor: chat.refFor });
   return {
-    event: both(createWriteBack<LabelledWorkEvent>({ ticket, logger, refFor: (event) => (chat?.refFor(event) === undefined ? originTicketRef(adapter, event, trackerUrl) : undefined), mismatchedHost: (event) => mismatchedEventHost(adapter, event, trackerUrl) }), chatWriteBack),
+    event: both(createWriteBack<LabelledWorkEvent>({ ticket, logger, refFor: (event) => (CHAT_SOURCE_IDS.includes(event.source) ? undefined : originTicketRef(adapter, event, trackerUrl)), mismatchedHost: (event) => mismatchedEventHost(adapter, event, trackerUrl) }), chatWriteBack),
     workItem: createWriteBack<WorkItem>({ ticket, logger, refFor: (item) => originWorkItemRef(adapter, item, trackerUrl), mismatchedHost: (item) => mismatchedWorkItemHost(adapter, item, trackerUrl) }),
   };
 }

@@ -129,6 +129,8 @@ const edgesSchema = {
   TICKET_WRITE_BACK: z.enum(['off', 'on']).default('off'),
   /** Bot token for posting a chat ticket's result in its thread; only read when TICKET_WRITE_BACK is on and a chat source is listed. */
   CHAT_REPLY_TOKEN: optionalSecret,
+  /** Workspace (team) ids whose chat messages may start work; required when the slack source is listed. */
+  CHAT_ALLOWED_WORKSPACES: csv('').pipe(z.array(z.string().regex(/^[TE][A-Z0-9]{2,30}$/, 'each entry must be a workspace id such as T0ACME001'))),
   NOTIFY_ADAPTER: z.enum(NOTIFY_ADAPTER_IDS).default('file'),
   NOTIFY_DIR: z.string().min(1).default('./data/notices'),
   /** Defect notices only when the diagnosis is confident enough to act on (DEFECT_FIX_CONFIDENCE). */
@@ -515,6 +517,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const operatorToken = result.data.AEEP_OPERATOR_TOKEN;
   if (operatorToken !== undefined && (operatorToken === result.data.WEBHOOK_SECRET || operatorToken === result.data.EVENTS_READ_TOKEN || operatorToken === gateToken))
     issues.push('AEEP_OPERATOR_TOKEN must differ from WEBHOOK_SECRET, EVENTS_READ_TOKEN and GATE_APPROVE_TOKEN');
+  if (result.data.SOURCE_ADAPTERS.includes('slack')) {
+    if (result.data.SOURCE_SECRETS.slack === undefined) issues.push('SOURCE_SECRETS needs a "slack" entry (the app\'s signing secret) when SOURCE_ADAPTERS includes slack; WEBHOOK_SECRET is never used for it. Fix: export SOURCE_SECRETS=\'{"slack":"<signing secret>"}\' in the shell that starts the gateway');
+    if (result.data.CHAT_ALLOWED_WORKSPACES.length === 0) issues.push('CHAT_ALLOWED_WORKSPACES is required when SOURCE_ADAPTERS includes slack. Fix: npm run factory -- config set CHAT_ALLOWED_WORKSPACES=<workspace id>');
+    if (result.data.DELIVERY_ID_TTL_MINUTES === 0) issues.push('DELIVERY_ID_TTL_MINUTES must be above 0 when SOURCE_ADAPTERS includes slack, so a resent message does not run again. Fix: npm run factory -- config set DELIVERY_ID_TTL_MINUTES=60');
+  }
   const ticketAdapter = result.data.TICKET_ADAPTER;
   if (TOKEN_TICKET_ADAPTERS.includes(ticketAdapter) && !result.data.TICKET_TOKEN) issues.push(`TICKET_TOKEN is required when TICKET_ADAPTER=${ticketAdapter}`);
   const ticketAddress = result.data.TICKET_URL ?? (ticketAdapter === 'azure-devops-boards' ? result.data.VCS_ORG_URL : undefined);
