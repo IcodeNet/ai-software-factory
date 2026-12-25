@@ -84,8 +84,6 @@ describe('the plan stage', () => {
     expect(JSON.parse(planSnippet({ maxAttempts: 1, maxRevisions: 1, expiryHours: null }))).toEqual({ workflows: { ticketToPr: { plan: { enabled: true, maxAttempts: 1, maxRevisions: 1 } } } });
   });
 
-
-
   it('should read the change requests and the gate expiry when factory.json turns it on', () => {
     expect(stagesFrom([], ON).find((stage) => stage.id === 'plan')?.control).toMatchObject({ kind: 'plan', on: true, summary: 'on: at most 2 change requests, gate expires after 48 hours', maxRevisions: 2 });
   });

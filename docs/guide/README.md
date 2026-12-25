@@ -18,6 +18,7 @@ A test (`npm run docs:guide-check`) runs in CI and before every push. It fails i
 - [Cost: what each run costs, and a spending limit](cost.md)
 - [Stop, steer and pause: control a ticket while it runs](stop-steer-pause.md)
 - [Human gates: a person says yes before the factory goes on](human-gates.md)
+- [Plan review: a person approves the plan before any code is written](plan-review.md)
 - [The defect responder: a bug report in, a cited diagnosis out](defect-responder.md)
 - [Routing and chaining: which workflow handles each event](routing.md)
 - [Scans: the factory looks for work by itself](scans.md)

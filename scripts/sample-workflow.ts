@@ -3,6 +3,10 @@
  * the scripted runner, a throwaway git repo and VCS_PROVIDER=none. The shipped personas are loaded and checked,
  * and two pipeline hooks run: one that annotates and one fail-closed path guard. The first agent attempt is wrong
  * on purpose, so the run shows verify -> heal -> review -> lesson -> branch.
+ *
+ * `--plan` runs the plan gate instead (ADR 0130): plan -> gate -> approve -> implement -> branch. `--plan --reject`
+ * first rejects the plan with a reason, so the planner runs a second round before the approve. The scripted runner
+ * cannot be held to a tool list, so a stand-in planner answers the plan step with a fixed plan; everything else is real.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,7 +21,17 @@ import { createLogger } from '../src/logging/logger';
 import { defaultPersonasDir, loadPersonas } from '../src/personas/loader';
 import type { Hook } from '../src/ports/hook';
 import { runWorkflow } from '../src/workflows/engine';
-import { createTicketToPrRuntime, toTicketOutcome, workEventFromItem } from '../src/workflows/ticket-to-pr';
+import { createTicketToPrRuntime, toTicketOutcome, workEventFromItem, type PipelineDeps } from '../src/workflows/ticket-to-pr';
+import { SqliteGateStore } from '../src/gate/sqlite-gate-store';
+import { walkPlanGate } from '../src/workflows/plan-walkthrough';
+import type { AgentRunnerPort } from '../src/ports/agent-runner';
+
+const STAND_IN_PLAN = '{"steps": [{"summary": "Make greet(name) return Hello, <name>!", "files": ["greet.js"]}], "risks": ["check.js expects the exact punctuation"]}';
+
+/** Only the plan step is answered here; every other agent run goes to the scripted runner. */
+function withStandInPlanner(launchAgent: AgentRunnerPort): AgentRunnerPort {
+  return async (request) => (request.role === 'plan' ? { status: 'ok', output: STAND_IN_PLAN } : launchAgent(request));
+}
 
 const CHECK_JS = `const assert = require('node:assert');
 const { greet } = require('./greet');
@@ -95,6 +109,19 @@ async function main(): Promise<void> {
     acceptanceCriteria: "greet('Ada') returns 'Hello, Ada!' and check.js passes",
   };
 
+  if (process.argv.includes('--plan')) {
+    const deps: PipelineDeps = { ...pipelineDeps, hooks, personas, launchAgent: withStandInPlanner(pipelineDeps.launchAgent) };
+    const gates = new SqliteGateStore(path.join(root, 'memory.db'));
+    const walk = await walkPlanGate(item, { pipeline: deps, gates }, process.argv.includes('--reject'));
+    gates.close();
+    memory.close();
+    for (const step of walk.steps) console.log('plan gate:', step);
+    console.log('outcome:', JSON.stringify(walk.outcome));
+    console.log('branches on origin:', git(originPath, 'branch', '--list').trim().split('\n').map((line) => line.trim()));
+    console.log('temp folder:', root);
+    if (walk.outcome.status !== 'branch_pushed') process.exitCode = 1;
+    return;
+  }
   const { runtime, triageResult } = createTicketToPrRuntime(item, { ...pipelineDeps, hooks, personas });
   const result = await runWorkflow(runtime, workEventFromItem(item), { logger, hooks, personas });
   const outcome = toTicketOutcome(item, result, triageResult()?.needsHuman ?? false);
