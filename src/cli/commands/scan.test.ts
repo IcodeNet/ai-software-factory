@@ -10,7 +10,7 @@ const ENV = { SCAN_ADAPTERS: 'command', SCAN_COMMAND: 'node scan.js' };
 
 function wiring(results: RunResult[]): { wire: ScanWirer; closed: () => number } {
   let closes = 0;
-  const scans: ScanWiring = { start: () => undefined, runNow: async () => results, store: new ScanRunStore(':memory:'), close: () => void (closes += 1) };
+  const scans: ScanWiring = { start: () => undefined, runNow: async () => results, store: new ScanRunStore(':memory:'), isRunning: () => false, close: () => void (closes += 1) };
   return { wire: () => scans, closed: () => closes };
 }
 

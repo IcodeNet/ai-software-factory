@@ -113,4 +113,14 @@ describe('wireScans shared tick', () => {
     expect(everyTick).not.toHaveBeenCalled();
     scans.close();
   });
+
+  it('should report a scan as running while runNow is going and not after it ends', async () => {
+    const scans = wireScans(setup({ SCAN_ADAPTERS: 'agent' }), { info: vi.fn(), warn: vi.fn() }, { runAgent: async () => AGENT_RUN_OK });
+    const before = scans.isRunning();
+    const running = scans.runNow();
+    const during = scans.isRunning();
+    await running;
+    expect([before, during, scans.isRunning()]).toEqual([false, true, false]);
+    scans.close();
+  });
 });

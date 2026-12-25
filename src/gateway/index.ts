@@ -47,7 +47,7 @@ import path from 'node:path';
 import { improveProposeCommand } from '../cli/commands/improve';
 import { resolveEnvFilePath } from '../cli/env-file';
 import { buildNotifyAdapter } from '../adapters/notify';
-import { startImproveTimer } from '../improve/timer';
+import { openLedgerJobs, startImproveTimer } from '../improve/timer';
 import { scoringFor } from '../scorers/sink';
 
 /** Builds every dependency from config. Shared by the server and the offline sample run. */
@@ -199,6 +199,8 @@ function main(): void {
       run: (openPr) => improveProposeCommand({ cwd: process.cwd(), env: settingsWithoutDefinition, envFile: resolveEnvFilePath(undefined, settingsWithoutDefinition, process.cwd()) }, { openPr, database: path.resolve(config.SQLITE_DB_PATH) }),
       notify: buildNotifyAdapter(config),
       logger,
+      // Read only before a run that opens a pull request; a ledger read that throws skips that run (ADR 0135, second amendment).
+      workInProgress: () => ({ queued: queue.size, ledgerOpen: openLedgerJobs(durability.ledger), scanRunning: scans.isRunning() }),
     },
   );
   const server = app.listen(config.PORT, () => {

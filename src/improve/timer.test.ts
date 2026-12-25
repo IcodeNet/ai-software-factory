@@ -3,9 +3,13 @@ import type { ImproveData } from '../cli/commands/improve';
 import type { CommandResult } from '../cli/types';
 import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
 import type { NotifyPort } from '../ports/notify';
-import { createImproveTick, startImproveTimer } from './timer';
+import { SqliteJobLedger } from '../ledger/job-ledger';
+import { createImproveTick, openLedgerJobs, startImproveTimer, type WorkInProgress } from './timer';
 
 const HOUR_MS = 3_600_000;
+const IDLE: WorkInProgress = { queued: 0, ledgerOpen: 0, scanRunning: false };
+const BUSY: WorkInProgress = { queued: 1, ledgerOpen: 1, scanRunning: false };
+const idle = (): WorkInProgress => IDLE;
 
 function report(overrides: { changes?: boolean; pullRequest?: string; alreadyProposed?: boolean; problems?: string[] } = {}): CommandResult<ImproveData> {
   const changes = overrides.changes ?? true;
@@ -41,7 +45,7 @@ describe('createImproveTick', () => {
     const notify = fakeNotify();
     const logger = makeMockLogger();
     const info = vi.spyOn(logger, 'info');
-    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve(report()), notify, logger });
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve(report()), notify, logger, workInProgress: idle });
 
     await tick();
 
@@ -67,7 +71,7 @@ describe('createImproveTick', () => {
 
   it('should not send the notice again when the same proposal comes on the next tick', async () => {
     const notify = fakeNotify();
-    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve(report()), notify, logger: makeMockLogger() });
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve(report()), notify, logger: makeMockLogger(), workInProgress: idle });
 
     await tick();
     await tick();
@@ -78,7 +82,7 @@ describe('createImproveTick', () => {
   it('should announce the proposal again when it went away and came back', async () => {
     const notify = fakeNotify();
     const results = [report(), report({ changes: false }), report()];
-    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve(results.shift() ?? report()), notify, logger: makeMockLogger() });
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve(results.shift() ?? report()), notify, logger: makeMockLogger(), workInProgress: idle });
 
     await tick();
     await tick();
@@ -90,7 +94,7 @@ describe('createImproveTick', () => {
   it('should pass openPr and name the pull request in the notice when the setting opens one', async () => {
     const notify = fakeNotify();
     const run = vi.fn(() => Promise.resolve(report({ pullRequest: 'https://example.test/acme/widgets/pull/7' })));
-    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run, notify, logger: makeMockLogger() });
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run, notify, logger: makeMockLogger(), workInProgress: idle });
 
     await tick();
 
@@ -100,7 +104,7 @@ describe('createImproveTick', () => {
 
   it('should send no notice when the proposal is already waiting in an open pull request', async () => {
     const notify = fakeNotify();
-    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(report({ pullRequest: '42', alreadyProposed: true })), notify, logger: makeMockLogger() });
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(report({ pullRequest: '42', alreadyProposed: true })), notify, logger: makeMockLogger(), workInProgress: idle });
 
     await tick();
 
@@ -111,7 +115,7 @@ describe('createImproveTick', () => {
     const notify = fakeNotify();
     const logger = makeMockLogger();
     const warn = vi.spyOn(logger, 'warn');
-    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(report({ problems: ['--open-pr needs a code host to open the pull request on; VCS_PROVIDER is none'] })), notify, logger });
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(report({ problems: ['--open-pr needs a code host to open the pull request on; VCS_PROVIDER is none'] })), notify, logger, workInProgress: idle });
 
     await tick();
 
@@ -125,7 +129,7 @@ describe('createImproveTick', () => {
   it('should skip a tick when the last run is still going', async () => {
     let finish: (value: CommandResult<ImproveData>) => void = () => undefined;
     const run = vi.fn(() => new Promise<CommandResult<ImproveData>>((resolve) => (finish = resolve)));
-    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run, notify: fakeNotify(), logger: makeMockLogger() });
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run, notify: fakeNotify(), logger: makeMockLogger(), workInProgress: idle });
 
     const first = tick();
     await tick();
@@ -133,6 +137,98 @@ describe('createImproveTick', () => {
     await first;
 
     expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('createImproveTick queue-idle guard', () => {
+  it('should open the pull request when no ticket or scan is queued or running', async () => {
+    const run = vi.fn(() => Promise.resolve(report({ pullRequest: '42' })));
+    const workInProgress = vi.fn(idle);
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run, notify: fakeNotify(), logger: makeMockLogger(), workInProgress });
+
+    await tick();
+
+    expect([workInProgress.mock.calls.length, run.mock.calls]).toEqual([1, [[true]]]);
+  });
+
+  it('should skip the tick with a log line and try again next tick when a ticket is queued or running', async () => {
+    const run = vi.fn(() => Promise.resolve(report({ pullRequest: '42' })));
+    const states = [BUSY, IDLE];
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run, notify: fakeNotify(), logger, workInProgress: () => states.shift() ?? IDLE });
+
+    await tick();
+    const runsAfterBusyTick = run.mock.calls.length;
+    await tick();
+
+    expect(info).toHaveBeenCalledWith({ queued: 1, ledgerOpen: 1, scanRunning: false }, 'timed improvement report skipped: tickets or a scan are queued or running; trying again next tick');
+    expect([runsAfterBusyTick, run.mock.calls.length]).toEqual([0, 1]);
+  });
+
+  it('should skip the tick when a scan is running and nothing is queued', async () => {
+    const run = vi.fn(() => Promise.resolve(report({ pullRequest: '42' })));
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run, notify: fakeNotify(), logger: makeMockLogger(), workInProgress: () => ({ queued: 0, ledgerOpen: 0, scanRunning: true }) });
+
+    await tick();
+
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('should skip the tick and log at warn when the queue state cannot be read', async () => {
+    const run = vi.fn(() => Promise.resolve(report({ pullRequest: '42' })));
+    const notify = fakeNotify();
+    const logger = makeMockLogger();
+    const warn = vi.spyOn(logger, 'warn');
+    const workInProgress = (): WorkInProgress => {
+      throw new Error('database is locked');
+    };
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run, notify, logger, workInProgress });
+
+    await tick();
+
+    expect(warn).toHaveBeenCalledWith({ reason: 'database is locked' }, 'timed improvement report skipped: could not read whether tickets are queued or running; trying again next tick');
+    expect([run.mock.calls.length, notify.send.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it('should run as before without reading the queue when the open-PR setting is off', async () => {
+    const run = vi.fn(() => Promise.resolve(report()));
+    const notify = fakeNotify();
+    const workInProgress = vi.fn(() => BUSY);
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run, notify, logger: makeMockLogger(), workInProgress });
+
+    await tick();
+
+    expect([workInProgress.mock.calls.length, run.mock.calls, notify.send.mock.calls.length]).toEqual([0, [[false]], 1]);
+  });
+});
+
+describe('openLedgerJobs', () => {
+  it('should count queued and running jobs and not finished ones when the ledger is on', () => {
+    let ids = 0;
+    const ledger = new SqliteJobLedger(':memory:', { newId: () => `job-${(ids += 1)}` });
+    ledger.record('ACME-1', { source: 'webhook', summary: 'Fix the widget', payload: {} });
+    ledger.record('ACME-2', { source: 'webhook', summary: 'Fix the gadget', payload: {} });
+    ledger.record('ACME-3', { source: 'webhook', summary: 'Fix the sprocket', payload: {} });
+    ledger.claim('job-2');
+    ledger.claim('job-3');
+    ledger.finish('job-3', 'done');
+
+    const open = openLedgerJobs(ledger);
+    ledger.close();
+
+    expect(open).toBe(2);
+  });
+
+  it('should count nothing when the ledger is off', () => {
+    expect(openLedgerJobs(undefined)).toBe(0);
+  });
+
+  it('should throw when the ledger cannot be read', () => {
+    const ledger = new SqliteJobLedger(':memory:');
+    ledger.close();
+
+    expect(() => openLedgerJobs(ledger)).toThrow();
   });
 });
 
@@ -144,7 +240,7 @@ describe('startImproveTimer', () => {
   it('should run the report once per interval and not at start when hours is above 0', async () => {
     vi.useFakeTimers();
     const run = vi.fn(() => Promise.resolve(report({ changes: false })));
-    const timer = startImproveTimer({ hours: 6, openPr: false }, { run, notify: fakeNotify(), logger: makeMockLogger() });
+    const timer = startImproveTimer({ hours: 6, openPr: false }, { run, notify: fakeNotify(), logger: makeMockLogger(), workInProgress: idle });
 
     const atStart = run.mock.calls.length;
     await vi.advanceTimersByTimeAsync(HOUR_MS * 12);
@@ -156,7 +252,7 @@ describe('startImproveTimer', () => {
   it('should start no timer when hours is 0', () => {
     vi.useFakeTimers();
 
-    startImproveTimer({ hours: 0, openPr: false }, { run: vi.fn(), notify: fakeNotify(), logger: makeMockLogger() });
+    startImproveTimer({ hours: 0, openPr: false }, { run: vi.fn(), notify: fakeNotify(), logger: makeMockLogger(), workInProgress: idle });
 
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -165,7 +261,7 @@ describe('startImproveTimer', () => {
     vi.useFakeTimers();
     const logger = makeMockLogger();
     const warn = vi.spyOn(logger, 'warn');
-    const timer = startImproveTimer({ hours: 1, openPr: false }, { run: () => Promise.reject(new Error('database is locked')), notify: fakeNotify(), logger });
+    const timer = startImproveTimer({ hours: 1, openPr: false }, { run: () => Promise.reject(new Error('database is locked')), notify: fakeNotify(), logger, workInProgress: idle });
 
     await vi.advanceTimersByTimeAsync(HOUR_MS);
 
@@ -177,7 +273,7 @@ describe('startImproveTimer', () => {
     vi.useFakeTimers();
     let finish: (value: CommandResult<ImproveData>) => void = () => undefined;
     const run = vi.fn(() => new Promise<CommandResult<ImproveData>>((resolve) => (finish = resolve)));
-    const timer = startImproveTimer({ hours: 1, openPr: false }, { run, notify: fakeNotify(), logger: makeMockLogger() });
+    const timer = startImproveTimer({ hours: 1, openPr: false }, { run, notify: fakeNotify(), logger: makeMockLogger(), workInProgress: idle });
     await vi.advanceTimersByTimeAsync(HOUR_MS);
 
     let stopped = false;

@@ -40,6 +40,8 @@ export interface ScanWiring {
   /** Runs every scanner now, whatever the schedule says. Used by `factory scan run`. */
   runNow: () => Promise<RunResult[]>;
   store: ScanRunStore;
+  /** True while a scan runs, from the timer or `runNow`. */
+  isRunning: () => boolean;
   close: () => void;
 }
 
@@ -126,6 +128,7 @@ export function wireScans(config: ScanConfig, logger: ScanLogger, parts: ScanGat
         return results;
       }),
     store,
+    isRunning: () => running,
     close: () => {
       if (timer !== undefined) clearInterval(timer);
       abort.abort();
