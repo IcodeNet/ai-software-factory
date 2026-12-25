@@ -275,12 +275,14 @@ const scanSchema = {
   SELF_IMPROVE_MODE: z.enum(SELF_IMPROVE_MODES).default('draft'),
 };
 
-/** The improvement report (`improve propose`) on a gateway timer (ADR 0135 amendment). Off unless the hours are above 0. */
+/** The improvement report (`improve propose`) on a gateway timer (ADR 0135, Amendment 1). Off unless the hours are above 0. */
 const improveTimerSchema = {
   /** Hours between runs of the report inside the gateway; 0 is off. Capped at a week. */
   IMPROVE_PROPOSE_HOURS: z.coerce.number().int().min(0).max(168).default(0),
   /** `true` opens the pull request, as `--open-pr` does; otherwise a proposal only sends a notice. */
   IMPROVE_PROPOSE_OPEN_PR: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
+  /** Most runs with no known cause (UNCLASSIFIED) one report sends to the model, one call each; 0 is off (ADR 0135, Amendment 3: part 2b). */
+  IMPROVE_CLASSIFY_MAX_RUNS: z.coerce.number().int().min(0).max(50).default(0),
 };
 
 /** Agent idle limit and the heal loop's no-progress stop. Kept apart so other helpers can add blocks beside it. */

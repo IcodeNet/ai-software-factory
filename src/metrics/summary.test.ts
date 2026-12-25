@@ -196,6 +196,14 @@ describe('summariseMetrics', () => {
     ]);
   });
 
+  it('should leave a run with no ticket out of the costliest list but count it in the total when the model step was priced', () => {
+    const costs = [makeMockRunCostRow({ runId: 'factory-improve-5f0c2a9e', workflow: 'factory-improve', amount: 0.9 }), makeMockRunCostRow()];
+
+    const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED], costs });
+
+    expect({ total: summary.cost?.total, listed: summary.cost?.mostExpensive.map((run) => run.runId) }).toEqual({ total: 1.4, listed: ['ticket-to-pr:ACME-1:a1'] });
+  });
+
   it('should give null cost with a reason when cost tracking is off', () => {
     const summary = summariseMetrics({ ...EMPTY, costs: undefined });
 

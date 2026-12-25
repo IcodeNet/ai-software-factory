@@ -287,3 +287,59 @@ describe('startImproveTimer', () => {
     expect([beforeFinish, stopped, run.mock.calls.length, vi.getTimerCount()]).toEqual([false, true, 1, 0]);
   });
 });
+
+const SUGGESTIONS = {
+  classification: {
+    maxRuns: 5,
+    unclassified: 4,
+    sent: 3,
+    left: 1,
+    stoppedAtTimeLimit: false,
+    groups: [{ code: 'AGENT_FAILED', meaning: 'Read the reason.', tickets: 2, runs: [{ jobId: 'job-1', ticket: 'acme-1', state: 'failed' as const, at: '2026-12-01T10:00:00.000Z' }, { jobId: 'job-2', ticket: 'acme-2', state: 'failed' as const, at: '2026-12-02T10:00:00.000Z' }] }],
+  },
+};
+
+describe('createImproveTick model step', () => {
+  it('should send the notice before the model step starts when the report defers the step', async () => {
+    const order: string[] = [];
+    const notify: NotifyPort = { id: 'fake', send: () => { order.push('notice'); return Promise.resolve({ provider: 'fake', delivered: true }); } };
+    const modelStep = () => { order.push('model step'); return Promise.resolve({}); };
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve({ ...report(), modelStep }), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+
+    expect(order).toEqual(['notice', 'model step']);
+  });
+
+  it('should log one line of counts per fault code when the model step makes suggestions', async () => {
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve({ ...report(), modelStep: () => Promise.resolve(SUGGESTIONS) }), notify: fakeNotify(), logger, workInProgress: idle });
+
+    await tick();
+
+    expect(info).toHaveBeenCalledWith({ sent: 3, unclassified: 4, left: 1, suggested: { AGENT_FAILED: { runs: 2, tickets: 2 } } }, 'timed improvement report model suggestions');
+  });
+
+  it('should log nothing extra when the model step makes no suggestion', async () => {
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve({ ...report(), modelStep: () => Promise.resolve({ classification: { ...SUGGESTIONS.classification, groups: [] } }) }), notify: fakeNotify(), logger, workInProgress: idle });
+
+    await tick();
+
+    expect(info.mock.calls.map((call) => call[1])).toEqual(['timed improvement report ran']);
+  });
+
+  it('should log the reason when the model step was skipped', async () => {
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const note = 'the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the spending limit (COST_LIMIT) is reached for this period';
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve({ ...report(), modelStep: () => Promise.resolve({ note }) }), notify: fakeNotify(), logger, workInProgress: idle });
+
+    await tick();
+
+    expect(info).toHaveBeenCalledWith({ note }, 'timed improvement report model step skipped');
+  });
+});
+

@@ -35,6 +35,21 @@ The gateway can run the same report by itself. It is off until you set it:
 
 Inside the gateway the report reads the database file the gateway already has open, so it makes no temporary copy.
 
+## Let a model sort runs with no known cause (optional)
+
+Some runs stop for a reason no fixed rule knows. The report lists them under the fault code `UNCLASSIFIED`, which tells you nothing about what went wrong. A model can suggest a known cause for them. It is off until you set it:
+
+1. Set `IMPROVE_CLASSIFY_MAX_RUNS=10` (any whole number from 1 to 50). This is the most runs one report sends to the model, one call each, so it caps the cost. The report uses your low-tier model: the one `MODEL_LOW_PROVIDER` names, or, when `MODEL_CHAIN_LOW` lists several, those in turn. With a list, one call moves to the next model when one is unavailable, so a run's error text can reach more than one model and cost more than one attempt. With the free local default, the model runs on your own machine.
+2. Run the report as usual. A new section shows how many unclassified runs were sent, and for each known cause the model chose: "the model suggests AGENT_TIMED_OUT on 2 tickets", what that code means, and the runs as evidence.
+3. These are suggestions for you to check. They never change `factory.json`, never open a pull request and never send a notice, because the model read the run's own error text, which can quote a ticket and could try to steer it.
+4. A run stays unclassified when the model fails, takes more than 30 seconds, or answers with anything other than a code on the factory's list. The whole step also stops after 2 minutes: a call still going is stopped, the rest are not sent, and the report says so. The report never fails because of the model.
+5. The step runs after the pull request (with `--open-pr` or `IMPROVE_PROPOSE_OPEN_PR=true`) is opened, and on the timer after the notice is sent, so it never delays either. A wrong value for `IMPROVE_CLASSIFY_MAX_RUNS` (such as 51) only skips the model step; the pull request still opens.
+6. Where you see the result: when you type the command, in the report. On the gateway timer, in the gateway log, as one line `timed improvement report model suggestions` with how many runs were sent and, for each cause the model chose, how many runs and tickets. The line has no run text. For the job ids behind it, run `npm run factory -- improve propose` by hand. With no suggestion, nothing extra is logged.
+7. The run's error text goes to the model marked as untrusted data, cut to 2000 characters. It is never printed in the report.
+8. Cost: when the gateway timer runs the report and cost tracking is on (`COST_PRICING_PATH` names a price list), the step's model calls are stored as one run named `factory-improve` on the Cost screen and count towards the spending limit (`COST_LIMIT`). The Dashboard's "Most expensive runs" list shows only ticket runs, so this one is not listed there, but it is in the totals. If the spending limit is already reached, the timer skips the step and logs why. When you type the command yourself, its calls are not recorded; `IMPROVE_CLASSIFY_MAX_RUNS` is then the only limit.
+
+Set `IMPROVE_CLASSIFY_MAX_RUNS=0` (the default) to turn it off.
+
 ## What happens, step by step
 
 1. The command opens the gateway's database file (`SQLITE_DB_PATH`) read-only and reads the failed and held runs from the window, and the lessons whose runs were held more often than they helped. When the gateway is stopped and the database is in WAL mode (SQLite's write-ahead log, the gateway's default), it reads a temporary copy, so the only files SQLite may add next to the database (`-wal` and `-shm`) are ones the running gateway has anyway.
@@ -68,6 +83,7 @@ Inside the gateway the report reads the database file the gateway already has op
 | `SQLITE_DB_PATH` | `./data/factory-memory.db` | Where the runs and lessons are read from. |
 | `IMPROVE_PROPOSE_HOURS` | `0` (off) | Hours between runs of the report inside the gateway, up to 168 (a week). |
 | `IMPROVE_PROPOSE_OPEN_PR` | `false` | With the timer on, open the pull request instead of only sending a notice. Needs `VCS_PROVIDER`. |
+| `IMPROVE_CLASSIFY_MAX_RUNS` | `0` (off) | The most runs with no known cause (`UNCLASSIFIED`) one report sends to the low-tier model to sort, up to 50. Its labels are suggestions only. |
 | `NOTIFY_ADAPTER` | `file` | Where the timer's notice goes: `file` (under `NOTIFY_DIR`) or `stdout`. |
 
 Technical record: ADR 0135, linked as [`../decisions/0135-improvement-proposals-against-the-definition.md`](../decisions/0135-improvement-proposals-against-the-definition.md).

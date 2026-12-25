@@ -7,7 +7,8 @@ import { DAYS_FOR_LIMIT, limitAgent, spendStatus, type CostLimit, type SpendStat
 import { meterAgent, meterModel } from './meter';
 import { loadPricing } from './pricing';
 import { CostRecorder } from './recorder';
-import { withCostSink } from './sink';
+import { rounded, withCostSink } from './sink';
+import { randomUUID } from 'node:crypto';
 import { SqliteRunCostStore, type RunCostRow } from './sqlite-run-cost-store';
 
 export interface CostTracking {
@@ -17,13 +18,18 @@ export interface CostTracking {
   /** Undefined when no COST_LIMIT is set. */
   spend(): SpendStatus | undefined;
   wrapSink(sink: EventSink): EventSink;
+  /**
+   * Counts the model calls `work` makes outside any ticket run as one cost row of their own, under `workflow` and a new
+   * run id, so they show on the Cost screen and count towards COST_LIMIT. Nothing is stored when no call was made.
+   */
+  trackRun<T>(workflow: string, work: () => Promise<T>): Promise<T>;
   /** Rows finished in the last `days` days, for the cost dashboard; [] when cost tracking is off. */
   since(days: number, now?: Date): RunCostRow[];
   close(): void;
 }
 
 /** Everything passes through unchanged when COST_PRICING_PATH is unset. */
-export const COST_TRACKING_OFF: CostTracking = { meterModels: (models) => models, meterAgent: (runner) => runner, spend: () => undefined, wrapSink: (sink) => sink, since: () => [], close: () => undefined };
+export const COST_TRACKING_OFF: CostTracking = { meterModels: (models) => models, meterAgent: (runner) => runner, spend: () => undefined, wrapSink: (sink) => sink, trackRun: (_workflow, work) => work(), since: () => [], close: () => undefined };
 
 export type CostConfig = Pick<Config, 'COST_PRICING_PATH' | 'SQLITE_DB_PATH'> & Partial<Pick<Config, 'COST_LIMIT' | 'COST_LIMIT_PERIOD'>> & { SQLITE_JOURNAL_MODE: JournalMode };
 
@@ -44,6 +50,21 @@ export function wireCostTracking(config: CostConfig, logger: { warn(fields: Reco
     },
     spend: () => (limit === undefined ? undefined : statusOf(limit)),
     wrapSink: (sink) => withCostSink(sink, { recorder, store, logger }),
+    trackRun: async (workflow, work) => {
+      const runId = `${workflow}-${randomUUID()}`;
+      try {
+        return await recorder.runIn(runId, work);
+      } finally {
+        const totals = recorder.finish(runId);
+        if (totals !== undefined && totals.calls > 0) {
+          try {
+            store.record({ runId, workflow, finishedAt: new Date().toISOString(), ...rounded(totals) });
+          } catch (error) {
+            logger.warn({ runId, reason: error instanceof Error ? error.message : 'unknown' }, 'run cost not stored');
+          }
+        }
+      }
+    },
     since: (days, now) => store.since(days, now),
     close: () => store.close(),
   };

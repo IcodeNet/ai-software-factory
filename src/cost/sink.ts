@@ -10,7 +10,7 @@ export interface CostSinkDeps {
 }
 
 /** Totals rounded for display and storage; six places keeps sub-cent amounts visible. */
-function rounded(cost: RunCost): RunCost {
+export function rounded(cost: RunCost): RunCost {
   return { ...cost, amount: Math.round(cost.amount * 1e6) / 1e6, agentAmount: Math.round(cost.agentAmount * 1e6) / 1e6 };
 }
 

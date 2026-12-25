@@ -2,10 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigError, FACTORY_CHECKOUT_PATH, loadConfig, type Config } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
-import { EvidenceFileError, readEvidence, type Evidence } from '../../improve/evidence';
+import { buildModels } from '../../adapters/registry';
+import { CLASSIFY_TOTAL_MS, classifyUnclassified, type ModelClassification } from '../../improve/classify';
+import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
 import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, type ProposalVcs } from '../../improve/open-pr';
 import { buildProposal, MIN_REPEATS, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
+import { createLogger } from '../../logging/logger';
+import type { TieredModels } from '../../ports/model';
 import { contextEnv, effectiveEnv, readEnvFile } from '../env-file';
 import { setFix, shellQuote } from '../fixes';
 import { CLI, UsageError, type CliContext, type CommandResult, type Problem } from '../types';
@@ -27,15 +31,75 @@ export interface ImproveData {
   pullRequest?: string;
   /** True when an open pull request already held this proposal, so nothing was pushed. */
   alreadyProposed?: boolean;
+  /** Present only when IMPROVE_CLASSIFY_MAX_RUNS is above 0: the model's labels for runs with no known cause. */
+  modelClassification?: ModelClassification;
 }
 
 export interface ImproveDeps {
   now: () => Date;
   runner: CommandRunner;
   vcsFor: (config: Config, provider: CodeHost, repoPath: string) => ProposalVcs;
+  /** The model for the optional classification step, when the caller passes none. */
+  modelsFor: (config: Config) => TieredModels;
 }
 
-const DEFAULT_DEPS: ImproveDeps = { now: () => new Date(), runner: runCommand, vcsFor: (config, provider, repoPath) => gitProposalVcs(config, provider, repoPath, runCommand) };
+const DEFAULT_DEPS: ImproveDeps = {
+  now: () => new Date(),
+  runner: runCommand,
+  vcsFor: (config, provider, repoPath) => gitProposalVcs(config, provider, repoPath, runCommand),
+  // The command prints only through src/cli/output.ts, so the breaker's log lines are dropped.
+  modelsFor: (config) => buildModels(config, createLogger('silent')),
+};
+
+/** Runs the model step inside a cost run of its own; the gateway passes CostTracking.trackRun (ADR 0135, Amendment 3). */
+export type CostTrack = <T>(work: () => Promise<T>) => Promise<T>;
+
+export interface ModelStepResult {
+  classification?: ModelClassification;
+  /** Why the step was skipped, in factory-made words. */
+  note?: string;
+}
+
+export interface ImproveOptions {
+  days?: string | undefined;
+  openPr: boolean;
+  database?: string;
+  /** The gateway's metered models; the typed command builds its own. */
+  models?: TieredModels;
+  trackCost?: CostTrack;
+  /** True skips the model step; the gateway passes the spending limit's state (COST_LIMIT). */
+  spendReached?: () => boolean;
+  /** Return the model step as `modelStep` instead of running it, so the timer can send its notice first. */
+  deferModelStep?: boolean;
+}
+
+/** The report, and with `deferModelStep` the model step still to run. */
+export type ImproveResult = CommandResult<ImproveData> & { modelStep?: () => Promise<ModelStepResult> };
+
+/**
+ * The optional model step (ADR 0135, part 2b). Unset or 0 does nothing at all, so the report is exactly as before. It
+ * never blocks the report: settings it cannot use give one note, and a model failure leaves runs unclassified.
+ */
+async function modelStep(env: Record<string, string | undefined>, jobs: readonly FailedJob[], options: ImproveOptions, deps: ImproveDeps): Promise<ModelStepResult> {
+  const raw = env.IMPROVE_CLASSIFY_MAX_RUNS?.trim();
+  if (raw === undefined || raw === '' || raw === '0') return {};
+  let config: Config;
+  try {
+    config = loadConfig(env);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    return { note: `the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the settings are not valid: ${error.issues.join('; ')}` };
+  }
+  if (config.IMPROVE_CLASSIFY_MAX_RUNS === 0) return {};
+  if (options.spendReached?.() === true) return { note: 'the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the spending limit (COST_LIMIT) is reached for this period' };
+  let chosen: TieredModels;
+  try {
+    chosen = options.models ?? deps.modelsFor(config);
+  } catch (error) {
+    return { note: `the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the model could not be set up: ${error instanceof Error ? error.message : 'unknown error'}` };
+  }
+  return { classification: await classifyUnclassified(jobs, chosen, config.IMPROVE_CLASSIFY_MAX_RUNS) };
+}
 
 function parseDays(value: string | undefined): number {
   if (value === undefined) return DEFAULT_IMPROVE_DAYS;
@@ -56,7 +120,7 @@ function definitionPath(context: CliContext, env: Record<string, string | undefi
  * Reads failed and held runs and lesson outcomes, groups repeated causes and proposes changes to factory.json. A dry
  * run by default; with --open-pr it opens one pull request that changes only the definition file, and never merges.
  */
-export async function improveProposeCommand(context: CliContext, options: { days?: string | undefined; openPr: boolean; database?: string }, deps: ImproveDeps = DEFAULT_DEPS): Promise<CommandResult<ImproveData>> {
+export async function improveProposeCommand(context: CliContext, options: ImproveOptions, deps: ImproveDeps = DEFAULT_DEPS): Promise<ImproveResult> {
   const days = parseDays(options.days);
   const env = contextEnv(context);
   const to = deps.now();
@@ -84,8 +148,15 @@ export async function improveProposeCommand(context: CliContext, options: { days
     ...(loaded?.ok === false ? [{ message: `${definitionFile ?? ''} is not a valid factory definition: ${loaded.problems.join('; ')}`, fix: validateFix }] : []),
     ...proposal.problems.map((message) => ({ message: `the proposed definition would not be valid: ${message}`, fix: validateFix })),
   ];
-  if (problems.length > 0 || !options.openPr) return { command: 'improve propose', exitCode: problems.length > 0 ? 1 : 0, data, problems };
-  return openPr(context, data, deps);
+  const result: CommandResult<ImproveData> = problems.length > 0 || !options.openPr ? { command: 'improve propose', exitCode: problems.length > 0 ? 1 : 0, data, problems } : await openPr(context, data, deps);
+  // After the pull request, never before: the step can take minutes, which would make the timer's idle check stale, and its labels are never in the pull request.
+  const track = options.trackCost ?? ((work) => work());
+  const runStep = () => track(() => modelStep(env, evidence.jobs, options, deps));
+  if (options.deferModelStep === true) return { ...result, modelStep: runStep };
+  const step = await runStep();
+  if (step.classification === undefined && step.note === undefined) return result;
+  const notes = step.note === undefined ? result.data.notes : [...result.data.notes, step.note];
+  return { ...result, data: { ...result.data, notes, ...(step.classification === undefined ? {} : { modelClassification: step.classification }) } };
 }
 
 async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
@@ -95,7 +166,8 @@ async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps)
   if (data.proposal.changes.length === 0) return { command: 'improve propose', exitCode: 0, data, problems: [], notes: [{ message: 'no change to propose, so no pull request was opened', fix: 'nothing to do' }] };
   let config: Config;
   try {
-    config = loadConfig(contextEnv(context));
+    // The model step's cap is checked by the step itself, and a bad value there only skips the step; it must not stop the pull request.
+    config = loadConfig({ ...contextEnv(context), IMPROVE_CLASSIFY_MAX_RUNS: undefined });
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
     return failed({ message: error.issues.join('; '), fix: `${CLI} config check` });
@@ -182,7 +254,20 @@ export function formatImprove(data: ImproveData): string {
     lines.push('Lessons whose runs were held more often than helped (lessons are not in factory.json; read or reset them in the lesson store):');
     lines.push(...proposal.lessons.map((lesson) => `  lesson ${lesson.id} (${lesson.category}): ${lesson.status}, helped ${lesson.helped}, missed ${lesson.missed}`));
   }
+  if (data.modelClassification !== undefined) lines.push(...formatModelClassification(data.modelClassification));
   if (data.pullRequest !== undefined) lines.push(data.alreadyProposed === true ? `Already proposed: this change is waiting for review in ${pullRequestName(data.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.pullRequest)}`);
   else if (proposal.changes.length > 0 && data.dryRun) lines.push(data.definitionFile === undefined ? 'No factory.json was found, so the change cannot be written; set FACTORY_DEFINITION to the definition file.' : `To open this as a pull request against ${data.definitionFile}: ${CLI} improve propose --open-pr`);
   return lines.join('\n');
+}
+
+/** Only factory-made values: fault codes with their fixed meaning and the evidence ids; never the run text the model read. */
+function formatModelClassification(result: ModelClassification): string[] {
+  const lines = [`Runs with no known cause (UNCLASSIFIED) sent to the model: ${result.sent} of ${result.unclassified} (IMPROVE_CLASSIFY_MAX_RUNS, the most sent per report, is ${result.maxRuns}). The model's labels are suggestions for a person; they never change factory.json.`];
+  for (const group of result.groups) {
+    lines.push(`  the model suggests ${group.code} on ${group.tickets} ${group.tickets === 1 ? 'ticket' : 'tickets'}. What it means: ${group.meaning}`);
+    lines.push(...group.runs.map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
+  }
+  if (result.stoppedAtTimeLimit) lines.push(`  stopped at the time limit for the whole step (${CLASSIFY_TOTAL_MS / 60_000} minutes); runs not yet sent stay unclassified`);
+  if (result.left > 0) lines.push(`  left unclassified: ${result.left} (the model failed, timed out, or answered with a code not on the list)`);
+  return lines;
 }

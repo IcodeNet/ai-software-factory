@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { ImproveData } from '../cli/commands/improve';
-import { CLI, type CommandResult } from '../cli/types';
+import type { ImproveData, ImproveResult, ModelStepResult } from '../cli/commands/improve';
+import { CLI } from '../cli/types';
 import { startPurgeTimer } from '../lib/purge-timer';
 import type { SqliteJobLedger as JobLedgerReader } from '../ledger/job-ledger';
 import type { Logger } from '../logging/logger';
@@ -26,7 +26,8 @@ export interface WorkInProgress {
 }
 
 export interface ImproveTimerDeps {
-  run: (openPr: boolean) => Promise<CommandResult<ImproveData>>;
+  /** The report; its `modelStep`, when present, runs after the notice is sent. */
+  run: (openPr: boolean) => Promise<ImproveResult>;
   notify: NotifyPort;
   logger: Logger;
   /** Read before a run that opens a pull request. It may throw when the state cannot be read; the run is then skipped. */
@@ -61,6 +62,18 @@ function queueIsIdle(deps: ImproveTimerDeps): boolean {
   return false;
 }
 
+/**
+ * Where a person sees the timer's model suggestions: one info line with counts per known fault code. Only
+ * factory-made values; never the run text or the model's reply. Nothing extra when there is no suggestion.
+ */
+function logModelStep(step: ModelStepResult, logger: Logger): void {
+  if (step.note !== undefined) logger.info({ note: step.note }, 'timed improvement report model step skipped');
+  const classification = step.classification;
+  if (classification === undefined || classification.groups.length === 0) return;
+  const suggested = Object.fromEntries(classification.groups.map((group) => [group.code, { runs: group.runs.length, tickets: group.tickets }]));
+  logger.info({ sent: classification.sent, unclassified: classification.unclassified, left: classification.left, suggested }, 'timed improvement report model suggestions');
+}
+
 /** The same changes always give the same key, so a proposal that is still waiting is not announced again on every tick. */
 function proposalKey(data: ImproveData): string {
   return data.proposal.changes.map((change) => `${change.field}=${change.to}`).join(',');
@@ -87,7 +100,7 @@ function notice(data: ImproveData, key: string): Notification {
 
 /**
  * One run of the report. With `openPr` it first checks that no ticket or scan is queued or running, and skips the tick
- * when one is (ADR 0135, second amendment). It logs a one-line summary, and sends one notice for each new proposal: a proposal already
+ * when one is (ADR 0135, Amendment 2). It logs a one-line summary, and sends one notice for each new proposal: a proposal already
  * announced, or already waiting in an open pull request, is not sent again. A run still going when the next tick
  * comes is not overlapped. `idle` resolves when no run is going, so shutdown can wait for one to finish its clean-up.
  */
@@ -97,6 +110,11 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
   const runOnce = async (): Promise<void> => {
     if (settings.openPr && !queueIsIdle(deps)) return;
     const result = await deps.run(settings.openPr);
+    await report(result);
+    // After the notice: the step can take minutes, and a shutdown in that time must not lose the notice.
+    if (result.modelStep !== undefined) logModelStep(await result.modelStep(), deps.logger);
+  };
+  const report = async (result: ImproveResult): Promise<void> => {
     const { data } = result;
     const summary = {
       runsRead: data.runsRead,

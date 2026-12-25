@@ -354,6 +354,14 @@ describe('loadConfig intake durability settings', () => {
     expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_HOURS: '169' })).toThrow(/IMPROVE_PROPOSE_HOURS/);
   });
 
+  it('should leave the model step of the improvement report off when IMPROVE_CLASSIFY_MAX_RUNS is unset', () => {
+    expect(loadConfig(BASE).IMPROVE_CLASSIFY_MAX_RUNS).toBe(0);
+  });
+
+  it('should reject more than 50 runs per report when IMPROVE_CLASSIFY_MAX_RUNS is 51', () => {
+    expect(() => loadConfig({ ...BASE, IMPROVE_CLASSIFY_MAX_RUNS: '51' })).toThrow(/IMPROVE_CLASSIFY_MAX_RUNS/);
+  });
+
   it('should refuse IMPROVE_PROPOSE_OPEN_PR when the timer is on and VCS_PROVIDER is none', () => {
     expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_HOURS: '24', IMPROVE_PROPOSE_OPEN_PR: 'true', VCS_PROVIDER: 'none' })).toThrow(/VCS_PROVIDER must name a code host when IMPROVE_PROPOSE_OPEN_PR=true/);
   });

@@ -42,7 +42,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | The setup and monitor pages (`factory ui`) | ADRs 0081 and 0083; `ui/src/`, `ui/static/`, `src/ui/server.ts`; `npm run ui:check` |
 | Scheduled gap scans | ADR 0084; `src/scan/`, `src/ports/scanner.ts`; settings `SCAN_*` |
 | Self-improvement (agent scan, draft or auto) | ADR 0107; `src/scan/agent-scanner.ts`, `src/scan/queue-ticket.ts`, `personas/improver.md`; `SELF_IMPROVE_MODE` |
-| Proposals to change `factory.json` from repeated failures (`improve propose`, and its gateway timer) | ADR 0135; `src/improve/`, `src/cli/commands/improve.ts`; `docs/guide/improvement-proposals.md`; `IMPROVE_PROPOSE_*` |
+| Proposals to change `factory.json` from repeated failures (`improve propose`, its gateway timer, and the model step for unclassified causes) | ADR 0135; `src/improve/` (`classify.ts` is the model step), `src/cli/commands/improve.ts`; `docs/guide/improvement-proposals.md`; `IMPROVE_PROPOSE_*`, `IMPROVE_CLASSIFY_MAX_RUNS` |
 | Run cost, agent cost or the spending limit | ADRs 0100, 0101, 0104 and 0106; `src/cost/`, `docs/runbooks/cost-tracking.md`; `COST_*` |
 | The commit author the factory uses | ADR 0102; `src/vcs/git-workspace.ts`; `COMMIT_AUTHOR_NAME`, `COMMIT_AUTHOR_EMAIL` |
 | The look of the pages (colours, logo) | ADR 0105; `ui/static/tokens.css`, `ui/static/app.css`, `src/ui/contrast.test.ts` |
