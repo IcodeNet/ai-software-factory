@@ -37,6 +37,8 @@ export interface GateStore extends GatePort {
   resumePoint(gateId: string): Promise<ResumePoint | undefined>;
   /** True exactly once per confirmed gate, so two callers cannot both resume the same run. */
   claimResume(gateId: string): Promise<boolean>;
+  /** True once the resume claim of a gate was taken, whether or not its job is still in the job ledger. */
+  wasResumed(gateId: string): Promise<boolean>;
   /** The newest gate a workflow step opened for one correlation id, with lazy expiry applied; undefined when there is none. */
   latestFor(workflowId: string, stepId: string, correlationId: string): Promise<Gate | undefined>;
 }

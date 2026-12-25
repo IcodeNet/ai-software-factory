@@ -120,9 +120,9 @@ describe('resumePlan after a crash', () => {
     await store.confirm(gateId, makeMockApprover());
     await store.claimResume(gateId);
 
-    const outcome = await resumePlan(gateId, { gates: store, pipeline: deps, exists: () => true }, true);
+    const outcome = await resumePlan(gateId, { gates: store, pipeline: deps, repoPath: '/repo', exists: () => true }, true);
 
-    expect([outcome.status === 'blocked' ? outcome.reason : outcome.status, vi.mocked(deps.workspace.create).mock.calls.length, vi.mocked(deps.workspace.remove).mock.calls.filter(([where]) => where === '/repo/.worktrees/proj-1').length]).toEqual(['stopped at the implement step: the worktree of the interrupted run is still at /repo/.worktrees/proj-1, so it was kept as it is and the run did not start again. Fix: look at its changes, keep what you need, remove it with git worktree remove --force /repo/.worktrees/proj-1, then send the ticket again', 0, 0]);
+    expect([outcome.status === 'blocked' ? outcome.reason : outcome.status, vi.mocked(deps.workspace.create).mock.calls.length, vi.mocked(deps.workspace.remove).mock.calls.filter(([where]) => where === '/repo/.worktrees/proj-1').length]).toEqual(["stopped at the implement step: the worktree of the interrupted run is still at /repo/.worktrees/proj-1, so it was kept as it is and the run did not start again. Fix: look at its changes and keep what you need, then git -C '/repo' worktree remove --force '/repo/.worktrees/proj-1'; sending the ticket again then plans afresh and waits for a new approval", 0, 0]);
   });
 
   it('should end the ticket row as failed and pass the error on when the resumed run throws', async () => {
@@ -154,9 +154,21 @@ describe('a ticket sent again while its plan is in flight', () => {
     await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
     await store.confirm(gateId, makeMockApprover());
 
-    const again = await processTicket(makeMockWorkItem(), deps, { gate: { store, expiryHours: 48, resumeFinished: resumeFinishedIn(jobs) } });
+    const again = await processTicket(makeMockWorkItem(), deps, { gate: { store, expiryHours: 48, resumeFinished: resumeFinishedIn({ gates: store, jobs }) } });
 
     expect([again, agentCalls(deps, 'plan').length]).toEqual([{ status: 'awaiting_review', ticketId: 'PROJ-1', gateId }, 1]);
+  });
+
+  it('should plan afresh at a confirmed gate whose claim was taken and whose resume row was purged', async () => {
+    const { store, deps, gateId } = await pausedTicket(makeMockPlanDeps([MOCK_PLAN_JSON, MOCK_PLAN_JSON]));
+    jobs = new SqliteJobLedger(':memory:');
+    await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
+    await store.confirm(gateId, makeMockApprover());
+    await store.claimResume(gateId);
+
+    const again = await processTicket(makeMockWorkItem(), deps, { gate: { store, expiryHours: 48, resumeFinished: resumeFinishedIn({ gates: store, jobs }) } });
+
+    expect([again.status, again.status === 'awaiting_review' && again.gateId !== gateId, agentCalls(deps, 'plan').length]).toEqual(['awaiting_review', true, 2]);
   });
 
   it('should end the run with no branch when the plan is rejected before the run pauses', async () => {
@@ -187,6 +199,16 @@ describe('a ticket sent again while its plan is in flight', () => {
     await store.confirm(gateId, makeMockApprover());
 
     await expect(planStanding('PROJ-1', { gates: store, jobs })).resolves.toEqual({ state: 'resume_missing', gateId });
+  });
+
+  it('should not count as in flight, and not as a missing resume, when the claim was taken and the resume row was purged', async () => {
+    const { store, gateId } = await pausedTicket();
+    jobs = new SqliteJobLedger(':memory:');
+    await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
+    await store.confirm(gateId, makeMockApprover());
+    await store.claimResume(gateId);
+
+    await expect(planStanding('PROJ-1', { gates: store, jobs })).resolves.toEqual({ state: 'none' });
   });
 
   it('should count as in flight when the resume job for its gate is queued', async () => {

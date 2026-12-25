@@ -182,7 +182,7 @@ function main(): void {
       logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'could not clone the target repository; staying not ready');
     });
 
-  const webhookPlan = webhookPlanOptions(definition.state === 'loaded' ? definition.plan : undefined, { gates: edges.gates, gateExpiryHours: config.GATE_EXPIRY_HOURS, notify: () => buildNotifyAdapter(config), ...(durability.ledger === undefined ? {} : { resumeFinished: resumeFinishedIn(durability.ledger) }) });
+  const webhookPlan = webhookPlanOptions(definition.state === 'loaded' ? definition.plan : undefined, { gates: edges.gates, gateExpiryHours: config.GATE_EXPIRY_HOURS, notify: () => buildNotifyAdapter(config), ...(durability.ledger === undefined ? {} : { resumeFinished: resumeFinishedIn({ gates: edges.gates, jobs: durability.ledger }) }) });
   // Set only with the plan stage on; the startup checks make the job ledger a must then.
   const planLedger = webhookPlan === undefined ? undefined : durability.ledger;
   const runWorkItemWith = (plan: PlanOptions | undefined) => afterRun((item: WorkItem) => processTicket(item, eventedDeps, plan), edges.writeBackWorkItem);
@@ -276,7 +276,7 @@ function main(): void {
 }
 
 /** Only webhook tickets plan (ADR 0130), and always with their gate; no plan section gives undefined, so runs are as before. */
-export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open' | 'latestFor' | 'get'>; gateExpiryHours: number; notify: () => NotifyPort; resumeFinished?: (gateId: string) => boolean }): PlanOptions | undefined {
+export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open' | 'latestFor' | 'get'>; gateExpiryHours: number; notify: () => NotifyPort; resumeFinished?: (gateId: string) => Promise<boolean> }): PlanOptions | undefined {
   if (plan === undefined) return undefined;
   return { maxAttempts: plan.maxAttempts, gate: { store: parts.gates, expiryHours: plan.expiryHours ?? parts.gateExpiryHours, notify: parts.notify(), ...(parts.resumeFinished === undefined ? {} : { resumeFinished: parts.resumeFinished }) } };
 }

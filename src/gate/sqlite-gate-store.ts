@@ -246,6 +246,10 @@ export class SqliteGateStore implements GateStore {
     return row === undefined ? undefined : this.get(row.id);
   }
 
+  async wasResumed(gateId: string): Promise<boolean> {
+    return this.db.prepare<[string], { resumed_at: string | null }>('SELECT resumed_at FROM gates WHERE id = ?').get(gateId)?.resumed_at != null;
+  }
+
   isHealthy(): boolean {
     return this.db.prepare<[], { ok: number }>('SELECT 1 AS ok').get()?.ok === 1;
   }

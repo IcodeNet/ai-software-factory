@@ -51,7 +51,7 @@ export interface EdgeWiring {
   /** Stops live runs; empty unless GATE_APPROVE_TOKEN is set. */
   stopRouter: Router;
   /** Read by the `/inbox` route for the gates waiting on a person, and by `/metrics/summary` for the gates a person answered. */
-  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween' | 'open' | 'latestFor' | 'confirmedUnresumed' | 'endedFor' | 'get'>;
+  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween' | 'open' | 'latestFor' | 'confirmedUnresumed' | 'endedFor' | 'get' | 'wasResumed'>;
   /** Runs a confirmed plan's resume job; the ledger rebuilds it with `recovered` true. */
   runPlanResume: (gateId: string, recovered: boolean) => Promise<PlanResumeOutcome>;
   /** Queues a confirmed plan's resume job and logs an enqueue that did not take; returns what the queue said. */
@@ -131,7 +131,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
   const writeBacks = buildWriteBacks(config, ticket, logger);
   /** The stored ticket keeps its tracker address, so the resumed run's result is posted on the ticket as for any webhook ticket. */
   const runPlanResume = async (gateId: string, recovered: boolean): Promise<PlanResumeOutcome> => {
-    const outcome = await resumePlan(gateId, { gates, pipeline: pipelineDeps, ...(context.planJobs === undefined ? {} : { jobs: context.planJobs }) }, recovered);
+    const outcome = await resumePlan(gateId, { gates, pipeline: pipelineDeps, repoPath: config.REPO_PATH, ...(context.planJobs === undefined ? {} : { jobs: context.planJobs }) }, recovered);
     await writeBackAfterResume(gateId, outcome, gates, writeBacks.workItem);
     return outcome;
   };

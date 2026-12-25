@@ -4,6 +4,7 @@ import { PENDING_STATES, type GateStore } from '../gate/types';
 import type { Gate } from '../ports/gate';
 import { awaitingResultLine, finalStateOf, resultOf, resumingResultLine } from '../gateway/job-result';
 import fs from 'node:fs';
+import { shellQuote } from '../cli/fixes';
 import type { FinalJobState, JobState } from '../ledger/job-ledger';
 import { checkOutput } from '../personas/output-schemas';
 import type { WorkItem } from '../ports/work-item';
@@ -25,6 +26,8 @@ export interface PlanResumeDeps {
   pipeline: PipelineDeps;
   /** Moves the ticket's own ledger row off "waiting for plan review"; absent without the job ledger. */
   jobs?: { replaceResult(key: string, from: string, state: FinalJobState, result: string): boolean };
+  /** The repository the worktrees belong to, for the Fix line of a leftover worktree. */
+  repoPath?: string;
   /** Whether a path exists; tests pass their own. */
   exists?: (path: string) => boolean;
 }
@@ -66,7 +69,8 @@ export async function resumePlan(gateId: string, deps: PlanResumeDeps, recovered
   const workspacePath = deps.pipeline.workspacePathFor(item.id);
   if (recovered && (deps.exists ?? fs.existsSync)(workspacePath)) {
     // A crash mid-run left its worktree, maybe with edits; recreating the branch over it fails, so it is kept for a person.
-    const reason = `stopped at the implement step: the worktree of the interrupted run is still at ${workspacePath}, so it was kept as it is and the run did not start again. Fix: look at its changes, keep what you need, remove it with git worktree remove --force ${workspacePath}, then send the ticket again`;
+    const repo = shellQuote(deps.repoPath ?? '<repo path>');
+    const reason = `stopped at the implement step: the worktree of the interrupted run is still at ${workspacePath}, so it was kept as it is and the run did not start again. Fix: look at its changes and keep what you need, then git -C ${repo} worktree remove --force ${shellQuote(workspacePath)}; sending the ticket again then plans afresh and waits for a new approval`;
     const kept: TicketOutcome = { status: 'blocked', ticketId: item.id, stepId: 'implement', reason, fault: classifyStop('blocked', reason) };
     settle(finalStateOf(kept), resultOf(kept) ?? reason, resumingLine(gateId));
     return kept;
@@ -88,7 +92,7 @@ export async function resumePlan(gateId: string, deps: PlanResumeDeps, recovered
 }
 
 export interface PlanInFlightSources {
-  gates: Pick<GateStore, 'latestFor'>;
+  gates: Pick<GateStore, 'latestFor' | 'wasResumed'>;
   jobs: { latestStateOf(key: string): JobState | undefined };
 }
 
@@ -107,17 +111,27 @@ export async function planStanding(ticketId: string, sources: PlanInFlightSource
   if (gate === undefined) return { state: 'none' };
   if (PENDING_STATES.includes(gate.state)) return { state: 'waiting' };
   if (gate.state !== 'confirmed') return { state: 'none' };
-  const resume = sources.jobs.latestStateOf(planResumeKey(gate.id));
-  if (resume === undefined) return { state: 'resume_missing', gateId: gate.id };
-  return FINISHED.includes(resume) ? { state: 'none' } : { state: 'waiting' };
+  const resume = await resumeStateOf(gate.id, sources);
+  if (resume === 'missing') return { state: 'resume_missing', gateId: gate.id };
+  return resume === 'pending' ? { state: 'waiting' } : { state: 'none' };
 }
 
-/** True once a confirmed gate's resume job has a finished row in the ledger. */
-export function resumeFinishedIn(jobs: PlanInFlightSources['jobs']): (gateId: string) => boolean {
-  return (gateId) => {
-    const state = jobs.latestStateOf(planResumeKey(gateId));
-    return state !== undefined && FINISHED.includes(state);
-  };
+/**
+ * A confirmed gate's resume, from the gate's own claim first, because finished ledger rows are purged after
+ * JOB_LEDGER_RETENTION_DAYS. A resume job still queued or running is `pending`. Otherwise a gate whose claim was taken
+ * is `finished`, with or without its row. One whose claim was never taken is `missing` when it has no row (a lost
+ * confirm), and `finished` when its row ended.
+ */
+export async function resumeStateOf(gateId: string, sources: Pick<PlanInFlightSources, 'jobs'> & { gates: Pick<GateStore, 'wasResumed'> }): Promise<'missing' | 'pending' | 'finished'> {
+  const row = sources.jobs.latestStateOf(planResumeKey(gateId));
+  if (row !== undefined && !FINISHED.includes(row)) return 'pending';
+  if (await sources.gates.wasResumed(gateId)) return 'finished';
+  return row === undefined ? 'missing' : 'finished';
+}
+
+/** True once a confirmed gate's resume is over, so a ticket may plan afresh; see `resumeStateOf`. */
+export function resumeFinishedIn(sources: Pick<PlanInFlightSources, 'jobs'> & { gates: Pick<GateStore, 'wasResumed'> }): (gateId: string) => Promise<boolean> {
+  return async (gateId) => (await resumeStateOf(gateId, sources)) === 'finished';
 }
 
 export interface ReconcileSources {

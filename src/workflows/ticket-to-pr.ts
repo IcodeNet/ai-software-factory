@@ -453,7 +453,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     // A recovered job runs again after its gate was saved; it waits at that gate rather than planning and opening a second one.
     const gateOptions = options.plan?.gate;
     // Confirmed but not finished resuming counts as waiting too, as in planStanding: the resume carries the ticket on.
-    const confirmedUnfinished = waiting?.state === 'confirmed' && gateOptions?.resumeFinished !== undefined && !gateOptions.resumeFinished(waiting.id);
+    const confirmedUnfinished = waiting?.state === 'confirmed' && gateOptions?.resumeFinished !== undefined && !(await gateOptions.resumeFinished(waiting.id));
     if (waiting !== undefined && (PENDING_STATES.includes(waiting.state) || confirmedUnfinished)) {
       log.info({ gateId: waiting.id }, 'work plan already at its gate; reusing it');
       return { status: 'paused', gateId: waiting.id };
