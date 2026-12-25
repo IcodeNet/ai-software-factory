@@ -35,6 +35,18 @@ The gateway can run the same report by itself. It is off until you set it:
 
 Inside the gateway the report reads the database file the gateway already has open, so it makes no temporary copy.
 
+## Let a model sort runs with no known cause (optional)
+
+Some runs stop for a reason no fixed rule knows. The report lists them under the fault code `UNCLASSIFIED`, which tells you nothing about what went wrong. A model can suggest a known cause for them. It is off until you set it:
+
+1. Set `IMPROVE_CLASSIFY_MAX_RUNS=10` (any whole number from 1 to 50). This is the most runs one report sends to the model, one call each, so it caps the cost. The report uses your low-tier model (the `MODEL_LOW_*` settings); with the free local default, that is a model on your own machine.
+2. Run the report as usual. A new section shows how many unclassified runs were sent, and for each known cause the model chose: "the model suggests AGENT_TIMED_OUT on 2 tickets", what that code means, and the runs as evidence.
+3. These are suggestions for you to check. They never change `factory.json`, never open a pull request and never send a notice, because the model read the run's own error text, which can quote a ticket and could try to steer it.
+4. A run stays unclassified when the model fails, takes more than 30 seconds, or answers with anything other than a code on the factory's list. The report never waits on it or fails because of it.
+5. The run's error text goes to the model marked as untrusted data, cut to 2000 characters. It is never printed in the report. When the gateway timer runs the report, the model calls are counted in run cost like any other model call.
+
+Set `IMPROVE_CLASSIFY_MAX_RUNS=0` (the default) to turn it off.
+
 ## What happens, step by step
 
 1. The command opens the gateway's database file (`SQLITE_DB_PATH`) read-only and reads the failed and held runs from the window, and the lessons whose runs were held more often than they helped. When the gateway is stopped and the database is in WAL mode (SQLite's write-ahead log, the gateway's default), it reads a temporary copy, so the only files SQLite may add next to the database (`-wal` and `-shm`) are ones the running gateway has anyway.
@@ -68,6 +80,7 @@ Inside the gateway the report reads the database file the gateway already has op
 | `SQLITE_DB_PATH` | `./data/factory-memory.db` | Where the runs and lessons are read from. |
 | `IMPROVE_PROPOSE_HOURS` | `0` (off) | Hours between runs of the report inside the gateway, up to 168 (a week). |
 | `IMPROVE_PROPOSE_OPEN_PR` | `false` | With the timer on, open the pull request instead of only sending a notice. Needs `VCS_PROVIDER`. |
+| `IMPROVE_CLASSIFY_MAX_RUNS` | `0` (off) | The most runs with no known cause (`UNCLASSIFIED`) one report sends to the low-tier model to sort, up to 50. Its labels are suggestions only. |
 | `NOTIFY_ADAPTER` | `file` | Where the timer's notice goes: `file` (under `NOTIFY_DIR`) or `stdout`. |
 
 Technical record: ADR 0135, linked as [`../decisions/0135-improvement-proposals-against-the-definition.md`](../decisions/0135-improvement-proposals-against-the-definition.md).

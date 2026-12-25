@@ -2,10 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigError, FACTORY_CHECKOUT_PATH, loadConfig, type Config } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
-import { EvidenceFileError, readEvidence, type Evidence } from '../../improve/evidence';
+import { buildModels } from '../../adapters/registry';
+import { classifyUnclassified, type ModelClassification } from '../../improve/classify';
+import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
 import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, type ProposalVcs } from '../../improve/open-pr';
 import { buildProposal, MIN_REPEATS, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
+import { createLogger } from '../../logging/logger';
+import type { TieredModels } from '../../ports/model';
 import { contextEnv, effectiveEnv, readEnvFile } from '../env-file';
 import { setFix, shellQuote } from '../fixes';
 import { CLI, UsageError, type CliContext, type CommandResult, type Problem } from '../types';
@@ -27,15 +31,49 @@ export interface ImproveData {
   pullRequest?: string;
   /** True when an open pull request already held this proposal, so nothing was pushed. */
   alreadyProposed?: boolean;
+  /** Present only when IMPROVE_CLASSIFY_MAX_RUNS is above 0: the model's labels for runs with no known cause. */
+  modelClassification?: ModelClassification;
 }
 
 export interface ImproveDeps {
   now: () => Date;
   runner: CommandRunner;
   vcsFor: (config: Config, provider: CodeHost, repoPath: string) => ProposalVcs;
+  /** The model for the optional classification step, when the caller passes none. */
+  modelsFor: (config: Config) => TieredModels;
 }
 
-const DEFAULT_DEPS: ImproveDeps = { now: () => new Date(), runner: runCommand, vcsFor: (config, provider, repoPath) => gitProposalVcs(config, provider, repoPath, runCommand) };
+const DEFAULT_DEPS: ImproveDeps = {
+  now: () => new Date(),
+  runner: runCommand,
+  vcsFor: (config, provider, repoPath) => gitProposalVcs(config, provider, repoPath, runCommand),
+  // The command prints only through src/cli/output.ts, so the breaker's log lines are dropped.
+  modelsFor: (config) => buildModels(config, createLogger('silent')),
+};
+
+/**
+ * The optional model step (ADR 0135, part 2b). Unset or 0 does nothing at all, so the report is exactly as before. It
+ * never blocks the report: settings it cannot use give one note, and a model failure leaves runs unclassified.
+ */
+async function modelStep(env: Record<string, string | undefined>, jobs: readonly FailedJob[], models: TieredModels | undefined, deps: ImproveDeps): Promise<{ classification?: ModelClassification; note?: string }> {
+  const raw = env.IMPROVE_CLASSIFY_MAX_RUNS?.trim();
+  if (raw === undefined || raw === '' || raw === '0') return {};
+  let config: Config;
+  try {
+    config = loadConfig(env);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    return { note: `the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the settings are not valid: ${error.issues.join('; ')}` };
+  }
+  if (config.IMPROVE_CLASSIFY_MAX_RUNS === 0) return {};
+  let chosen: TieredModels;
+  try {
+    chosen = models ?? deps.modelsFor(config);
+  } catch (error) {
+    return { note: `the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the model could not be set up: ${error instanceof Error ? error.message : 'unknown error'}` };
+  }
+  return { classification: await classifyUnclassified(jobs, chosen, config.IMPROVE_CLASSIFY_MAX_RUNS) };
+}
 
 function parseDays(value: string | undefined): number {
   if (value === undefined) return DEFAULT_IMPROVE_DAYS;
@@ -56,7 +94,7 @@ function definitionPath(context: CliContext, env: Record<string, string | undefi
  * Reads failed and held runs and lesson outcomes, groups repeated causes and proposes changes to factory.json. A dry
  * run by default; with --open-pr it opens one pull request that changes only the definition file, and never merges.
  */
-export async function improveProposeCommand(context: CliContext, options: { days?: string | undefined; openPr: boolean; database?: string }, deps: ImproveDeps = DEFAULT_DEPS): Promise<CommandResult<ImproveData>> {
+export async function improveProposeCommand(context: CliContext, options: { days?: string | undefined; openPr: boolean; database?: string; models?: TieredModels }, deps: ImproveDeps = DEFAULT_DEPS): Promise<CommandResult<ImproveData>> {
   const days = parseDays(options.days);
   const env = contextEnv(context);
   const to = deps.now();
@@ -77,7 +115,9 @@ export async function improveProposeCommand(context: CliContext, options: { days
   // The shell and the settings file without the definition: a value set there wins, so factory.json is not the place to change it.
   const local = effectiveEnv(readEnvFile(context.envFile), context.env);
   const proposal = buildProposal(evidence.jobs, evidence.lessons, definition, { AGENT_TIMEOUT_MS: local.AGENT_TIMEOUT_MS });
-  const data: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes: evidence.notes, proposal };
+  const step = await modelStep(env, evidence.jobs, options.models, deps);
+  const notes = step.note === undefined ? evidence.notes : [...evidence.notes, step.note];
+  const data: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes, proposal, ...(step.classification === undefined ? {} : { modelClassification: step.classification }) };
   const validateFix = `${CLI} definition validate --file ${shellQuote(definitionFile ?? DEFAULT_DEFINITION_FILE)}`;
   const problems: Problem[] = [
     ...(fileProblem === undefined ? [] : [fileProblem]),
@@ -182,7 +222,19 @@ export function formatImprove(data: ImproveData): string {
     lines.push('Lessons whose runs were held more often than helped (lessons are not in factory.json; read or reset them in the lesson store):');
     lines.push(...proposal.lessons.map((lesson) => `  lesson ${lesson.id} (${lesson.category}): ${lesson.status}, helped ${lesson.helped}, missed ${lesson.missed}`));
   }
+  if (data.modelClassification !== undefined) lines.push(...formatModelClassification(data.modelClassification));
   if (data.pullRequest !== undefined) lines.push(data.alreadyProposed === true ? `Already proposed: this change is waiting for review in ${pullRequestName(data.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.pullRequest)}`);
   else if (proposal.changes.length > 0 && data.dryRun) lines.push(data.definitionFile === undefined ? 'No factory.json was found, so the change cannot be written; set FACTORY_DEFINITION to the definition file.' : `To open this as a pull request against ${data.definitionFile}: ${CLI} improve propose --open-pr`);
   return lines.join('\n');
+}
+
+/** Only factory-made values: fault codes with their fixed meaning and the evidence ids; never the run text the model read. */
+function formatModelClassification(result: ModelClassification): string[] {
+  const lines = [`Runs with no known cause (UNCLASSIFIED) sent to the model: ${result.sent} of ${result.unclassified} (IMPROVE_CLASSIFY_MAX_RUNS, the most sent per report, is ${result.maxRuns}). The model's labels are suggestions for a person; they never change factory.json.`];
+  for (const group of result.groups) {
+    lines.push(`  the model suggests ${group.code} on ${group.tickets} ${group.tickets === 1 ? 'ticket' : 'tickets'}. What it means: ${group.meaning}`);
+    lines.push(...group.runs.map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
+  }
+  if (result.left > 0) lines.push(`  left unclassified: ${result.left} (the model failed, timed out, or answered with a code not on the list)`);
+  return lines;
 }

@@ -281,6 +281,8 @@ const improveTimerSchema = {
   IMPROVE_PROPOSE_HOURS: z.coerce.number().int().min(0).max(168).default(0),
   /** `true` opens the pull request, as `--open-pr` does; otherwise a proposal only sends a notice. */
   IMPROVE_PROPOSE_OPEN_PR: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
+  /** Most runs with no known cause (UNCLASSIFIED) one report sends to the model, one call each; 0 is off (ADR 0135, part 2b). */
+  IMPROVE_CLASSIFY_MAX_RUNS: z.coerce.number().int().min(0).max(50).default(0),
 };
 
 /** Agent idle limit and the heal loop's no-progress stop. Kept apart so other helpers can add blocks beside it. */

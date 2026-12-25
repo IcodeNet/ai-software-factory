@@ -196,7 +196,7 @@ function main(): void {
     { hours: config.IMPROVE_PROPOSE_HOURS, openPr: config.IMPROVE_PROPOSE_OPEN_PR },
     {
       // The gateway's own database, as it opened it; its connections keep the WAL side files in place, so no copy is made (ADR 0135 amendment).
-      run: (openPr) => improveProposeCommand({ cwd: process.cwd(), env: settingsWithoutDefinition, envFile: resolveEnvFilePath(undefined, settingsWithoutDefinition, process.cwd()) }, { openPr, database: path.resolve(config.SQLITE_DB_PATH) }),
+      run: (openPr) => improveProposeCommand({ cwd: process.cwd(), env: settingsWithoutDefinition, envFile: resolveEnvFilePath(undefined, settingsWithoutDefinition, process.cwd()) }, { openPr, database: path.resolve(config.SQLITE_DB_PATH), models }),
       notify: buildNotifyAdapter(config),
       logger,
     },

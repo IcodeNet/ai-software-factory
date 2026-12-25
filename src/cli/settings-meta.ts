@@ -173,6 +173,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
   SELF_IMPROVE_MODE: { group: 'scans', type: 'enum', description: 'What happens to agent-scan suggestions: draft (a person sends each one on) or auto (each becomes a pull request by itself, never merged).' },
   IMPROVE_PROPOSE_HOURS: { group: 'scans', type: 'integer', description: 'Hours between runs of the improvement report inside the gateway (up to 168); 0 is off.' },
   IMPROVE_PROPOSE_OPEN_PR: { group: 'scans', type: 'boolean', description: 'Open the proposal as a pull request (never merged) instead of only sending a notice.' },
+  IMPROVE_CLASSIFY_MAX_RUNS: { group: 'scans', type: 'integer', description: 'Most failed runs with no known cause (UNCLASSIFIED) the improvement report asks the model to sort, per report (up to 50); 0 is off. Its labels are suggestions only.' },
 
   CIRCUIT_FAILURE_THRESHOLD: { group: 'resilience', type: 'integer', description: 'Failures in a row before a provider is skipped; 0 is off.' },
   CIRCUIT_COOLDOWN_SECONDS: { group: 'resilience', type: 'integer', description: 'How long a tripped provider is skipped.' },

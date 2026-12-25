@@ -71,9 +71,13 @@ function evidenceRun(job: FailedJob): EvidenceRun {
 
 /** Deterministic: the same rows always give the same groups, most tickets first, then by code. */
 export function groupFailures(jobs: readonly FailedJob[]): FailureGroup[] {
+  return groupJobs(jobs.map((job) => ({ job, code: faultCodeOf(job) })));
+}
+
+/** Groups runs that already carry a code, as groupFailures does; the model's labels (`classify.ts`) are grouped the same way. */
+export function groupJobs(labelled: ReadonlyArray<{ job: FailedJob; code: string }>): FailureGroup[] {
   const groups = new Map<string, { runs: EvidenceRun[]; keys: Set<string> }>();
-  for (const job of jobs) {
-    const code = faultCodeOf(job);
+  for (const { job, code } of labelled) {
     const group = groups.get(code) ?? { runs: [], keys: new Set<string>() };
     group.runs.push(evidenceRun(job));
     group.keys.add(job.key);
