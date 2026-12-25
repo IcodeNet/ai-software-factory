@@ -644,12 +644,45 @@ describe('AEEP settlement: a pull request bound after an operator clearance', ()
   });
 
   it('should still bring the hold back for another open pull request after the clearance, whether or not one is bound', () => {
-    const { ledger, dispatch, intent } = makeHeldLedger();
+    const bound = makeHeldLedger();
+    const unbound = makeHeldLedger();
+    try {
+      bound.ledger.bindAeepPullRequest({ ...bound.intent, pullRequestNumber: 7 });
+      bound.ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'the bound draft is kept on purpose', AFTER, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      expect(bound.ledger.recordAeepOpenObservation(bound.dispatch.key, 8, AFTER + 2, AFTER + 3)).toEqual({ kind: 'contradicts-settlement', outcome: 'cleared-by-operator', jobId: HOLD_JOB });
+      expect(bound.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+      // No pull request bound: the same clearance and listing must bring the hold back just the same.
+      unbound.ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'checked the head by hand', AFTER, AEEP_PR_UNRESOLVED_WINDOW_MS);
+      expect(unbound.ledger.statusAeepDispatch(HOLD_JOB)?.pullRequestNumber).toBeUndefined();
+      expect(unbound.ledger.recordAeepOpenObservation(unbound.dispatch.key, 8, AFTER + 2, AFTER + 3)).toEqual({ kind: 'contradicts-settlement', outcome: 'cleared-by-operator', jobId: HOLD_JOB });
+      expect(unbound.ledger.statusAeepDispatch(HOLD_JOB)?.revokedEffect).toBe('landed-after-settlement');
+    } finally { bound.ledger.close(); unbound.ledger.close(); }
+  });
+
+  it('should add the clearance-count column to an older ledger file that lacks it, and still leave out the pull request bound there', () => {
+    const file = dbFile();
+    const { ledger, dispatch, intent } = makeHeldLedger({ file });
     try {
       ledger.bindAeepPullRequest({ ...intent, pullRequestNumber: 7 });
       ledger.clearAeepHold(HOLD_JOB, 'ops-amy', 'the bound draft is kept on purpose', AFTER, AEEP_PR_UNRESOLVED_WINDOW_MS);
-      expect(ledger.recordAeepOpenObservation(dispatch.key, 8, AFTER + 2, AFTER + 3)).toEqual({ kind: 'contradicts-settlement', outcome: 'cleared-by-operator', jobId: HOLD_JOB });
     } finally { ledger.close(); }
+    // Make the file what an older gateway wrote: a job_ledger table with no dispatch_pr_bound_clearances column at all.
+    const columns = (db: Database.Database) => db.prepare<[], { name: string }>('PRAGMA table_info(job_ledger)').all().map((c) => c.name);
+    const raw = new Database(file);
+    try {
+      raw.exec('ALTER TABLE job_ledger DROP COLUMN dispatch_pr_bound_clearances');
+      expect(columns(raw)).not.toContain('dispatch_pr_bound_clearances');
+    } finally { raw.close(); }
+    const reopened = new SqliteJobLedger(file);
+    try {
+      expect(reopened.recordAeepOpenObservation(dispatch.key, 7, AFTER + 2, AFTER + 3)).toEqual({ kind: 'already-settled', outcome: 'cleared-by-operator' });
+      expect(reopened.statusAeepDispatch(HOLD_JOB)).toMatchObject({ pullRequestNumber: 7, revokedEffect: 'cleared-by-operator' });
+    } finally { reopened.close(); }
+    const check = new Database(file, { readonly: true });
+    try {
+      expect(columns(check)).toContain('dispatch_pr_bound_clearances');
+      expect(check.prepare<[string], { n: number | null }>('SELECT dispatch_pr_bound_clearances AS n FROM job_ledger WHERE id = ?').get(HOLD_JOB)?.n).toBeNull();
+    } finally { check.close(); }
   });
 });
 
