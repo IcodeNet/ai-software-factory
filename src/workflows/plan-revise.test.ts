@@ -7,7 +7,8 @@ import { SqliteJobLedger } from '../ledger/job-ledger';
 import { workItemRecord } from '../ledger/wire';
 import { makeMockWorkItem } from '../ports/__mocks__/makeMockWorkItem.mock';
 import { agentCalls, makeMockPlanDeps, MOCK_PLAN_JSON } from './__mocks__/makeMockPlanDeps.mock';
-import { onPlanExpired, startPlanExpirySweep } from './plan-expiry';
+import { finishExpiredRuns, onPlanExpired, startPlanExpirySweep } from './plan-expiry';
+import { isAwaitingReviewJob } from '../gateway/job-result';
 import { onPlanRejected, revisePlan } from './plan-revise';
 import type { PipelineDeps } from './ticket-to-pr';
 
@@ -45,6 +46,28 @@ describe('a reject at a plan gate', () => {
     const followUp = await onPlanRejected(gate(gateId), { gates: store, jobs: ledger, enqueue });
 
     expect([followUp, enqueue.mock.calls, ledger.list({ limit: 1 }).jobs[0]?.result]).toEqual(['revise', [[gateId, 'PROJ-1']], `plan changes requested at gate ${gateId}; re-planning as job plan-resume:${gateId}`]);
+  });
+
+  it('should leave the row as it was and report the refusal when the revision cannot be queued', async () => {
+    const { store, ledger, gateId } = await rejectedTicket(1);
+
+    const followUp = await onPlanRejected(gate(gateId), { gates: store, jobs: ledger, enqueue: () => 'closed' });
+
+    expect([followUp, ledger.list({ limit: 1 }).jobs[0]?.result]).toEqual(['refused', `waiting for a person to review the plan at gate ${gateId}`]);
+  });
+
+  it('should keep the ticket waiting on the revision when the reject comes while the run is still pausing', async () => {
+    const store = new SqliteGateStore(':memory:');
+    gates = store;
+    const notify = { id: 'fake', send: vi.fn(async () => {
+      const [open] = await store.listPending();
+      await store.decide(open?.id ?? '', makeMockApprover(), { kind: 'reject', itemId: 'plan', reason: 'Split it' });
+      return { provider: 'fake', delivered: true };
+    }) };
+
+    const outcome = await processTicket(makeMockWorkItem(), makeMockPlanDeps([MOCK_PLAN_JSON]), { gate: { store, expiryHours: 48, notify, round: { revision: 0, maxRevisions: 1 } } });
+
+    expect(outcome.status).toBe('awaiting_review');
   });
 
   it('should end the run for a person when no change requests are left', async () => {
@@ -87,6 +110,19 @@ describe('revisePlan', () => {
     expect([outcome.status, agentCalls(deps, 'plan').length]).toEqual(['awaiting_review', 2]);
   });
 
+  it('should wait at the next round gate a recovered revision already opened, without planning again', async () => {
+    const { store, deps, gateId } = await rejectedTicket(1);
+    const first = await revisePlan(gateId, { gates: store, pipeline: deps });
+
+    const again = await revisePlan(gateId, { gates: store, pipeline: deps }, true);
+
+    expect([again, agentCalls(deps, 'plan').length]).toEqual([{ status: 'awaiting_review', ticketId: 'PROJ-1', gateId: first.status === 'awaiting_review' ? first.gateId : '' }, 2]);
+  });
+
+  it('should not show a finished plan resume job as waiting for plan review', () => {
+    expect(isAwaitingReviewJob({ state: 'done', source: 'plan-resume', result: 'waiting for a person to review the plan at gate ticket-to-pr:PROJ-1:abcd1234' })).toBe(false);
+  });
+
   it('should stop with ignored and needs a person when the stored round is already at the limit', async () => {
     const { store, deps, gateId } = await rejectedTicket(0);
 
@@ -102,7 +138,7 @@ describe('plan gate expiry', () => {
     const ledger = new SqliteJobLedger(':memory:');
     jobs = ledger;
     const events = { emit: vi.fn() };
-    const store = new SqliteGateStore(':memory:', { now: () => now, onExpired: (expired) => onPlanExpired(expired, { jobs: ledger, events }) });
+    const store = new SqliteGateStore(':memory:', { now: () => now, onExpired: (expired) => void onPlanExpired(expired, { gates: store, jobs: ledger, events }) });
     gates = store;
     await store.open(makeMockPlanGateInput());
     ledger.recordFinished('PROJ-1', workItemRecord(makeMockWorkItem(), 'webhook'), 'done', 'waiting for a person to review the plan at gate ticket-to-pr:PROJ-1:abcd1234');
@@ -114,6 +150,27 @@ describe('plan gate expiry', () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     expect([events.emit.mock.calls, ledger.list({ limit: 1 }).jobs[0]?.state]).toEqual([[[{ type: 'run.finished', runId: 'ticket-to-pr:PROJ-1:abcd1234', workflow: 'ticket-to-pr', outcome: 'failed', payload: { fault: 'GATE_EXPIRED', gateId: 'ticket-to-pr:PROJ-1:abcd1234' } }]], 'failed']);
+  });
+
+  it('should finish the run that paused at the gate, naming the gate in the payload', async () => {
+    const { store, gateId } = await rejectedTicket(1);
+    const events = { emit: vi.fn() };
+    const runId = (await store.resumePoint(gateId))?.runId;
+
+    await onPlanExpired({ id: gateId, workflowId: 'ticket-to-pr', stepId: 'plan', correlationId: 'PROJ-1' }, { gates: store, events });
+
+    expect([runId?.startsWith('ticket-to-pr:PROJ-1:'), runId === gateId, events.emit.mock.calls[0]?.[0].runId === runId, events.emit.mock.calls[0]?.[0].payload]).toEqual([true, false, true, { fault: 'GATE_EXPIRED', gateId }]);
+  });
+
+  it('should write the missing event at start-up only for an expired gate whose kept run has no finish', async () => {
+    const events = { emit: vi.fn() };
+    const ended = [{ id: 'g-kept', state: 'expired' as const }, { id: 'g-finished', state: 'expired' as const }, { id: 'g-purged', state: 'expired' as const }, { id: 'g-rejected', state: 'rejected' as const }];
+    const finished: Record<string, boolean | undefined> = { 'g-kept': false, 'g-finished': true, 'g-rejected': false };
+    const store = { endedFor: vi.fn(async () => ended), resumePoint: vi.fn(async () => undefined) };
+
+    const written = await finishExpiredRuns(store, events, (runId) => finished[runId]);
+
+    expect([written, events.emit.mock.calls.map(([event]) => event.runId)]).toEqual([1, ['g-kept']]);
   });
 
   it('should sweep at start-up and every 15 minutes, and stop when the gateway shuts down', async () => {

@@ -17,6 +17,8 @@ export interface ResumePoint {
   workItem?: { id: string; title: string; description: string; acceptanceCriteria: string; origin?: string };
   /** The plan gate's round: change requests used, the limit, and planner attempts per round. Server-side only (ADR 0130). */
   plan?: { revision: number; maxRevisions: number; maxAttempts: number };
+  /** The id of the run that paused here, so an expiry can finish that run's events (ADR 0130). */
+  runId?: string;
 }
 
 /** Item types whose gate holds exactly one item: a reviewer edits it, and an `add` is refused. */

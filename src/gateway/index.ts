@@ -9,7 +9,7 @@ import { layerDefinition } from '../definition/apply';
 import { planStageStartupProblems, type PlanStageSettings } from '../definition/plan-section';
 import type { PlanOptions } from '../workflows/plan-stage';
 import { planStanding, reconcilePlans, resumeFinishedIn } from '../workflows/plan-resume';
-import { startPlanExpirySweep } from '../workflows/plan-expiry';
+import { finishExpiredRuns, startPlanExpirySweep } from '../workflows/plan-expiry';
 import type { GateStore } from '../gate/types';
 import type { NotifyPort } from '../ports/notify';
 import type { Server } from 'node:http';
@@ -207,8 +207,7 @@ function main(): void {
           if (standing.state === 'waiting') return 'duplicate';
           // A confirm whose resume was never written: the ticket goes on through that resume, not through a new plan.
           if (standing.state === 'resume_missing' && standing.decision === 'revise') {
-            await edges.onPlanRejected({ id: standing.gateId, correlationId: item.id });
-            return 'duplicate';
+            return (await edges.onPlanRejected({ id: standing.gateId, correlationId: item.id })) === 'refused' ? 'closed' : 'duplicate';
           }
           if (standing.state === 'resume_missing') return edges.queuePlanResume(standing.gateId, item.id) === 'closed' ? 'closed' : 'duplicate';
           return queue.enqueue(item.id, () => runWebhookItem(item), workItemRecord(item, 'webhook'));
@@ -224,6 +223,14 @@ function main(): void {
       .catch((error: unknown) => {
         logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'plan sweep at startup failed; it runs again at the next start, and a re-delivered ticket queues its own missing resume');
       });
+    // Before the expiry sweep starts, so an expiry it causes is ended by the listener and not written twice.
+    const runFinished = (runId: string): boolean | undefined => {
+      const run = intake.eventLog.getRun(runId);
+      return run === undefined ? undefined : run.events.some((event) => event.type === 'run.finished');
+    };
+    void finishExpiredRuns(edges.gates, withOtel(intake.eventLog), runFinished).catch((error: unknown) => {
+      logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'finishing the runs of expired plan gates at startup failed; it runs again at the next start');
+    });
   }
 
   // With the stage off no plan gate exists, so no sweep starts and the timers are as before.
@@ -284,7 +291,7 @@ function main(): void {
 }
 
 /** Only webhook tickets plan (ADR 0130), and always with their gate; no plan section gives undefined, so runs are as before. */
-export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open' | 'latestFor' | 'get'>; gateExpiryHours: number; notify: () => NotifyPort; resumeFinished?: (gateId: string) => Promise<boolean> }): PlanOptions | undefined {
+export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open' | 'latestFor' | 'get' | 'resumePoint'>; gateExpiryHours: number; notify: () => NotifyPort; resumeFinished?: (gateId: string) => Promise<boolean> }): PlanOptions | undefined {
   if (plan === undefined) return undefined;
   return { maxAttempts: plan.maxAttempts, gate: { store: parts.gates, expiryHours: plan.expiryHours ?? parts.gateExpiryHours, notify: parts.notify(), round: { revision: 0, maxRevisions: plan.maxRevisions }, ...(parts.resumeFinished === undefined ? {} : { resumeFinished: parts.resumeFinished }) } };
 }

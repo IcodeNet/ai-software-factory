@@ -466,6 +466,9 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     const paused = await openPlanGate(gate, { item, workflowId: TICKET_TO_PR_ID, plan: planned.output as WorkPlan, maxAttempts: options.plan?.maxAttempts ?? 1, log }, input);
     // A reject or an expiry while the notice was sent found no waiting row to end, so the run ends here instead.
     const ended = paused.status === 'paused' ? (await gate.store.get(paused.gateId))?.state : undefined;
+    const round = ended === 'rejected' && paused.status === 'paused' ? (await gate.store.resumePoint(paused.gateId))?.plan : undefined;
+    // With change requests left, the reject already queued a revision, so the ticket waits on it rather than ending.
+    if (round !== undefined && round.revision < round.maxRevisions) return paused;
     if (ended === 'rejected' || ended === 'expired') return { status: 'failed', reason: `the plan was ${ended} at gate ${paused.status === 'paused' ? paused.gateId : ''} before the run paused`, retryable: false };
     return paused;
   };

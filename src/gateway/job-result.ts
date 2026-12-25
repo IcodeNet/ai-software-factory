@@ -37,13 +37,13 @@ export function revisingResultLine(gateId: string): string {
 }
 
 /** A plan resumed or re-planned after a person answered its gate: still in progress, so it is not shown as done. */
-export function isPlanInProgressJob(job: { state: string; result?: string | undefined }): boolean {
-  if (job.state !== 'done' || job.result === undefined) return false;
+export function isPlanInProgressJob(job: { state: string; result?: string | undefined; source?: string }): boolean {
+  if (job.state !== 'done' || job.result === undefined || job.source === PLAN_RESUME_SOURCE) return false;
   return (job.result.startsWith(RESUMING_LEAD) && job.result.includes('; the run is going on as job plan-resume:')) || (job.result.startsWith(REVISING_LEAD) && job.result.includes('; re-planning as job plan-resume:'));
 }
 
 /** A ticket row whose plan waits at its gate, is being resumed or is being re-planned: not finished yet, so metrics leave it out. */
-export function isPlanPendingJob(job: { state: string; result?: string | undefined }): boolean {
+export function isPlanPendingJob(job: { state: string; result?: string | undefined; source?: string }): boolean {
   return isAwaitingReviewJob(job) || isPlanInProgressJob(job);
 }
 
@@ -84,8 +84,8 @@ export function deliversChange(result: string | undefined): boolean {
 }
 
 /** True when a stored result line says the job's plan waits at a gate; such a job is neither delivered nor finished. */
-export function isAwaitingReviewJob(job: { state: string; result?: string | undefined }): boolean {
-  return job.state === 'done' && job.result !== undefined && job.result.split(' | ').some((part) => part.startsWith(AWAITING_LEAD));
+export function isAwaitingReviewJob(job: { state: string; result?: string | undefined; source?: string }): boolean {
+  return job.state === 'done' && job.source !== PLAN_RESUME_SOURCE && job.result !== undefined && job.result.split(' | ').some((part) => part.startsWith(AWAITING_LEAD));
 }
 
 /** The ledger source of a confirmed plan's resume job (ADR 0130); its result is copied onto the ticket's own row. */

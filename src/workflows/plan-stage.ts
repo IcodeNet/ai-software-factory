@@ -17,7 +17,7 @@ import type { EngineStepResult, StepContext } from './types';
 
 /** Where an accepted plan waits for a person: the `work-plan` gate (ADR 0130, build step 3). */
 export interface PlanGateOptions {
-  store: Pick<GateStore, 'open' | 'latestFor' | 'get'>;
+  store: Pick<GateStore, 'open' | 'latestFor' | 'get' | 'resumePoint'>;
   /** True once a confirmed gate's resume job has finished; unset means a confirmed gate is never waited on again. */
   resumeFinished?: (gateId: string) => Promise<boolean>;
   /** Hours until the gate expires; the store refuses anything to do with it after that. */
@@ -216,7 +216,7 @@ export async function openPlanGate(gate: PlanGateOptions, context: PlanGateConte
         policy: { requiredApproverRole: GATE_APPROVER_ROLE, expiresAfterHours: gate.expiryHours, requireSecondPerson: false },
         items: [{ id: 'plan', type: WORK_PLAN_TYPE, payload: context.plan, hash: '', origin: 'workflow' }],
       },
-      { resume: { workflowId, stepId: PLAN_STEP.id, event: redactWorkEvent(input.event), previous: { triage: input.previous['triage'], recall: input.previous['recall'] }, workItem, plan: { ...(gate.round ?? { revision: 0, maxRevisions: 0 }), maxAttempts: context.maxAttempts } } },
+      { resume: { workflowId, stepId: PLAN_STEP.id, event: redactWorkEvent(input.event), previous: { triage: input.previous['triage'], recall: input.previous['recall'] }, workItem, plan: { ...(gate.round ?? { revision: 0, maxRevisions: 0 }), maxAttempts: context.maxAttempts }, runId: input.runId } },
     );
   } catch (error) {
     return refuse(`the plan gate could not be opened: ${error instanceof Error ? error.message : 'unknown error'}`);
