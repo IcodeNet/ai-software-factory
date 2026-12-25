@@ -28,6 +28,7 @@ import { pendingTicketCount, RISK_CAPTURE_ID, createRiskCaptureRuntime, riskCapt
 import { createDefectResponderRuntime, DEFECT_RESPONDER_ID, defectResponderFactory, defectResponderWorkflow, fixWithTicketToPr, type DefectResponderDeps } from '../workflows/defect-responder';
 import { createTicketToPrRuntime, TICKET_TO_PR_ID, ticketToPrWorkflow, workItemFromEvent, type PipelineDeps } from '../workflows/ticket-to-pr';
 import { eventRecord } from '../ledger/wire';
+import { assertPlansValid } from '../workflows/plan-stage';
 import type { EnqueueResult, JobQueue } from './job-queue';
 import { afterRun, buildWriteBacks, type WriteBack } from './write-back';
 import { createScanRouter } from './scan-router';
@@ -49,7 +50,7 @@ export interface EdgeWiring {
   /** Stops live runs; empty unless GATE_APPROVE_TOKEN is set. */
   stopRouter: Router;
   /** Read by the `/inbox` route for the gates waiting on a person, and by `/metrics/summary` for the gates a person answered. */
-  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween'>;
+  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween' | 'open'>;
   close: () => void;
 }
 
@@ -126,12 +127,15 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     logger,
     beforeConfirm: async (gateId, req) => {
       const gate = await gates.get(gateId);
+      if (gate?.workflowId === TICKET_TO_PR_ID) assertPlansValid(gate);
       if (gate?.workflowId !== RISK_CAPTURE_ID || gate.stepId !== 'ticket-review') return;
       const { count } = await pendingTicketCount(gates, gateId);
       const answered: unknown = (req.body as { ticketCount?: unknown } | undefined)?.ticketCount;
       if (answered !== count) throw new GateRefusedError(gateId, `send "ticketCount": ${count} to confirm that ${count} ticket(s) will be created`);
     },
     onConfirmed: async (gate) => {
+      // A confirmed plan gate resumes with ADR 0130 build step 3b; until then nothing opens one in production.
+      if (gate.workflowId === TICKET_TO_PR_ID) return;
       if (gate.workflowId === RISK_CAPTURE_ID && gate.stepId === 'ticket-review') {
         const { question } = await pendingTicketCount(gates, gate.id);
         riskStore.appendAudit({ who: gate.confirmedBy ?? 'unknown', correlationId: gate.correlationId, action: 'confirm', subject: gate.id, detail: `${question} yes` });

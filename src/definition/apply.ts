@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { FILE_NOT_FOUND, loadDefinition } from './load';
+import { planStageFrom, type PlanStageSettings } from './plan-section';
 import { definitionToSettings } from './to-settings';
 
 type Env = Record<string, string | undefined>;
@@ -16,7 +17,7 @@ export interface DefinitionMerge {
 export type DefinitionLayer =
   | { state: 'off'; env: Env }
   | { state: 'invalid'; file: string; missing: boolean; problems: string[]; env: Env }
-  | ({ state: 'loaded'; file: string; name: string; description?: string; keys: string[] } & DefinitionMerge);
+  | ({ state: 'loaded'; file: string; name: string; description?: string; keys: string[]; /** Set only when the plan stage is switched on. */ plan?: PlanStageSettings } & DefinitionMerge);
 
 /** Blank means unset, as for optionalText in env.ts, so a blank `.env` line copied from `.env.example` lets the definition fill it. */
 const isSet = (value: string | undefined): value is string => value !== undefined && value.trim() !== '';
@@ -60,5 +61,6 @@ export function layerDefinition(env: Env, cwd: string): DefinitionLayer {
   if (!loaded.ok) return { state: 'invalid', file, missing: loaded.problems[0] === FILE_NOT_FOUND, problems: loaded.problems.map((problem) => `FACTORY_DEFINITION (${file}): ${problem}`), env };
   const { name, description } = loaded.definition;
   const settings = definitionToSettings(loaded.definition);
-  return { state: 'loaded', file, name, ...(description === undefined ? {} : { description }), keys: Object.keys(settings), ...mergeDefinitionSettings(env, settings) };
+  const plan = planStageFrom(loaded.definition);
+  return { state: 'loaded', file, name, ...(description === undefined ? {} : { description }), ...(plan === undefined ? {} : { plan }), keys: Object.keys(settings), ...mergeDefinitionSettings(env, settings) };
 }

@@ -12,7 +12,7 @@ import { metricsFromResponse, type MetricsView } from './metrics';
 import { inboxFromResponse, type InboxResponse } from './inbox';
 import { TicketTrail } from './ticket-trail';
 import { scansFromResponse, type ScansResponse } from './scans';
-import { ageText, deliveredLine, JOB_STATES, jobsFromResponse, lastOutputText, nextStep, pausedLine, RESUME_FIX, settledTrail, STATE_LABEL, visibleJobs, type JobsResponse, type JobState } from './jobs';
+import { ageText, deliveredLine, JOB_STATES, jobsFromResponse, jobStateLabel, lastOutputText, nextStep, pausedLine, RESUME_FIX, settledTrail, STATE_LABEL, visibleJobs, type JobsResponse, type JobState } from './jobs';
 
 interface Banner {
   text: string;
@@ -138,7 +138,7 @@ export function DashboardPage(): ReactElement {
                         <code>{job.key}</code>
                         <div className="match-section">{job.source}</div>
                       </th>
-                      <td className={job.state === 'done' ? 'ok' : job.state === 'failed' || job.state === 'quarantined' ? 'fail' : undefined}>{STATE_LABEL[job.state]}</td>
+                      <td className={job.awaitingReview === true ? undefined : job.state === 'done' ? 'ok' : job.state === 'failed' || job.state === 'quarantined' ? 'fail' : undefined}>{jobStateLabel(job)}</td>
                       <td>{job.attempts}</td>
                       <td title={job.updatedAt}>{ageText(job.updatedAt, now)}</td>
                       <td>

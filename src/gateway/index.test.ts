@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { scaleSignalFor } from './index';
+import { describe, expect, it, vi } from 'vitest';
+import type { NotifyPort } from '../ports/notify';
+import { scaleSignalFor, webhookPlanOptions } from './index';
 
 describe('scaleSignalFor', () => {
   it('should return nothing when no scale queue account is configured, keeping the gateway always on', () => {
@@ -51,5 +52,24 @@ describe('gateway: the inbound AEEP route\'s server timeouts', () => {
     const listen = code.indexOf('const server = app.listen(');
     expect(listen).toBeGreaterThanOrEqual(0);
     expect(found[0]?.index).toBeGreaterThan(listen);
+  });
+});
+
+describe('webhookPlanOptions', () => {
+  const gates = { open: vi.fn() };
+  const notifier: NotifyPort = { id: 'fake', send: vi.fn() };
+
+  it('should give no plan options and build no notifier when factory.json does not switch the stage on', () => {
+    const notify = vi.fn(() => notifier);
+
+    expect([webhookPlanOptions(undefined, { gates, gateExpiryHours: 72, notify }), notify.mock.calls.length]).toEqual([undefined, 0]);
+  });
+
+  it('should use GATE_EXPIRY_HOURS for the gate when the plan section sets no expiry', () => {
+    expect(webhookPlanOptions({ maxAttempts: 2 }, { gates, gateExpiryHours: 72, notify: () => notifier })).toEqual({ maxAttempts: 2, gate: { store: gates, expiryHours: 72, notify: notifier } });
+  });
+
+  it('should use the plan section expiry when it sets one', () => {
+    expect(webhookPlanOptions({ maxAttempts: 1, expiryHours: 48 }, { gates, gateExpiryHours: 72, notify: () => notifier })?.gate?.expiryHours).toBe(48);
   });
 });

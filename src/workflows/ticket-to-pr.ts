@@ -28,7 +28,7 @@ import { runWorkflow, type RunResult } from './engine';
 import type { RunRegistry } from './run-registry';
 import type { EngineStepResult, QuarantineRequest, StepContext, WorkflowRuntime } from './types';
 import { untrustedBlock } from '../lib/untrusted-text';
-import { PLAN_STEP, planFromPrevious, planSection, runPlanStep, type PlanOptions } from './plan-stage';
+import { openPlanGate, PLAN_STEP, planFromPrevious, planSection, runPlanStep, type PlanOptions, type WorkPlan } from './plan-stage';
 
 export interface Workspace {
   create(workspacePath: string, branchName: string): Promise<void>;
@@ -102,7 +102,9 @@ export type TicketOutcome =
   | { status: 'quarantined'; ticketId: string; attempts: number; branch: string; reason: string; fault: Fault }
   | { status: 'no_changes'; ticketId: string }
   /** A hook stopped the run. `branch` is set when there was work to keep. */
-  | { status: 'blocked'; ticketId: string; stepId: string; reason: string; fault: Fault; branch?: string };
+  | { status: 'blocked'; ticketId: string; stepId: string; reason: string; fault: Fault; branch?: string }
+  /** The plan waits for a person at gate `gateId`; no branch or worktree exists yet (ADR 0130). */
+  | { status: 'awaiting_review'; ticketId: string; gateId: string };
 
 export const TICKET_TO_PR_ID = 'ticket-to-pr';
 
@@ -436,8 +438,15 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     return { status: 'done', output: { lessons: deps.memory.retrieveRelevantMemories(`${item.title} ${item.acceptanceCriteria || item.description}`, 2) } };
   };
 
-  const plan = (input: StepContext): Promise<EngineStepResult> =>
-    runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log }, input);
+  /** The checkout is gone before the gate opens, so a paused run holds no files. */
+  const plan = async (input: StepContext): Promise<EngineStepResult> => {
+    const planned = await runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log }, input);
+    const gate = options.plan?.gate;
+    if (planned.status !== 'done' || gate === undefined) return planned;
+    // A run stopped or timed out while the checkout was removed has already ended, so it must leave no gate behind.
+    if (input.signal?.aborted === true) return { status: 'failed', reason: 'the run was stopped before its plan gate opened', retryable: false };
+    return openPlanGate(gate, { item, workflowId: TICKET_TO_PR_ID, plan: planned.output as WorkPlan, log }, input);
+  };
 
   const implement = async (input: StepContext): Promise<EngineStepResult> => {
     if (options.resumeFromBranch === undefined) await deps.workspace.create(workspacePath, branches.work);
@@ -580,6 +589,7 @@ export function toTicketOutcome(item: WorkItem, result: RunResult<string | undef
     case 'not_triggered':
       return { status: 'ignored', ticketId: item.id, needsHuman };
     case 'paused':
+      if (result.stepId === PLAN_STEP.id) return { status: 'awaiting_review', ticketId: item.id, gateId: result.gateId };
       return { status: 'blocked', ticketId: item.id, stepId: result.stepId, reason: `paused at gate ${result.gateId}`, fault: classifyStop('blocked', `paused at gate ${result.gateId}`) };
     case 'blocked':
       return { status: 'blocked', ticketId: item.id, stepId: result.stepId, reason: result.reason, fault: result.fault, ...(result.preserved ? { branch: result.preserved } : {}) };

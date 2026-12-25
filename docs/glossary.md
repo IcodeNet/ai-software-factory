@@ -385,7 +385,7 @@ These are the exact words the code returns. Each entry names the file that defin
 
 **Template field states: `missing`, `unclear`.** Why a ticket failed its template: a required field is absent; or it is a placeholder, too short, or not an allowed value. In this project: `src/templates/validate.ts`. Risk scoring also uses `unclear` for a signal it cannot score; those are always drafted.
 
-**Ticket outcomes: `ignored`, `branch_pushed`, `pr_created`, `quarantined`, `no_changes`, `blocked`.** How a ticket run ended: triage said skip; branch pushed with no PR provider; pull request opened; failed work kept on a quarantine branch; the agent changed nothing; a hook stopped the run. In this project: `TicketOutcome` in `src/workflows/ticket-to-pr.ts`.
+**Ticket outcomes: `ignored`, `branch_pushed`, `pr_created`, `quarantined`, `no_changes`, `blocked`, `awaiting_review`.** How a ticket run ended: triage said skip; branch pushed with no PR provider; pull request opened; failed work kept on a quarantine branch; the agent changed nothing; a hook stopped the run; the plan waits for a person at its `work-plan` gate ([ADR 0130](decisions/0130-stages-as-data.md)). In this project: `TicketOutcome` in `src/workflows/ticket-to-pr.ts`.
 
 **Workflow results: `completed`, `skipped`, `paused`, `quarantined`, `blocked`, `not_triggered`.** How a workflow run ended. `paused` means it waits at a gate; `not_triggered` means the event did not match the workflow's trigger. In this project: `WorkflowRunResult` in `src/workflows/types.ts`.
 

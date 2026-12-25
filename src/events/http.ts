@@ -3,7 +3,7 @@ import express from 'express';
 import { secretsMatch } from '../lib/secret-compare';
 import type { Logger } from '../logging/logger';
 import { JOB_STATES, type JobListing, type JobState, type WindowJob } from '../ledger/job-ledger';
-import { isDeliveredJob } from '../gateway/job-result';
+import { isAwaitingReviewJob, isDeliveredJob } from '../gateway/job-result';
 import type { ScanRunRecord } from '../scan/schedule';
 import { eventIdOf, RUN_ID_PATTERN, type RunEvent, type RunEventReader, type RunSummary } from '../ports/run-event';
 import { runTrail, type RunTrail } from './run-trail';
@@ -154,7 +154,7 @@ export function createEventsRouter(options: EventsRouterOptions): express.Router
       return;
     }
     const listing = options.jobs.list({ ...(state === undefined ? {} : { state }), limit });
-    const trailed = withTrail(listing.jobs.map((job) => ({ ...job, delivered: isDeliveredJob(job) })), options.reader.listRuns(MAX_RUN_LIMIT), (runId) => options.reader.getRun(runId));
+    const trailed = withTrail(listing.jobs.map((job) => ({ ...job, delivered: isDeliveredJob(job), ...(isAwaitingReviewJob(job) ? { awaitingReview: true } : {}) })), options.reader.listRuns(MAX_RUN_LIMIT), (runId) => options.reader.getRun(runId));
     res.json({ enabled: true, pausedBy, ...listing, jobs: withLastOutput(trailed, options.liveProgress?.() ?? []) });
   });
 

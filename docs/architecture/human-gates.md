@@ -10,7 +10,7 @@ A gate is a point where a workflow stops and waits for a person.
 
 ## Two-gate pattern
 
-Implementation status: partly built. `defect-responder` uses one gate, before a fix. Ticket-draft gates are not built.
+Implementation status: partly built. `defect-responder` uses one gate, before a fix. `ticket-to-pr` can open one `work-plan` gate, before any code ([ADR 0130](../decisions/0130-stages-as-data.md)); its resume is not built yet, so it cannot be switched on. Ticket-draft gates are not built.
 
 Workflows that create things in other systems use two gates:
 
@@ -38,7 +38,15 @@ Gate states:
 
 **Resume.** When the step opens the gate it also saves a *resume point* (the redacted event and the outputs of the earlier steps). `resumeFromGate(gateId, deps)` checks the gate is `confirmed`, builds a fresh runtime for the workflow, keeps only the steps after the gate, and runs them through the normal engine. The gate step's output becomes the confirmed gate (who, when, accepted items). A resume is claimed in the database first, so it runs once even after a double click. See [ADR 0031](../decisions/0031-gate-resume-by-tail-runtime.md).
 
-The gateway resumes a paused workflow on its own: the `onConfirmed` hook in `src/gateway/edges.ts` calls `resumeFromGate` once a gate is confirmed.
+The gateway resumes a paused workflow on its own: the `onConfirmed` hook in `src/gateway/edges.ts` calls `resumeFromGate` once a gate is confirmed. A confirmed `work-plan` gate is not resumed yet (ADR 0130 build step 3b).
+
+### The `work-plan` gate
+
+The plan stage of ticket-to-pr opens it after the planner answers with a valid work plan (a JSON list of steps, each with a summary and the files it touches, and a list of risks). It holds one item of type `work-plan`, asks for the `gate-approver` role, expires after `workflows.ticketToPr.plan.gate.expiryHours` hours (or `GATE_EXPIRY_HOURS`), and never asks for a second person. Its resume point also keeps the ticket (id, title, description, acceptance criteria, and `origin`, the ticket's address on its tracker when it has one, so the result can be posted back there), masked like the rest of the point, and the triage and recall outputs. The run ends with the ticket outcome `awaiting_review`; the job finishes as `done`, the Dashboard shows it as "Waiting for plan review", and it is not counted as delivered or finished. No worktree exists while it waits.
+
+- **Approve, or edit and confirm.** An edited plan is masked like any edit, and the confirm (`/confirm` or `/approve`) is refused with `409` while any plan on the gate is not a valid work plan.
+- **No add.** A `work-plan` gate holds one plan, so an `add` decision is refused with `409` (`SINGLE_ITEM_TYPES` in `src/gate/types.ts`).
+- **Reject** (asking for changes) and the expiry sweep come with build step 4.
 
 ## Explicit final confirmation by a named human
 
@@ -80,7 +88,7 @@ Every route needs `Authorization: Bearer <GATE_APPROVE_TOKEN>`. The token is com
 | `POST /gates/:id/approve` | Approves every undecided item, then confirms. Optional `{ "reason" }`. |
 | `POST /gates/:id/reject` | Rejects every item. Needs `{ "reason" }`. |
 
-Answers: `401` bad token, `400` bad body or handle, `404` unknown gate, `409` the store refused (expired, wrong state, missing reason, second-person rule).
+Answers: `401` bad token, `400` bad body or handle, `404` unknown gate, `409` the store refused (expired, wrong state, missing reason, second-person rule, an `add` on a `work-plan` gate, or a confirm while an edited plan is not a valid work plan).
 
 With one shared token, the handle is *claimed* by whoever holds the token, not proven. That is a known limit; see [ADR 0032](../decisions/0032-shared-gate-approve-token.md).
 

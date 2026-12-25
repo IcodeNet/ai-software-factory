@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deliversChange, isDeliveredJob, resultOf } from './job-result';
+import { deliversChange, finalStateOf, isAwaitingReviewJob, isDeliveredJob, resultOf, writeBackText } from './job-result';
 
 const PR = { status: 'completed', outputs: { dispatch: { status: 'pr_created', ticketId: 'T-1', attempts: 1, pullRequest: 'https://github.com/o/r/pull/7' } } };
 const BRANCH = { status: 'completed', outputs: { dispatch: { status: 'branch_pushed', ticketId: 'T-1', attempts: 3, branch: 'ai-factory/t-1' } } };
@@ -76,5 +76,27 @@ describe('isDeliveredJob', () => {
 
   it('should not count a job as delivered when it is quarantined, even with a branch line', () => {
     expect(isDeliveredJob({ state: 'quarantined', result: 'branch ai-factory/t-1 pushed (no pull request provider)' })).toBe(false);
+  });
+});
+
+describe('a plan waiting at its gate', () => {
+  const AWAITING = { status: 'awaiting_review', ticketId: 'T-1', gateId: 'ticket-to-pr:T-1:abcd1234' };
+
+  it('should name the gate a person must answer when the ticket waits for plan review', () => {
+    expect(resultOf(AWAITING)).toBe('waiting for a person to review the plan at gate ticket-to-pr:T-1:abcd1234');
+  });
+
+  it('should finish the job as done when the ticket waits for plan review', () => {
+    expect(finalStateOf(AWAITING)).toBe('done');
+  });
+
+  it('should mark the job as awaiting review and not delivered when its result names the plan gate', () => {
+    const job = { state: 'done', result: 'waiting for a person to review the plan at gate ticket-to-pr:T-1:abcd1234' };
+
+    expect([isAwaitingReviewJob(job), isDeliveredJob(job)]).toEqual([true, false]);
+  });
+
+  it('should post no comment on the ticket when the ticket waits for plan review', () => {
+    expect(writeBackText(AWAITING)).toBeUndefined();
   });
 });

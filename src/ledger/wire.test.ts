@@ -45,7 +45,7 @@ describe('wireIntakeDurability timed ledger purge', () => {
   it('should purge an old finished job on the next tick when the gateway keeps running past the window', () => {
     vi.useFakeTimers({ now: new Date('2026-10-01T09:00:00.000Z') });
     const wired = wireIntakeDurability(LEDGER_ON, makeMockLogger());
-    const id = wired.ledger?.record('ACME-1', workItemRecord(makeMockWorkItem())) ?? '';
+    const id = wired.ledger?.record('ACME-1', workItemRecord(makeMockWorkItem(), 'webhook')) ?? '';
     wired.ledger?.claim(id);
     wired.ledger?.finish(id, 'done');
     vi.setSystemTime(new Date('2026-11-01T09:00:00.000Z'));
@@ -95,7 +95,7 @@ describe('wireIntakeDurability timed ledger purge', () => {
   it('should keep a steering note while its job is kept, so the ticket does not read as hands-off', () => {
     vi.useFakeTimers({ now: new Date('2026-10-01T09:00:00.000Z') });
     const wired = wireIntakeDurability(LEDGER_ON, makeMockLogger());
-    const id = wired.ledger?.record('ACME-1', workItemRecord(makeMockWorkItem())) ?? '';
+    const id = wired.ledger?.record('ACME-1', workItemRecord(makeMockWorkItem(), 'webhook')) ?? '';
     wired.ledger?.claim(id);
     wired.ledger?.recordSteer('ticket-to-pr:ACME-1:a1', 'river.lead', 12);
     vi.setSystemTime(new Date('2026-10-11T09:00:00.000Z'));
@@ -174,8 +174,8 @@ describe('wireIntakeDurability timed delivery id purge', () => {
 });
 
 describe('workItemRecord', () => {
-  it('should tag the legacy route and keep the item as the payload', () => {
-    expect(workItemRecord(makeMockWorkItem())).toEqual({ source: 'jira-or-ado', summary: 'Add greet helper', payload: { kind: 'work-item', item: makeMockWorkItem() } });
+  it('should tag the legacy route and keep the item and its origin as the payload', () => {
+    expect(workItemRecord(makeMockWorkItem(), 'webhook')).toEqual({ source: 'jira-or-ado', summary: 'Add greet helper', payload: { kind: 'work-item', item: makeMockWorkItem(), origin: 'webhook' } });
   });
 });
 
@@ -186,13 +186,45 @@ describe('eventRecord', () => {
 });
 
 describe('jobRebuilder', () => {
-  it('should rebuild a work-item job that runs the ticket pipeline', async () => {
+  it('should rebuild an old work-item row with no origin as a scan job', async () => {
     const runWorkItem = vi.fn(async () => undefined);
     const job = jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith({ kind: 'work-item', item: makeMockWorkItem() }));
 
     await job?.();
 
-    expect(runWorkItem).toHaveBeenCalledWith(makeMockWorkItem());
+    expect(runWorkItem).toHaveBeenCalledWith(makeMockWorkItem(), 'scan');
+  });
+
+  it('should rebuild a webhook job as a webhook job when its row says origin webhook', async () => {
+    const runWorkItem = vi.fn(async () => undefined);
+
+    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith(workItemRecord(makeMockWorkItem(), 'webhook').payload))?.();
+
+    expect(runWorkItem).toHaveBeenCalledWith(makeMockWorkItem(), 'webhook');
+  });
+
+  it('should rebuild a scan job as a scan job when its row says origin scan', async () => {
+    const runWorkItem = vi.fn(async () => undefined);
+
+    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith(workItemRecord(makeMockWorkItem(), 'scan').payload))?.();
+
+    expect(runWorkItem).toHaveBeenCalledWith(makeMockWorkItem(), 'scan');
+  });
+
+  it('should rebuild a job as a scan job when its origin is a value it does not know', async () => {
+    const runWorkItem = vi.fn(async () => undefined);
+
+    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith({ kind: 'work-item', item: makeMockWorkItem(), origin: 'poller' }))?.();
+
+    expect(runWorkItem).toHaveBeenCalledWith(makeMockWorkItem(), 'scan');
+  });
+
+  it.each([[null], ['w'.repeat(500)], [7]])('should still rebuild the job as a scan job when its origin is %j', async (origin) => {
+    const runWorkItem = vi.fn(async () => undefined);
+
+    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith({ kind: 'work-item', item: makeMockWorkItem(), origin }))?.();
+
+    expect(runWorkItem).toHaveBeenCalledWith(makeMockWorkItem(), 'scan');
   });
 
   it('should rebuild an event job with no raw payload', async () => {
@@ -215,9 +247,9 @@ describe('a legacy route item with its tracker address', () => {
   it('should read the origin back when the job is rebuilt after a restart', async () => {
     const runWorkItem = vi.fn(async () => undefined);
 
-    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith(workItemRecord(ITEM).payload))?.();
+    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith(workItemRecord(ITEM, 'webhook').payload))?.();
 
-    expect(runWorkItem).toHaveBeenCalledWith(ITEM);
+    expect(runWorkItem).toHaveBeenCalledWith(ITEM, 'webhook');
   });
 
   it('should post the result on the ticket when a recovered job finishes', async () => {
@@ -226,7 +258,7 @@ describe('a legacy route item with its tracker address', () => {
     const writeBacks = buildWriteBacks({ TICKET_WRITE_BACK: 'on', TICKET_ADAPTER: 'jira', TICKET_URL: 'https://acme-widgets.tracker.example' }, ticket, makeMockLogger());
     const runWorkItem = afterRun(async (_item: WorkItem) => ({ status: 'no_changes', ticketId: 'SHOP-12' }), writeBacks.workItem);
 
-    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith(JSON.parse(JSON.stringify(workItemRecord(ITEM).payload))))?.();
+    await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith(JSON.parse(JSON.stringify(workItemRecord(ITEM, 'webhook').payload))))?.();
 
     expect(comment).toHaveBeenCalledWith('SHOP-12', 'Update from the software factory:\n\nResult: no changes were needed.');
   });

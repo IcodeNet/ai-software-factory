@@ -23,7 +23,7 @@ export const goldenSchema = z.object({
   agentAttempts: z.array(files),
   expected: z.object({
     triage: z.object({ needsCode: z.boolean(), routing: z.enum(['low', 'high', 'skip']) }),
-    status: z.enum(['ignored', 'pr_created', 'branch_pushed', 'quarantined', 'no_changes', 'blocked']),
+    status: z.enum(['ignored', 'pr_created', 'branch_pushed', 'quarantined', 'no_changes', 'blocked', 'awaiting_review']),
     attempts: z.number().int().min(1).max(3).optional(),
     /** One entry per failed verification, in order. */
     repairTiers: z.array(z.enum(['low_fix', 'high_fix', 'unfixable'])),

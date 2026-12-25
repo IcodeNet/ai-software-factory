@@ -12,6 +12,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runCli } from '../src/cli/run';
 import { SqliteRunCostStore } from '../src/cost/sqlite-run-cost-store';
+import { SqliteJobLedger } from '../src/ledger/job-ledger';
+import { workItemRecord } from '../src/ledger/wire';
 import { createGitSandbox } from '../src/standins/git-sandbox';
 import { startModelServer } from '../src/standins/model-server';
 import { sendTicket } from '../src/standins/ticket-sender';
@@ -762,6 +764,18 @@ async function main(): Promise<void> {
       await shoot('docs-tickets');
       const shown = await open.eval<{ tables: number; code: number; hasCurl: boolean; rawFence: boolean; rawPipe: boolean }>("({tables: document.querySelectorAll('.docs-article table').length, code: document.querySelectorAll('.docs-article pre.doc-code').length, hasCurl: document.querySelector('.docs-article').innerText.includes('x-factory-signature-256'), rawFence: document.querySelector('.docs-article').innerText.includes('```'), rawPipe: document.querySelector('.docs-article').innerText.includes('| ---')})");
       return equal([shown.tables >= 2, shown.code >= 4, shown.hasCurl, shown.rawFence, shown.rawPipe], [true, true, true, false, false]);
+    });
+
+    await check('Dashboard: a ticket whose plan waits at its gate reads "Waiting for plan review", stays in view with the waiting jobs and says what to do', async () => {
+      const ledger = new SqliteJobLedger(path.join(sandbox.root, 'gateway.db'));
+      ledger.recordFinished('PLAN-1', workItemRecord({ id: 'PLAN-1', title: 'Plan a greet helper', description: 'Add greet()', acceptanceCriteria: '' }, 'webhook'), 'done', 'waiting for a person to review the plan at gate ticket-to-pr:PLAN-1:abcd1234');
+      ledger.close();
+      await open.eval("location.hash='#/'");
+      await sleep(300);
+      await open.eval("location.hash='#/dashboard'");
+      await open.waitFor("!!document.querySelector('.dashboard tbody') && document.querySelector('.dashboard tbody').innerText.includes('PLAN-1')", 15000);
+      const row = await open.eval<{ state: string; next: string }>("(()=>{const r=[...document.querySelectorAll('.dashboard tbody tr')].find(t=>t.innerText.includes('PLAN-1')); const n=r.querySelector('p.count'); return {state:r.children[1].innerText.trim(), next:n?n.innerText:''}})()");
+      return equal(row, { state: 'Waiting for plan review', next: 'Its gate is listed under Waiting on you. Approve the plan, or edit it and confirm, with the gate calls in the Human gates guide (Docs). No code is written until then.' });
     });
 
     await check('phone width (390 px): no screen scrolls sideways', async () => {
