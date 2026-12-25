@@ -206,7 +206,9 @@ function jobFigures(jobs: readonly WindowJob[], reasons: Record<string, string>)
 
 function costlyRuns(rows: readonly RunCostRow[], jobs: readonly WindowJob[] | undefined): CostlyRun[] {
   const newest = new Map((jobs ?? []).map((job) => [job.key, job]));
-  return [...rows]
+  // A row with no ticket in its run id (the improvement report's model step, `factory-improve-…`) has no ticket or title to show here; it still counts in the totals.
+  return rows
+    .filter((row) => eventIdOf(row.runId) !== '')
     .sort((a, b) => b.amount - a.amount || a.runId.localeCompare(b.runId))
     .slice(0, MOST_EXPENSIVE_RUNS)
     .map((row) => {

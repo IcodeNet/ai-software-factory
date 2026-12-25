@@ -178,6 +178,35 @@ describe('improveProposeCommand model step', () => {
     expect(tracked).toEqual([1]);
   });
 
+  it('should skip the model step with a note and call no model when the spending limit is reached', async () => {
+    const context = contextWithOddRuns(1, { IMPROVE_CLASSIFY_MAX_RUNS: '1' });
+    const mock = makeMockModels(['{"code":"AGENT_FAILED"}']);
+
+    const result = await improveProposeCommand(context, { openPr: false, models: mock.models, spendReached: () => true }, deps());
+
+    expect({ calls: mock.prompts.length, field: 'modelClassification' in result.data, note: result.data.notes.at(-1) }).toEqual({ calls: 0, field: false, note: 'the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the spending limit (COST_LIMIT) is reached for this period' });
+  });
+
+  it('should return the model step unrun when the timer asks to defer it', async () => {
+    const context = contextWithOddRuns(1, { IMPROVE_CLASSIFY_MAX_RUNS: '1' });
+    const mock = makeMockModels(['{"code":"AGENT_FAILED"}']);
+
+    const result = await improveProposeCommand(context, { openPr: false, models: mock.models, deferModelStep: true }, deps());
+    const callsBefore = mock.prompts.length;
+    const step = await result.modelStep?.();
+
+    expect({ callsBefore, field: 'modelClassification' in result.data, codes: step?.classification?.groups.map((group) => group.code) }).toEqual({ callsBefore: 0, field: false, codes: ['AGENT_FAILED'] });
+  });
+
+  it('should still open the pull request and note the skipped step when --open-pr runs with IMPROVE_CLASSIFY_MAX_RUNS out of range', async () => {
+    const context = contextWithMixedRuns({ IMPROVE_CLASSIFY_MAX_RUNS: '51' });
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION });
+
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs }));
+
+    expect({ exitCode: result.exitCode, pullRequest: result.data.pullRequest, note: result.data.notes.at(-1)?.startsWith('the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the settings are not valid') }).toEqual({ exitCode: 0, pullRequest: 'https://example.test/acme/widgets/pull/7', note: true });
+  });
+
   it('should keep the run text out of the report when the model reads it', async () => {
     const context = contextWithOddRuns(3, { IMPROVE_CLASSIFY_MAX_RUNS: '5' });
     const mock = makeMockModels(['{"code":"AGENT_TIMED_OUT"}']);

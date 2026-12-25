@@ -54,11 +54,33 @@ const DEFAULT_DEPS: ImproveDeps = {
 /** Runs the model step inside a cost run of its own; the gateway passes CostTracking.trackRun (ADR 0135, Amendment 3). */
 export type CostTrack = <T>(work: () => Promise<T>) => Promise<T>;
 
+export interface ModelStepResult {
+  classification?: ModelClassification;
+  /** Why the step was skipped, in factory-made words. */
+  note?: string;
+}
+
+export interface ImproveOptions {
+  days?: string | undefined;
+  openPr: boolean;
+  database?: string;
+  /** The gateway's metered models; the typed command builds its own. */
+  models?: TieredModels;
+  trackCost?: CostTrack;
+  /** True skips the model step; the gateway passes the spending limit's state (COST_LIMIT). */
+  spendReached?: () => boolean;
+  /** Return the model step as `modelStep` instead of running it, so the timer can send its notice first. */
+  deferModelStep?: boolean;
+}
+
+/** The report, and with `deferModelStep` the model step still to run. */
+export type ImproveResult = CommandResult<ImproveData> & { modelStep?: () => Promise<ModelStepResult> };
+
 /**
  * The optional model step (ADR 0135, part 2b). Unset or 0 does nothing at all, so the report is exactly as before. It
  * never blocks the report: settings it cannot use give one note, and a model failure leaves runs unclassified.
  */
-async function modelStep(env: Record<string, string | undefined>, jobs: readonly FailedJob[], models: TieredModels | undefined, deps: ImproveDeps): Promise<{ classification?: ModelClassification; note?: string }> {
+async function modelStep(env: Record<string, string | undefined>, jobs: readonly FailedJob[], options: ImproveOptions, deps: ImproveDeps): Promise<ModelStepResult> {
   const raw = env.IMPROVE_CLASSIFY_MAX_RUNS?.trim();
   if (raw === undefined || raw === '' || raw === '0') return {};
   let config: Config;
@@ -69,9 +91,10 @@ async function modelStep(env: Record<string, string | undefined>, jobs: readonly
     return { note: `the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the settings are not valid: ${error.issues.join('; ')}` };
   }
   if (config.IMPROVE_CLASSIFY_MAX_RUNS === 0) return {};
+  if (options.spendReached?.() === true) return { note: 'the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the spending limit (COST_LIMIT) is reached for this period' };
   let chosen: TieredModels;
   try {
-    chosen = models ?? deps.modelsFor(config);
+    chosen = options.models ?? deps.modelsFor(config);
   } catch (error) {
     return { note: `the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the model could not be set up: ${error instanceof Error ? error.message : 'unknown error'}` };
   }
@@ -97,7 +120,7 @@ function definitionPath(context: CliContext, env: Record<string, string | undefi
  * Reads failed and held runs and lesson outcomes, groups repeated causes and proposes changes to factory.json. A dry
  * run by default; with --open-pr it opens one pull request that changes only the definition file, and never merges.
  */
-export async function improveProposeCommand(context: CliContext, options: { days?: string | undefined; openPr: boolean; database?: string; models?: TieredModels; trackCost?: CostTrack }, deps: ImproveDeps = DEFAULT_DEPS): Promise<CommandResult<ImproveData>> {
+export async function improveProposeCommand(context: CliContext, options: ImproveOptions, deps: ImproveDeps = DEFAULT_DEPS): Promise<ImproveResult> {
   const days = parseDays(options.days);
   const env = contextEnv(context);
   const to = deps.now();
@@ -128,7 +151,9 @@ export async function improveProposeCommand(context: CliContext, options: { days
   const result: CommandResult<ImproveData> = problems.length > 0 || !options.openPr ? { command: 'improve propose', exitCode: problems.length > 0 ? 1 : 0, data, problems } : await openPr(context, data, deps);
   // After the pull request, never before: the step can take minutes, which would make the timer's idle check stale, and its labels are never in the pull request.
   const track = options.trackCost ?? ((work) => work());
-  const step = await track(() => modelStep(env, evidence.jobs, options.models, deps));
+  const runStep = () => track(() => modelStep(env, evidence.jobs, options, deps));
+  if (options.deferModelStep === true) return { ...result, modelStep: runStep };
+  const step = await runStep();
   if (step.classification === undefined && step.note === undefined) return result;
   const notes = step.note === undefined ? result.data.notes : [...result.data.notes, step.note];
   return { ...result, data: { ...result.data, notes, ...(step.classification === undefined ? {} : { modelClassification: step.classification }) } };
@@ -141,7 +166,8 @@ async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps)
   if (data.proposal.changes.length === 0) return { command: 'improve propose', exitCode: 0, data, problems: [], notes: [{ message: 'no change to propose, so no pull request was opened', fix: 'nothing to do' }] };
   let config: Config;
   try {
-    config = loadConfig(contextEnv(context));
+    // The model step's cap is checked by the step itself, and a bad value there only skips the step; it must not stop the pull request.
+    config = loadConfig({ ...contextEnv(context), IMPROVE_CLASSIFY_MAX_RUNS: undefined });
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
     return failed({ message: error.issues.join('; '), fix: `${CLI} config check` });
