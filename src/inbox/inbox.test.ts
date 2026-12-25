@@ -38,6 +38,12 @@ describe('buildInbox', () => {
     expect(item?.title).toBe('Defect fix waits for a decision: the work for DEF-1');
   });
 
+  it('should ask for the plan to be approved or edited, and say a reject ends the run, when a ticket plan waits', () => {
+    const [item] = buildInbox({ gates: [{ gate: makeMockPendingGate({ workflowId: 'ticket-to-pr', stepId: 'plan', correlationId: 'PROJ-1' }), workTitle: 'Add greet helper' }], heldJobs: [] });
+
+    expect([item?.title, item?.asks]).toEqual(['Ticket waits for a decision: Add greet helper', 'Approve the plan, or edit it and confirm, before any code is written. Reject all ends the run; asking for changes is not built yet.']);
+  });
+
   it('should fall back to the item count and step name when the step is not a known one', () => {
     const [item] = buildInbox({ gates: [{ gate: makeMockPendingGate({ workflowId: 'custom-flow', stepId: 'check' }) }], heldJobs: [] });
 

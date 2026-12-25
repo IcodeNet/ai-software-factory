@@ -16,7 +16,8 @@ export interface AppDeps {
   webhookSecret: string;
   bodyLimit: string;
   isReady: () => boolean;
-  submit: (item: WorkItem) => EnqueueResult;
+  /** A promise only when the plan stage looks up whether the ticket's plan is in flight (ADR 0130); otherwise the answer is immediate, as before. */
+  submit: (item: WorkItem) => EnqueueResult | Promise<EnqueueResult>;
   /** Unset means no template check, as before. */
   templates?: TemplateSet;
   /** Unset means the read-only event routes are not mounted at all. */
@@ -106,7 +107,7 @@ export function createApp(deps: AppDeps): express.Express {
         req.rawBody = Buffer.from(buf);
       },
     }),
-    (req: RawBodyRequest, res) => {
+    (req: RawBodyRequest, res, next) => {
       if (!isAuthentic(req.rawBody, req.headers, deps.webhookSecret)) {
         res.status(401).json({ error: 'invalid or missing signature' });
         return;
@@ -136,13 +137,17 @@ export function createApp(deps: AppDeps): express.Express {
         res.status(200).json({ status: 'duplicate', ticketId: checked.item.id });
         return;
       }
+      const answer = (result: EnqueueResult): void => {
+        if (result === 'closed') {
+          res.status(503).json({ error: 'shutting down' });
+          return;
+        }
+        if (deliveryId !== undefined) guards.deliveryIds?.remember(LEGACY_DELIVERY_SOURCE, deliveryId, rawBody);
+        res.status(202).json({ status: result === 'accepted' ? 'queued' : 'already_queued', ticketId: checked.item.id });
+      };
       const result = deps.submit(checked.item);
-      if (result === 'closed') {
-        res.status(503).json({ error: 'shutting down' });
-        return;
-      }
-      if (deliveryId !== undefined) guards.deliveryIds?.remember(LEGACY_DELIVERY_SOURCE, deliveryId, rawBody);
-      res.status(202).json({ status: result === 'accepted' ? 'queued' : 'already_queued', ticketId: checked.item.id });
+      if (typeof result === 'string') answer(result);
+      else result.then(answer).catch(next);
     },
   );
 

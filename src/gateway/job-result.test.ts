@@ -74,6 +74,10 @@ describe('isDeliveredJob', () => {
     expect(isDeliveredJob({ state: 'done', result: 'branch ai-factory/t-1 pushed (no pull request provider)' })).toBe(true);
   });
 
+  it('should not count a plan resume job as delivered, because the ticket row carries the same pull request', () => {
+    expect(isDeliveredJob({ state: 'done', source: 'plan-resume', result: 'pull request https://git.example.test/org/repo/pull/1' })).toBe(false);
+  });
+
   it('should not count a job as delivered when it is quarantined, even with a branch line', () => {
     expect(isDeliveredJob({ state: 'quarantined', result: 'branch ai-factory/t-1 pushed (no pull request provider)' })).toBe(false);
   });

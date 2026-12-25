@@ -56,7 +56,7 @@ describe('gateway: the inbound AEEP route\'s server timeouts', () => {
 });
 
 describe('webhookPlanOptions', () => {
-  const gates = { open: vi.fn() };
+  const gates = { open: vi.fn(), latestFor: vi.fn(), get: vi.fn() };
   const notifier: NotifyPort = { id: 'fake', send: vi.fn() };
 
   it('should give no plan options and build no notifier when factory.json does not switch the stage on', () => {

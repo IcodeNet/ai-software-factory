@@ -259,6 +259,55 @@ describe('SqliteJobLedger result', () => {
   });
 });
 
+describe('SqliteJobLedger replaceResult', () => {
+  const WAITING = 'waiting for a person to review the plan at gate ticket-to-pr:PROJ-1:abcd1234';
+
+  it('should move the newest done row with that exact result on to the new state and result', () => {
+    const ledger = makeLedger();
+    const id = ledger.recordFinished('PROJ-1', RECORD, 'done', WAITING);
+
+    const changed = ledger.replaceResult('PROJ-1', WAITING, 'quarantined', 'held (BASELINE_RED): red');
+
+    expect([changed, ledger.get(id)?.state, ledger.get(id)?.result]).toEqual([true, 'quarantined', 'held (BASELINE_RED): red']);
+  });
+
+  it('should leave a row with a different result alone', () => {
+    const ledger = makeLedger();
+    const id = ledger.recordFinished('PROJ-1', RECORD, 'done', 'no changes were needed');
+
+    expect([ledger.replaceResult('PROJ-1', WAITING, 'done', 'plan rejected'), ledger.get(id)?.result]).toEqual([false, 'no changes were needed']);
+  });
+
+  it('should leave a row that is not done alone', () => {
+    const ledger = makeLedger();
+    const id = ledger.recordFinished('PROJ-1', RECORD, 'failed', WAITING);
+
+    expect([ledger.replaceResult('PROJ-1', WAITING, 'done', 'plan rejected'), ledger.get(id)?.state]).toEqual([false, 'failed']);
+  });
+
+  it('should leave an older row for the same key alone when a newer one exists', () => {
+    const ledger = makeLedger();
+    const older = ledger.recordFinished('PROJ-1', RECORD, 'done', WAITING);
+    clock = new Date(START.getTime() + 1000);
+    ledger.record('PROJ-1', RECORD);
+
+    expect([ledger.replaceResult('PROJ-1', WAITING, 'done', 'plan rejected'), ledger.get(older)?.result]).toEqual([false, WAITING]);
+  });
+
+  it('should never touch a row that holds an AEEP dispatch', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-replace-')), 'jobs.db');
+    const ledger = makeLedger(file);
+    const key = createHash('sha256').update(JSON.stringify(['aeep-dispatch-v1', 'example-task', 1])).digest('hex');
+    const reserved = ledger.reserveAeepDispatch({ taskId: 'example-task', fence: 1, key, payloadSha256: 'a'.repeat(64) });
+    const jobId = reserved.kind === 'reserved' ? reserved.receipt.jobId : '';
+    const raw = new Database(file);
+    raw.prepare("UPDATE job_ledger SET state = 'done', result = ? WHERE id = ?").run(WAITING, jobId);
+    raw.close();
+
+    expect([ledger.replaceResult(key, WAITING, 'done', 'plan rejected'), ledger.get(jobId)?.result]).toEqual([false, WAITING]);
+  });
+});
+
 describe('SqliteJobLedger latestHeld', () => {
   it('should list a quarantined row while it is the newest row for its key', () => {
     const ledger = makeLedger();

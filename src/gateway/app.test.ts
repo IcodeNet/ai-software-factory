@@ -37,6 +37,31 @@ describe('createApp', () => {
     expect(response.status).toBe(503);
   });
 
+  it('should answer already queued when the submit finds the ticket plan in flight', async () => {
+    const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '1kb', isReady: () => true, submit: vi.fn(async () => 'duplicate' as const) });
+
+    const response = await request(app).post(WEBHOOK_PATH).set('Content-Type', 'application/json').set('X-Hub-Signature', signBody(Buffer.from(JIRA_EVENT), SECRET)).send(JIRA_EVENT);
+
+    expect([response.status, response.body]).toEqual([202, { status: 'already_queued', ticketId: 'PROJ-1' }]);
+  });
+
+  it('should answer 500 when recording the delivery id fails after a submit that answered later', async () => {
+    const deliveryIds = { check: vi.fn(() => 'new' as const), remember: vi.fn(() => { throw new Error('database is locked'); }), purgeExpired: vi.fn(() => 0), close: vi.fn() };
+    const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '1kb', isReady: () => true, submit: vi.fn(async () => 'accepted' as const), intake: { deliveryIds, rateLimitPerMinute: 0, maxAgeSeconds: 0 } });
+
+    const response = await request(app).post(WEBHOOK_PATH).set('Content-Type', 'application/json').set('X-Hub-Signature', signBody(Buffer.from(JIRA_EVENT), SECRET)).set('X-Atlassian-Webhook-Identifier', 'delivery-1').send(JIRA_EVENT);
+
+    expect(response.status).toBe(500);
+  });
+
+  it('should answer 500 and queue nothing when the plan lookup at the submit fails', async () => {
+    const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '1kb', isReady: () => true, submit: vi.fn(async () => Promise.reject(new Error('database is locked'))) });
+
+    const response = await request(app).post(WEBHOOK_PATH).set('Content-Type', 'application/json').set('X-Hub-Signature', signBody(Buffer.from(JIRA_EVENT), SECRET)).send(JIRA_EVENT);
+
+    expect(response.status).toBe(500);
+  });
+
   it('should queue the ticket and return 202 when the webhook is correctly signed', async () => {
     const { app, submit } = makeApp();
 

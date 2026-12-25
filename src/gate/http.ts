@@ -14,6 +14,8 @@ export interface GateRouterOptions {
   logger: Logger;
   /** Called once a gate is confirmed, for example to resume the paused run. Errors are logged, never returned. */
   onConfirmed?: (gate: Gate) => Promise<void>;
+  /** Called once a decision leaves a gate `rejected`, for example to end the paused run's waiting mark. Errors are logged, never returned. */
+  onRejected?: (gate: Gate) => Promise<void>;
   /**
    * Runs before a gate is confirmed over HTTP and may throw GateRefusedError to stop it. A workflow uses it to
    * demand an extra answer, such as the ticket count the person was shown.
@@ -95,6 +97,13 @@ export function createGateRouter(options: GateRouterOptions): express.Router {
     });
   };
 
+  const notifyRejected = (gate: Gate): void => {
+    if (gate.state !== 'rejected' || !options.onRejected) return;
+    options.onRejected(gate).catch((error: unknown) => {
+      logger.warn({ gateId: gate.id, reason: redactGateText(error instanceof Error ? error.message : 'unknown') }, 'handling a gate rejection failed');
+    });
+  };
+
   const write = (handler: (req: Request, approver: Approver) => Promise<Gate>) => async (req: Request, res: Response, next: NextFunction) => {
     const approver = approverFrom(req);
     if (!approver) {
@@ -105,6 +114,7 @@ export function createGateRouter(options: GateRouterOptions): express.Router {
       const gate = await handler(req, approver);
       logger.info({ gateId: gate.id, state: gate.state, approver: approver.id }, 'gate decision recorded');
       notifyConfirmed(gate);
+      notifyRejected(gate);
       res.json(gate);
     } catch (error) {
       if (error instanceof z.ZodError) {

@@ -5,7 +5,7 @@ import { makeMockWorkEvent } from '../workflows/__mocks__/makeMockWorkEvent.mock
 import { buildWriteBacks, afterRun } from '../gateway/write-back';
 import type { TicketPort } from '../ports/ticket';
 import type { WorkItem } from '../ports/work-item';
-import { eventRecord, jobRebuilder, wireIntakeDurability, workItemRecord } from './wire';
+import { eventRecord, jobRebuilder, planResumeRecord, wireIntakeDurability, workItemRecord } from './wire';
 import { SqliteDeliveryIdStore } from './delivery-ids';
 import { SqliteJobLedger, type JobRow } from './job-ledger';
 import { summariseMetrics } from '../metrics/summary';
@@ -225,6 +225,18 @@ describe('jobRebuilder', () => {
     await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith({ kind: 'work-item', item: makeMockWorkItem(), origin }))?.();
 
     expect(runWorkItem).toHaveBeenCalledWith(makeMockWorkItem(), 'scan');
+  });
+
+  it('should rebuild a plan resume job as recovered, so it may run again after its own claim', async () => {
+    const runPlanResume = vi.fn(async () => undefined);
+
+    await jobRebuilder({ runWorkItem: vi.fn(), runEvent: vi.fn(), runPlanResume })(rowWith(planResumeRecord('ticket-to-pr:PROJ-1:abcd1234', 'PROJ-1').payload))?.();
+
+    expect(runPlanResume).toHaveBeenCalledWith('ticket-to-pr:PROJ-1:abcd1234', true);
+  });
+
+  it('should not rebuild a plan resume job when the gateway has no resume runner', () => {
+    expect(jobRebuilder({ runWorkItem: vi.fn(), runEvent: vi.fn() })(rowWith(planResumeRecord('ticket-to-pr:PROJ-1:abcd1234', 'PROJ-1').payload))).toBeUndefined();
   });
 
   it('should rebuild an event job with no raw payload', async () => {

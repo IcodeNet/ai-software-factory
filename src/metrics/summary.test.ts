@@ -83,6 +83,14 @@ describe('summariseMetrics', () => {
     expect([summary.jobs?.finished, summary.jobs?.finishedTickets, summary.delivered, summary.autonomy?.finished]).toEqual([3, 2, { count: 1, share: 0.5 }, 2]);
   });
 
+  it('should leave a ticket out of the finished tickets while its confirmed plan is being resumed', () => {
+    const resuming = makeMockWindowJob({ id: 'job-8', key: 'ACME-8', updatedAt: '2026-11-21T09:00:00.000Z', result: 'plan approved at gate ticket-to-pr:ACME-8:abcd1234; the run is going on as job plan-resume:ticket-to-pr:ACME-8:abcd1234' });
+
+    const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, HELD, resuming] });
+
+    expect([summary.jobs?.finishedTickets, summary.autonomy?.finished]).toEqual([2, 2]);
+  });
+
   it('should give the median minutes from accepted to finished when jobs finished', () => {
     const summary = summariseMetrics({ ...EMPTY, jobs: [SHIPPED, PUSHED, HELD, NO_CHANGE, RUNNING] });
 

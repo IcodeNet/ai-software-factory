@@ -22,10 +22,27 @@ function deliveredLine(outcome: Record<string, unknown>): string | undefined {
 
 const AWAITING_LEAD = 'waiting for a person to review the plan at gate ';
 
+const RESUMING_LEAD = 'plan approved at gate ';
+
+/** The ledger result line of a ticket whose confirmed plan is being carried on by its resume job. */
+export function resumingResultLine(gateId: string): string {
+  return `${RESUMING_LEAD}${gateId}; the run is going on as job plan-resume:${gateId}`;
+}
+
+/** A ticket row whose plan waits at its gate or is being resumed: not finished yet, so metrics leave it out. */
+export function isPlanPendingJob(job: { state: string; result?: string | undefined }): boolean {
+  return isAwaitingReviewJob(job) || (job.state === 'done' && job.result?.startsWith(RESUMING_LEAD) === true && job.result.includes('; the run is going on as job plan-resume:'));
+}
+
+/** The ledger result line of a ticket whose plan waits at gate `gateId`. */
+export function awaitingResultLine(gateId: string): string {
+  return `${AWAITING_LEAD}${gateId}`;
+}
+
 /** The plan waits at a gate: the job is done for now, and the line names the gate a person must answer (ADR 0130). */
 function awaitingLine(outcome: Record<string, unknown>): string | undefined {
   const gateId = text(outcome.gateId);
-  return outcome.status === 'awaiting_review' && gateId !== undefined ? `${AWAITING_LEAD}${gateId}` : undefined;
+  return outcome.status === 'awaiting_review' && gateId !== undefined ? awaitingResultLine(gateId) : undefined;
 }
 
 /** One finished run as one plain line, or nothing when the run produced nothing a person could follow. */
@@ -58,9 +75,15 @@ export function isAwaitingReviewJob(job: { state: string; result?: string | unde
   return job.state === 'done' && job.result !== undefined && job.result.split(' | ').some((part) => part.startsWith(AWAITING_LEAD));
 }
 
-/** The one definition of delivered, for the Dashboard and the metrics summary: done, with a pull request or a pushed branch. */
-export function isDeliveredJob(job: { state: string; result?: string | undefined }): boolean {
-  return job.state === 'done' && deliversChange(job.result);
+/** The ledger source of a confirmed plan's resume job (ADR 0130); its result is copied onto the ticket's own row. */
+export const PLAN_RESUME_SOURCE = 'plan-resume';
+
+/**
+ * The one definition of delivered, for the Dashboard and the metrics summary: done, with a pull request or a pushed
+ * branch. A plan resume job is left out, because the ticket's own row carries the same delivery.
+ */
+export function isDeliveredJob(job: { state: string; result?: string | undefined; source?: string }): boolean {
+  return job.state === 'done' && job.source !== PLAN_RESUME_SOURCE && deliversChange(job.result);
 }
 
 /**

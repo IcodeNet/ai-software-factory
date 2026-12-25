@@ -28,6 +28,7 @@ import { runWorkflow, type RunResult } from './engine';
 import type { RunRegistry } from './run-registry';
 import type { EngineStepResult, QuarantineRequest, StepContext, WorkflowRuntime } from './types';
 import { untrustedBlock } from '../lib/untrusted-text';
+import { PENDING_STATES } from '../gate/types';
 import { openPlanGate, PLAN_STEP, planFromPrevious, planSection, runPlanStep, type PlanOptions, type WorkPlan } from './plan-stage';
 
 export interface Workspace {
@@ -139,7 +140,8 @@ export function stepPersona(stepId: string): string | undefined {
 
 export const WORK_ITEM_SOURCE = 'work-item';
 
-const workItemSchema = z.object({ id: z.string(), title: z.string(), description: z.string(), acceptanceCriteria: z.string() });
+/** `origin` is the ticket's tracker address; a resumed run keeps it so its result is posted back on the ticket. */
+const workItemSchema = z.object({ id: z.string(), title: z.string(), description: z.string(), acceptanceCriteria: z.string(), origin: z.string().max(2000).optional() });
 
 /** The parsed work item rides in `raw`; hooks and models get the redacted view without it. */
 export function workEventFromItem(item: WorkItem, receivedAt: Date = new Date()): WorkEvent {
@@ -321,6 +323,11 @@ export function evidenceSection(passingCheck: string | undefined, approvedDiffHa
   return `\n\nChecks that passed on this exact change (diff sha256 ${approvedDiffHash.slice(0, 12)}):\n\n\`\`\`\n${passingCheck.replaceAll('```', "'''")}\n\`\`\`\n`;
 }
 
+/** A resumed run worked from the masked ticket, so its pull request says so (ADR 0130). */
+export function resumedNote(gateId: string | undefined): string {
+  return gateId === undefined ? '' : `\n\n> This run resumed after a person approved its plan at gate ${gateId}. It worked from the stored ticket text, in which values that look like secrets or email addresses are masked.\n`;
+}
+
 export const REVIEWED_CHANGE_MOVED = 'the change to push is not the change the review approved';
 
 function blockedBy(gate: { blocked: true; reason: string }): EngineStepResult {
@@ -370,6 +377,8 @@ export interface TicketToPrRunOptions {
   feedback?: string;
   /** The pull request already open for this branch. The push updates it and no second one is opened. */
   existingPullRequest?: string;
+  /** Set when the run resumed after a person confirmed its plan at this gate; the pull request says so. */
+  resumedAtGate?: string;
   /** Runs the plan stage before implement. Ignored with `resumeFromBranch`, where the code already exists. */
   plan?: PlanOptions;
 }
@@ -440,12 +449,25 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
 
   /** The checkout is gone before the gate opens, so a paused run holds no files. */
   const plan = async (input: StepContext): Promise<EngineStepResult> => {
+    const waiting = options.plan?.gate === undefined ? undefined : await options.plan.gate.store.latestFor(TICKET_TO_PR_ID, PLAN_STEP.id, input.event.correlationId);
+    // A recovered job runs again after its gate was saved; it waits at that gate rather than planning and opening a second one.
+    const gateOptions = options.plan?.gate;
+    // Confirmed but not finished resuming counts as waiting too, as in planStanding: the resume carries the ticket on.
+    const confirmedUnfinished = waiting?.state === 'confirmed' && gateOptions?.resumeFinished !== undefined && !(await gateOptions.resumeFinished(waiting.id));
+    if (waiting !== undefined && (PENDING_STATES.includes(waiting.state) || confirmedUnfinished)) {
+      log.info({ gateId: waiting.id }, 'work plan already at its gate; reusing it');
+      return { status: 'paused', gateId: waiting.id };
+    }
     const planned = await runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log }, input);
     const gate = options.plan?.gate;
     if (planned.status !== 'done' || gate === undefined) return planned;
     // A run stopped or timed out while the checkout was removed has already ended, so it must leave no gate behind.
     if (input.signal?.aborted === true) return { status: 'failed', reason: 'the run was stopped before its plan gate opened', retryable: false };
-    return openPlanGate(gate, { item, workflowId: TICKET_TO_PR_ID, plan: planned.output as WorkPlan, log }, input);
+    const paused = await openPlanGate(gate, { item, workflowId: TICKET_TO_PR_ID, plan: planned.output as WorkPlan, log }, input);
+    // A reject or an expiry while the notice was sent found no waiting row to end, so the run ends here instead.
+    const ended = paused.status === 'paused' ? (await gate.store.get(paused.gateId))?.state : undefined;
+    if (ended === 'rejected' || ended === 'expired') return { status: 'failed', reason: `the plan was ${ended} at gate ${paused.status === 'paused' ? paused.gateId : ''} before the run paused`, retryable: false };
+    return paused;
   };
 
   const implement = async (input: StepContext): Promise<EngineStepResult> => {
@@ -533,7 +555,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     }
     const blindTestNote = await runBlindTestsIfEnabled(deps, item, workspacePath, log);
     const provenance = await runProvenance(input.runId, await commitIdsOrUndefined(deps, workspacePath, log));
-    const pullRequest = await deps.openPullRequest({ workspacePath, branchName: branches.work, title: `feat(${item.id}): ${item.title}`, body: pullRequestBody(item, verified, input.annotations(), risk, blindTestNote, deps.prTemplate, evidenceSection(state.passingCheck, state.approvedDiffHash), provenance) });
+    const pullRequest = await deps.openPullRequest({ workspacePath, branchName: branches.work, title: `feat(${item.id}): ${item.title}`, body: pullRequestBody(item, verified, input.annotations(), risk, blindTestNote, deps.prTemplate, evidenceSection(state.passingCheck, state.approvedDiffHash) + resumedNote(options.resumedAtGate), provenance) });
     log.info({ attempts: verified.attempts, pullRequest }, 'pull request opened');
     return { status: 'done', output: { status: 'pr_created', ticketId: item.id, attempts: verified.attempts, pullRequest } satisfies TicketOutcome, ...(risk === undefined ? {} : { eventPayload: { changeRisk: risk.tier, blastRadius: risk.blast.tier, verificationComplexity: risk.complexity.tier, files: risk.blast.files, lines: risk.blast.lines } }) };
   };
