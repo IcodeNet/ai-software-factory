@@ -443,6 +443,8 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     const planned = await runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log }, input);
     const gate = options.plan?.gate;
     if (planned.status !== 'done' || gate === undefined) return planned;
+    // A run stopped or timed out while the checkout was removed has already ended, so it must leave no gate behind.
+    if (input.signal?.aborted === true) return { status: 'failed', reason: 'the run was stopped before its plan gate opened', retryable: false };
     return openPlanGate(gate, { item, workflowId: TICKET_TO_PR_ID, plan: planned.output as WorkPlan, log }, input);
   };
 

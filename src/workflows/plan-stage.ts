@@ -118,8 +118,9 @@ function refuse(reason: string): EngineStepResult {
  * One planner run in a temporary detached checkout of the base branch. The run is refused when no persona registry
  * is given (nothing could check the persona), when the persona may write files, or when it leaves a change behind.
  * A refusal from the persona guard ends the step the same way, with no retry; nothing was pushed, so there is no
- * edit to keep out of a quarantine branch. Output that is not a valid plan uses an attempt. The accepted plan is
- * masked by the gate redactor before it becomes the step output.
+ * edit to keep out of a quarantine branch. Output that is not a valid plan, before or after masking, uses an attempt.
+ * The accepted plan is masked by the gate redactor before it becomes the step output. A checkout that cannot be
+ * removed refuses an accepted plan, so no run goes on, or pauses, with it left behind.
  */
 export async function runPlanStep(deps: PlanStageDeps, context: PlanStageContext, input: StepContext): Promise<EngineStepResult> {
   const persona = PLAN_PERSONA;
@@ -132,23 +133,39 @@ export async function runPlanStep(deps: PlanStageDeps, context: PlanStageContext
   if (createReadOnly === undefined || readOnlyChanges === undefined) return refuse('the workspace cannot make a read-only checkout for the planner');
   const gate = await input.hook('beforeAgentRun');
   if (gate.blocked) return { status: 'blocked', reason: gate.reason };
+  let result: EngineStepResult;
+  let removed = true;
   try {
-    const head = await createReadOnly(context.planPath);
-    const run = await deps.launchAgent({ agentName: context.agentName, taskInstruction: planPrompt(context.item, context.lessons), workspacePath: context.planPath, tier: context.tier, role: 'plan', persona, captureOutput: true, onOutput: input.heartbeat, signal: input.signal });
-    if (run.status === 'policy_refused') return refuse(`persona policy refused the plan run: ${run.reason}`);
-    const failure = agentRunFailure(run, persona);
-    if (failure?.status === 'stopped') return refuse(failure.reason);
-    if (failure) return { status: 'failed', reason: failure.reason };
-    const changes = await readOnlyChanges(context.planPath, head);
-    if (changes.length > 0) return refuse(`the ${persona} changed its read-only checkout (${changes.join(', ')}); a plan run must not edit`);
-    const plan = extractPlan(run.status === 'ok' ? (run.output ?? '') : '');
-    if (plan === undefined) return { status: 'failed', reason: NOT_A_PLAN };
-    return { status: 'done', output: redactGatePayload(plan) };
+    result = await planInCheckout(deps, context, input, createReadOnly, readOnlyChanges);
   } finally {
-    await deps.workspace.remove(context.planPath).catch((error: unknown) => {
-      context.log.warn({ reason: error instanceof Error ? error.message : 'unknown' }, 'plan checkout cleanup failed');
-    });
+    removed = await deps.workspace.remove(context.planPath).then(
+      () => true,
+      (error: unknown) => {
+        context.log.warn({ reason: error instanceof Error ? error.message : 'unknown' }, 'plan checkout cleanup failed');
+        return false;
+      },
+    );
   }
+  if (!removed && result.status === 'done') return refuse(`the read-only checkout ${context.planPath} could not be removed, so the run does not go on with it left behind. Fix: remove that folder, then send the ticket again; the next plan run also clears it first`);
+  return result;
+}
+
+async function planInCheckout(deps: PlanStageDeps, context: PlanStageContext, input: StepContext, createReadOnly: (workspacePath: string) => Promise<string>, readOnlyChanges: (workspacePath: string, head: string) => Promise<string[]>): Promise<EngineStepResult> {
+  const persona = PLAN_PERSONA;
+  const head = await createReadOnly(context.planPath);
+  const run = await deps.launchAgent({ agentName: context.agentName, taskInstruction: planPrompt(context.item, context.lessons), workspacePath: context.planPath, tier: context.tier, role: 'plan', persona, captureOutput: true, onOutput: input.heartbeat, signal: input.signal });
+  if (run.status === 'policy_refused') return refuse(`persona policy refused the plan run: ${run.reason}`);
+  const failure = agentRunFailure(run, persona);
+  if (failure?.status === 'stopped') return refuse(failure.reason);
+  if (failure) return { status: 'failed', reason: failure.reason };
+  const changes = await readOnlyChanges(context.planPath, head);
+  if (changes.length > 0) return refuse(`the ${persona} changed its read-only checkout (${changes.join(', ')}); a plan run must not edit`);
+  const plan = extractPlan(run.status === 'ok' ? (run.output ?? '') : '');
+  if (plan === undefined) return { status: 'failed', reason: NOT_A_PLAN };
+  // Masking can lengthen a line past the schema's limit, and a reviewer must be able to confirm the plan as shown.
+  const masked = redactGatePayload(plan);
+  if (!checkOutput('work-plan', masked).ok) return { status: 'failed', reason: `${NOT_A_PLAN}, once values that look like secrets or email addresses were masked` };
+  return { status: 'done', output: masked };
 }
 
 /** Notices about plans waiting for review go to this logical channel; the notify adapter maps it to a real room. */

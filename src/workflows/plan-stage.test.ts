@@ -290,6 +290,39 @@ describe('runTicketToPr with the plan gate', () => {
     expect([outcome.status, await store.listPending()]).toEqual(['blocked', []]);
   });
 
+  it('should open no gate and use an attempt when masking makes a step summary too long for a work plan', async () => {
+    const store = openStore();
+    const long = JSON.stringify({ steps: [{ summary: `${'a'.repeat(287)} email a@b.co`, files: ['src/greet.ts'] }], risks: [] });
+
+    const deps = planDeps([long, long]);
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), deps, { plan: { maxAttempts: 2, gate: { store, expiryHours: 48 } } });
+
+    expect([outcome.status, plannerCalls(deps).length, await store.listPending()]).toEqual(['blocked', 2, []]);
+  });
+
+  it('should open no gate and stop with no branch when the read-only checkout cannot be removed', async () => {
+    const store = openStore();
+    const base = planDeps([PLAN_JSON]);
+    const deps = { ...base, workspace: { ...base.workspace, remove: vi.fn(async () => Promise.reject(new Error('busy'))) } };
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), deps, { plan: { gate: { store, expiryHours: 48 } } });
+
+    expect([outcome.status === 'blocked' ? outcome.reason : outcome.status, await store.listPending()]).toEqual(['stopped at the plan step: the read-only checkout /repo/.worktrees/.plan/proj-1 could not be removed, so the run does not go on with it left behind. Fix: remove that folder, then send the ticket again; the next plan run also clears it first; no branch was created', []]);
+  });
+
+  it('should open no gate when the run is stopped while the planner checkout is removed', async () => {
+    const store = openStore();
+    const { runtime } = createTicketToPrRuntime(makeMockWorkItem(), planDeps([PLAN_JSON]), { plan: { gate: { store, expiryHours: 48 } } });
+    const controller = new AbortController();
+    controller.abort();
+    const input = { event: makeMockWorkEvent(), chain: { correlationId: 'PROJ-1', hops: 0, hopLimit: 3, visited: [] }, previous: {}, signal: controller.signal, workflowId: 'ticket-to-pr', runId: 'run-1', stepId: 'plan', attempt: 1, maxAttempts: 1, heartbeat: () => undefined, steering: () => [], annotations: () => [], hook: async () => ({ blocked: false as const }) };
+
+    const result = await runtime.steps['plan']?.run(input);
+
+    expect([result, await store.listPending()]).toEqual([{ status: 'failed', reason: 'the run was stopped before its plan gate opened', retryable: false }, []]);
+  });
+
   it('should pass the plan options through when processTicket is given them', async () => {
     const outcome = await processTicket(makeMockWorkItem(), planDeps([PLAN_JSON]), { gate: { store: openStore(), expiryHours: 48 } });
 
