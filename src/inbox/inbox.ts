@@ -51,7 +51,12 @@ const STEP_ASK: Record<string, string> = {
   'defect-responder/gate': 'Approve or reject the proposed fix before the factory makes it.',
   'risk-capture/signal-review': 'Review the risk signals found; approve the ones worth scoring and reject the rest.',
   'risk-capture/ticket-review': 'Review the ticket drafts; approve the ones to create in the tracker and reject the rest.',
-  'ticket-to-pr/plan': 'Approve the plan, or edit it and confirm, before any code is written. Reject all ends the run; asking for changes is not built yet.',
+  'ticket-to-pr/plan': 'Approve the plan, or edit it and confirm, before any code is written. Reject all with a reason asks for a new plan, and that one reject starts an agent run, while change requests are left (workflows.ticketToPr.plan.maxRevisions in factory.json); after that, a reject ends the run.',
+};
+
+/** Said whatever the gate's state, because Reject all is offered in both. */
+const STEP_REJECT_NOTE: Record<string, string> = {
+  'ticket-to-pr/plan': ' Reject all instead asks for a new plan, and that one reject starts an agent run while change requests are left.',
 };
 
 const GATE_ROUTE_TOKEN = 'GATE_APPROVE_TOKEN';
@@ -74,7 +79,7 @@ function gateItem({ gate, workTitle }: PendingGate): InboxItem {
   const workflow = WORKFLOW_LABEL[gate.workflowId] ?? `Workflow "${gate.workflowId}"`;
   const decided = gate.state === 'decided';
   const asks = decided
-    ? 'Every item has a decision. Confirm it so the run carries on.'
+    ? `Every item has a decision. Confirm it so the run carries on.${STEP_REJECT_NOTE[`${gate.workflowId}/${gate.stepId}`] ?? ''}`
     : (STEP_ASK[`${gate.workflowId}/${gate.stepId}`] ?? `Review ${plural(gate.items.length, 'item')} at the "${gate.stepId}" step, then approve or reject.`);
   return {
     id: gate.id,

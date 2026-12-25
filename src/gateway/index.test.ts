@@ -56,7 +56,7 @@ describe('gateway: the inbound AEEP route\'s server timeouts', () => {
 });
 
 describe('webhookPlanOptions', () => {
-  const gates = { open: vi.fn(), latestFor: vi.fn(), get: vi.fn() };
+  const gates = { open: vi.fn(), latestFor: vi.fn(), get: vi.fn(), resumePoint: vi.fn() };
   const notifier: NotifyPort = { id: 'fake', send: vi.fn() };
 
   it('should give no plan options and build no notifier when factory.json does not switch the stage on', () => {
@@ -66,10 +66,10 @@ describe('webhookPlanOptions', () => {
   });
 
   it('should use GATE_EXPIRY_HOURS for the gate when the plan section sets no expiry', () => {
-    expect(webhookPlanOptions({ maxAttempts: 2 }, { gates, gateExpiryHours: 72, notify: () => notifier })).toEqual({ maxAttempts: 2, gate: { store: gates, expiryHours: 72, notify: notifier } });
+    expect(webhookPlanOptions({ maxAttempts: 2, maxRevisions: 1 }, { gates, gateExpiryHours: 72, notify: () => notifier })).toEqual({ maxAttempts: 2, gate: { store: gates, expiryHours: 72, notify: notifier, round: { revision: 0, maxRevisions: 1 } } });
   });
 
   it('should use the plan section expiry when it sets one', () => {
-    expect(webhookPlanOptions({ maxAttempts: 1, expiryHours: 48 }, { gates, gateExpiryHours: 72, notify: () => notifier })?.gate?.expiryHours).toBe(48);
+    expect(webhookPlanOptions({ maxAttempts: 1, maxRevisions: 1, expiryHours: 48 }, { gates, gateExpiryHours: 72, notify: () => notifier })?.gate?.expiryHours).toBe(48);
   });
 });

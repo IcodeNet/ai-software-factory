@@ -9,6 +9,7 @@ describe('classifyStop', () => {
     ['failed', 'baseline check failed: 1 test failed', 'BASELINE_RED', 'after_human'],
     ['blocked', 'change risk is high: touches 20 files', 'CHANGE_RISK_HELD', 'after_human'],
     ['blocked', 'paused at gate g1', 'GATE_WAITING', 'after_human'],
+    ['failed', 'plan gate expired at gate ticket-to-pr:PROJ-1:abcd1234: no one answered in time, so the run ended with no branch', 'GATE_EXPIRED', 'after_human'],
     ['failed', 'agent run failed: codex could not start: ENOENT', 'AGENT_NOT_STARTED', 'after_human'],
     ['failed', 'agent run timed out: codex ran past 600000ms', 'AGENT_TIMED_OUT', 'after_backoff'],
     ['failed', 'agent run failed: codex exited with 1: boom', 'AGENT_FAILED', 'after_backoff'],
@@ -35,8 +36,8 @@ describe('classifyStop', () => {
     expect(classifyStop('failed', 'verification still failing after 3 attempt(s)')).toBe(classifyStop('failed', 'verification still failing after 2 attempt(s)'));
   });
 
-  it('should list 18 distinct codes', () => {
-    expect(new Set(FAULT_CODES).size).toBe(18);
+  it('should list 19 distinct codes', () => {
+    expect(new Set(FAULT_CODES).size).toBe(19);
   });
 
   it('should tell a person to resume when verification keeps failing', () => {

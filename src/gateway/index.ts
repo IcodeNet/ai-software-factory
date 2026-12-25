@@ -9,6 +9,7 @@ import { layerDefinition } from '../definition/apply';
 import { planStageStartupProblems, type PlanStageSettings } from '../definition/plan-section';
 import type { PlanOptions } from '../workflows/plan-stage';
 import { planStanding, reconcilePlans, resumeFinishedIn } from '../workflows/plan-resume';
+import { finishExpiredRuns, startPlanExpirySweep } from '../workflows/plan-expiry';
 import type { GateStore } from '../gate/types';
 import type { NotifyPort } from '../ports/notify';
 import type { Server } from 'node:http';
@@ -205,6 +206,9 @@ function main(): void {
           const standing = await planStanding(item.id, { gates: edges.gates, jobs: planLedger });
           if (standing.state === 'waiting') return 'duplicate';
           // A confirm whose resume was never written: the ticket goes on through that resume, not through a new plan.
+          if (standing.state === 'resume_missing' && standing.decision === 'revise') {
+            return (await edges.onPlanRejected({ id: standing.gateId, correlationId: item.id })) === 'refused' ? 'closed' : 'duplicate';
+          }
           if (standing.state === 'resume_missing') return edges.queuePlanResume(standing.gateId, item.id) === 'closed' ? 'closed' : 'duplicate';
           return queue.enqueue(item.id, () => runWebhookItem(item), workItemRecord(item, 'webhook'));
         },
@@ -212,15 +216,25 @@ function main(): void {
   queue.recover(jobRebuilder({ runWorkItem: (item, origin) => (origin === 'webhook' ? runWebhookItem(item) : runRecoveredScanItem(item)), runEvent: edges.runEvent, runPlanResume: edges.runPlanResume }));
   // After recovery, so a resume row the ledger rebuilt keeps its key and this sweep leaves it.
   if (planLedger !== undefined) {
-    void reconcilePlans({ gates: edges.gates, jobs: planLedger }, (gateId, ticketId) => edges.queuePlanResume(gateId, ticketId))
+    void reconcilePlans({ gates: edges.gates, jobs: planLedger }, (gateId, ticketId, decision) => edges.queuePlanResume(gateId, ticketId, decision), edges.onPlanRejected)
       .then((count) => {
-        if (count > 0) logger.warn({ count }, 'queued the resume of confirmed plans whose resume job was missing');
+        if (count > 0) logger.warn({ count }, 'queued the follow-up of answered plan gates whose job was missing');
       })
       .catch((error: unknown) => {
         logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'plan sweep at startup failed; it runs again at the next start, and a re-delivered ticket queues its own missing resume');
       });
+    // Before the expiry sweep starts, so an expiry it causes is ended by the listener and not written twice.
+    const runFinished = (runId: string): boolean | undefined => {
+      const run = intake.eventLog.getRun(runId);
+      return run === undefined ? undefined : run.events.some((event) => event.type === 'run.finished');
+    };
+    void finishExpiredRuns(edges.gates, withOtel(intake.eventLog), runFinished).catch((error: unknown) => {
+      logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'finishing the runs of expired plan gates at startup failed; it runs again at the next start');
+    });
   }
 
+  // With the stage off no plan gate exists, so no sweep starts and the timers are as before.
+  const stopPlanExpiry = planLedger === undefined ? () => undefined : startPlanExpirySweep(edges.gates, logger);
   scans.start();
   const improve = startImproveTimer(
     { hours: config.IMPROVE_PROPOSE_HOURS, openPr: config.IMPROVE_PROPOSE_OPEN_PR },
@@ -259,6 +273,7 @@ function main(): void {
     server.closeAllConnections();
     await serverClosed;
     await Promise.race([improve.stop(), new Promise((resolve) => setTimeout(resolve, config.SHUTDOWN_TIMEOUT_MS).unref())]);
+    stopPlanExpiry();
     scans.close();
     if (aeep.status === 'on') aeep.stop();
     edges.close();
@@ -276,9 +291,9 @@ function main(): void {
 }
 
 /** Only webhook tickets plan (ADR 0130), and always with their gate; no plan section gives undefined, so runs are as before. */
-export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open' | 'latestFor' | 'get'>; gateExpiryHours: number; notify: () => NotifyPort; resumeFinished?: (gateId: string) => Promise<boolean> }): PlanOptions | undefined {
+export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open' | 'latestFor' | 'get' | 'resumePoint'>; gateExpiryHours: number; notify: () => NotifyPort; resumeFinished?: (gateId: string) => Promise<boolean> }): PlanOptions | undefined {
   if (plan === undefined) return undefined;
-  return { maxAttempts: plan.maxAttempts, gate: { store: parts.gates, expiryHours: plan.expiryHours ?? parts.gateExpiryHours, notify: parts.notify(), ...(parts.resumeFinished === undefined ? {} : { resumeFinished: parts.resumeFinished }) } };
+  return { maxAttempts: plan.maxAttempts, gate: { store: parts.gates, expiryHours: plan.expiryHours ?? parts.gateExpiryHours, notify: parts.notify(), round: { revision: 0, maxRevisions: plan.maxRevisions }, ...(parts.resumeFinished === undefined ? {} : { resumeFinished: parts.resumeFinished }) } };
 }
 
 /** Unset (the default) keeps the gateway always on, as before. Set SCALE_QUEUE_ACCOUNT to let a host scale it to zero between tickets; see docs/decisions/0100-running-cost.md. */

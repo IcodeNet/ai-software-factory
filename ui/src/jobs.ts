@@ -17,6 +17,8 @@ export interface JobSummary {
   delivered?: boolean;
   /** Set by the gateway when the ticket's plan waits at a gate (`isAwaitingReviewJob`): done for now, but not finished. */
   awaitingReview?: boolean;
+  /** Set by the gateway while a person's answer at the plan gate is being carried on (`isPlanInProgressJob`): resuming or re-planning. */
+  planInProgress?: boolean;
   /** Running jobs only: when the agent last printed or a call last finished. */
   lastOutputAt?: string;
   /** The steps of the job's newest run, when the gateway still holds its events. */
@@ -184,8 +186,14 @@ export const STATE_LABEL: Record<JobState, string> = {
 };
 
 /** The state a person reads; a plan waiting at its gate is waiting on them, not done. */
-export function jobStateLabel(job: Pick<JobSummary, 'state' | 'awaitingReview'>): string {
+export function jobStateLabel(job: Pick<JobSummary, 'state' | 'awaitingReview' | 'planInProgress'>): string {
+  if (job.planInProgress === true) return 'In progress after plan review';
   return job.awaitingReview === true ? 'Waiting for plan review' : STATE_LABEL[job.state];
+}
+
+/** Done in the ledger but not finished for a person: the plan waits at its gate, or its follow-up job is running. */
+function planNotFinished(job: Pick<JobSummary, 'awaitingReview' | 'planInProgress'>): boolean {
+  return job.awaitingReview === true || job.planInProgress === true;
 }
 
 /** What a person can do about a job that is not going to finish by itself. Other states need nothing. */
@@ -207,13 +215,13 @@ export function isDelivered(job: Pick<JobSummary, 'delivered'>): boolean {
 export function visibleJobs(jobs: readonly JobSummary[], view: { state?: JobState | undefined; delivered: boolean; showFinished: boolean }): { shown: JobSummary[]; hiddenFinished: number } {
   if (view.delivered) return { shown: jobs.filter(isDelivered), hiddenFinished: 0 };
   if (view.state !== undefined || view.showFinished) return { shown: [...jobs], hiddenFinished: 0 };
-  const shown = jobs.filter((job) => !FINISHED_STATES.has(job.state) || job.awaitingReview === true);
+  const shown = jobs.filter((job) => !FINISHED_STATES.has(job.state) || planNotFinished(job));
   return { shown, hiddenFinished: jobs.length - shown.length };
 }
 
 /** "2 of 5 tickets delivered": how much of the work that finished left a result, over the rows the page holds. */
 export function deliveredLine(jobs: readonly JobSummary[]): string | undefined {
-  const finished = jobs.filter((job) => FINISHED_STATES.has(job.state) && job.awaitingReview !== true);
+  const finished = jobs.filter((job) => FINISHED_STATES.has(job.state) && !planNotFinished(job));
   if (finished.length === 0) return undefined;
   const delivered = finished.filter(isDelivered).length;
   return `${delivered} of ${finished.length} finished ${finished.length === 1 ? 'ticket' : 'tickets'} delivered`;

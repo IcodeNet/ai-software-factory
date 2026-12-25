@@ -458,14 +458,17 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
       log.info({ gateId: waiting.id }, 'work plan already at its gate; reusing it');
       return { status: 'paused', gateId: waiting.id };
     }
-    const planned = await runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log }, input);
+    const planned = await runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log, ...(options.plan?.feedback === undefined ? {} : { feedback: options.plan.feedback }) }, input);
     const gate = options.plan?.gate;
     if (planned.status !== 'done' || gate === undefined) return planned;
     // A run stopped or timed out while the checkout was removed has already ended, so it must leave no gate behind.
     if (input.signal?.aborted === true) return { status: 'failed', reason: 'the run was stopped before its plan gate opened', retryable: false };
-    const paused = await openPlanGate(gate, { item, workflowId: TICKET_TO_PR_ID, plan: planned.output as WorkPlan, log }, input);
+    const paused = await openPlanGate(gate, { item, workflowId: TICKET_TO_PR_ID, plan: planned.output as WorkPlan, maxAttempts: options.plan?.maxAttempts ?? 1, log }, input);
     // A reject or an expiry while the notice was sent found no waiting row to end, so the run ends here instead.
     const ended = paused.status === 'paused' ? (await gate.store.get(paused.gateId))?.state : undefined;
+    const round = ended === 'rejected' && paused.status === 'paused' ? (await gate.store.resumePoint(paused.gateId))?.plan : undefined;
+    // With change requests left, the reject already queued a revision, so the ticket waits on it rather than ending.
+    if (round !== undefined && round.revision < round.maxRevisions) return paused;
     if (ended === 'rejected' || ended === 'expired') return { status: 'failed', reason: `the plan was ${ended} at gate ${paused.status === 'paused' ? paused.gateId : ''} before the run paused`, retryable: false };
     return paused;
   };

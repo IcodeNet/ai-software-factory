@@ -41,7 +41,13 @@ describe('buildInbox', () => {
   it('should ask for the plan to be approved or edited, and say a reject ends the run, when a ticket plan waits', () => {
     const [item] = buildInbox({ gates: [{ gate: makeMockPendingGate({ workflowId: 'ticket-to-pr', stepId: 'plan', correlationId: 'PROJ-1' }), workTitle: 'Add greet helper' }], heldJobs: [] });
 
-    expect([item?.title, item?.asks]).toEqual(['Ticket waits for a decision: Add greet helper', 'Approve the plan, or edit it and confirm, before any code is written. Reject all ends the run; asking for changes is not built yet.']);
+    expect([item?.title, item?.asks]).toEqual(['Ticket waits for a decision: Add greet helper', 'Approve the plan, or edit it and confirm, before any code is written. Reject all with a reason asks for a new plan, and that one reject starts an agent run, while change requests are left (workflows.ticketToPr.plan.maxRevisions in factory.json); after that, a reject ends the run.']);
+  });
+
+  it('should still say a reject starts an agent run when every item of a plan gate is decided', () => {
+    const [item] = buildInbox({ gates: [{ gate: makeMockPendingGate({ workflowId: 'ticket-to-pr', stepId: 'plan', correlationId: 'PROJ-1', state: 'decided' }), workTitle: 'Add greet helper' }], heldJobs: [] });
+
+    expect(item?.asks).toBe('Every item has a decision. Confirm it so the run carries on. Reject all instead asks for a new plan, and that one reject starts an agent run while change requests are left.');
   });
 
   it('should fall back to the item count and step name when the step is not a known one', () => {

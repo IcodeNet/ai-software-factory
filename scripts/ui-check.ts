@@ -769,13 +769,15 @@ async function main(): Promise<void> {
     await check('Dashboard: a ticket whose plan waits at its gate reads "Waiting for plan review", stays in view with the waiting jobs and says what to do', async () => {
       const ledger = new SqliteJobLedger(path.join(sandbox.root, 'gateway.db'));
       ledger.recordFinished('PLAN-1', workItemRecord({ id: 'PLAN-1', title: 'Plan a greet helper', description: 'Add greet()', acceptanceCriteria: '' }, 'webhook'), 'done', 'waiting for a person to review the plan at gate ticket-to-pr:PLAN-1:abcd1234');
+      ledger.recordFinished('PLAN-2', workItemRecord({ id: 'PLAN-2', title: 'Plan a farewell helper', description: 'Add bye()', acceptanceCriteria: '' }, 'webhook'), 'done', 'plan approved at gate ticket-to-pr:PLAN-2:abcd1234; the run is going on as job plan-resume:ticket-to-pr:PLAN-2:abcd1234');
       ledger.close();
       await open.eval("location.hash='#/'");
       await sleep(300);
       await open.eval("location.hash='#/dashboard'");
       await open.waitFor("!!document.querySelector('.dashboard tbody') && document.querySelector('.dashboard tbody').innerText.includes('PLAN-1')", 15000);
       const row = await open.eval<{ state: string; next: string }>("(()=>{const r=[...document.querySelectorAll('.dashboard tbody tr')].find(t=>t.innerText.includes('PLAN-1')); const n=r.querySelector('p.count'); return {state:r.children[1].innerText.trim(), next:n?n.innerText:''}})()");
-      return equal(row, { state: 'Waiting for plan review', next: 'Its gate is listed under Waiting on you. Approve the plan, or edit it and confirm, with the gate calls in the Human gates guide (Docs). No code is written until then.' });
+      const resuming = await open.eval<string>("(()=>{const r=[...document.querySelectorAll('.dashboard tbody tr')].find(t=>t.innerText.includes('PLAN-2')); return r?r.children[1].innerText.trim():''})()");
+      return equal({ ...row, resuming }, { state: 'Waiting for plan review', next: 'Its gate is listed under Waiting on you. Approve the plan, or edit it and confirm, with the gate calls in the Human gates guide (Docs). No code is written until then.', resuming: 'In progress after plan review' });
     });
 
     await check('phone width (390 px): no screen scrolls sideways', async () => {

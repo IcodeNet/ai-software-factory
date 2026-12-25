@@ -42,8 +42,7 @@ export function setFix(name: string, example: string): string {
   return `${CLI} config set ${pair}`;
 }
 
-/** Single quotes keep a path with spaces as one argument when the Fix line is pasted. */
-export const shellQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
+export { shellQuote } from '../lib/shell-quote';
 
 export function unsetFix(name: string): string {
   return `${CLI} config unset ${name}`;
