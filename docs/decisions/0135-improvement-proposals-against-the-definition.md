@@ -30,8 +30,8 @@ Other software factory platforms open "self-improvement" pull requests against t
 
 ## Not covered (part 2)
 
-- Running it on a timer: done in part 2a (amendment below). Running it from the gateway right after a run is held is still not covered.
-- A model for `UNCLASSIFIED` causes: done in part 2b (amendment below), as suggestions only. Changes to personas or workflows are still not covered.
+- Running it on a timer: done in part 2a (Amendment 1 below). Running it from the gateway right after a run is held is still not covered.
+- A model for `UNCLASSIFIED` causes: done in part 2b (Amendment 3 below), as suggestions only. Changes to personas or workflows are still not covered.
 - Linking the pull request back from the runs (a comment on the quarantine branch or ticket).
 
 ## Proved by running it
@@ -45,7 +45,7 @@ Other software factory platforms open "self-improvement" pull requests against t
 - A run of `npm run factory -- improve propose` against a seeded SQLite file printed the report with the proposed change and listed a single held ticket (whose reason held an instruction) as rare, without its text.
 - `--open-pr` with real git against a local bare repository and a stand-in `gh` on `PATH`: the branch `factory-improve/<hash>` reached the remote holding only the changed `factory.json` (`timeoutMs` 1800000), the stand-in received the title and body, and the worktree and local branch were removed. With a stand-in `gh` that lists the open pull request and refuses a second one, a second run reported "already proposed" and pushed nothing; after the pull request was closed, a third run refused the leftover branch; after the branch was deleted on the remote, a fourth run opened a new pull request. A `FACTORY_DEFINITION` reached through a link into a second repository was refused. Not run against a real code host, and the Azure Repos lookup was not run at all.
 
-## Amendment (2026-12-16): part 2a, the report on a gateway timer
+## Amendment 1 (2026-12-16): part 2a, the report on a gateway timer
 
 1. **Off by default.** `IMPROVE_PROPOSE_HOURS` (default `0`, off; at most `168`, a week) runs the same report inside the gateway every that many hours, over the default 30-day window. The first run is one interval after the gateway starts, not at start, so a gateway that restarts often does not report on every restart.
 2. **The same command, in process.** The timer calls `improveProposeCommand` with the gateway's own database path (`SQLITE_DB_PATH` as the gateway opened it, resolved from its working folder). No temporary copy is made, and none is needed: the copy exists only so a stopped WAL database does not get new `-wal` and `-shm` files. (WAL, write-ahead log, is the SQLite journal mode the gateway uses by default: SQLite writes changes to a `-wal` file next to the database and keeps a shared-memory index in a `-shm` file.) While the gateway runs, its own connections hold those files open for as long as the process lives, so `readEvidence` finds the `-wal` file and reads in place; a DELETE-mode database never has them. The connection is still opened read-only, so the report adds no table or column, and it runs as the gateway's own user. Settings are read as the command reads them: the shell and `.env` as they were before the definition was layered in, so a value only `factory.json` sets is still proposed as a change to `factory.json`.
@@ -55,7 +55,7 @@ Other software factory platforms open "self-improvement" pull requests against t
    A proposal already announced is not announced again on the next run, nor one already waiting in an open pull request. That memory is in the process only, so a restart can send one repeat notice.
 4. **Same safety as a timer purge.** The timer is unref'd: Node does not count it as work still to do, so the timer alone never keeps the gateway process running. A run that throws is logged at warn as `timed improvement report failed` and the next run still happens (`startPurgeTimer`, which now also catches a rejected promise). A run still going when the next is due is skipped, not overlapped. On shutdown the timer stops and the gateway waits, up to `SHUTDOWN_TIMEOUT_MS`, for a run in progress, so a pull request's worktree is removed before the process exits.
 5. **Notice text follows item 6.** It holds only factory-made values: setting names, numbers, fault codes and the pull request reference.
-6. **A proposal's worktree cannot clash with a ticket's.** With `IMPROVE_PROPOSE_OPEN_PR=true` the timer makes a git worktree in the factory's repository while tickets may be running there too. A git worktree is a second working folder of the same repository, with its own checked-out branch and its own index (git's list of staged changes). The two never share one:
+6. **A proposal's worktree cannot clash with a ticket's.** With `IMPROVE_PROPOSE_OPEN_PR=true` the timer makes a git worktree in the factory's repository, and a ticket could start there in the moment after the timer looks. At first this item was the only protection: the paths below never meet, so the two cannot clash. Amendment 2 (below) adds a check in code that the queue is idle before a run that opens a pull request, so the paths below now only cover that short moment between the check and the run. A git worktree is a second working folder of the same repository, with its own checked-out branch and its own index (git's list of staged changes). The two never share one:
    - **Folder.** The proposal's worktree is a new, empty temporary folder (`factory-proposal-` and a random suffix under the system temporary folder). A ticket's worktree is a folder named after the ticket inside the repository (`.scion/agents/<ticket>`, `workspacePathFor` in `src/adapters/agent/workspace-path.ts`).
    - **Branch.** The proposal's branch is `factory-improve/<hash>`. A ticket's branches are `ai-factory/<ticket>` and `quarantine/<ticket>` (`branchNames` in `src/workflows/ticket-to-pr.ts`). Git refuses to check out one branch in two worktrees, and no name can match.
    - **Tidying.** Each worktree is made after `git worktree prune`, which removes only entries whose folder no longer exists. Git marks a worktree as locked while it is being added, so a prune started by a ticket at that moment leaves the proposal's entry alone, and the other way round.
@@ -63,7 +63,22 @@ Other software factory platforms open "self-improvement" pull requests against t
 
 Proved by: `src/improve/timer.test.ts` with fake timers, a fake report and a fake notify adapter (the summary line, one notice per new proposal, none for an already-open pull request, problems at warn, a skipped overlapping run, no run at start, a thrown run logged, stop waiting for a run in progress); `src/lib/purge-timer.test.ts` (a rejected promise logged); `src/improve/evidence.test.ts` (a WAL database held open by another connection is read in place with no copy made); `src/config/env.test.ts` (the defaults, the cap, the code host rule); `src/cli/commands/improve.test.ts` (the database the gateway passes is the one read). Not run inside a live gateway for a full interval.
 
-## Amendment (2026-12-25): part 2b, a model for causes the rules leave unclassified
+## Amendment 2 (2026-12-25): queue-idle guard, the open-PR timer waits for an idle queue
+
+Amendment 1 (item 6) made the open-PR timer safe next to running tickets by reasoning alone: its worktree, branch and tidying never meet a ticket's. A `git fetch` or a `git worktree prune` from the proposal could still run while a ticket was mid-way through its own git steps in the same repository. This amendment adds a guard in code.
+
+1. **Check before opening a pull request.** When the timer fires with `IMPROVE_PROPOSE_OPEN_PR=true`, it first reads what else is using the repository (`workInProgress` in `src/improve/timer.ts`, wired in `src/gateway/index.ts`):
+   - `queued`: the tickets this gateway's job queue holds, waiting or running (`JobQueue.size`). The queue runs one ticket at a time, and every ticket works in the same repository (`REPO_PATH`), so any ticket counts.
+   - `ledgerOpen`: rows in the job ledger (the `job_ledger` table, ADR 0094) whose state is `queued` or `running`. A `running` row is one a runner has claimed. This also sees work from another process that shares the same database file. It is 0 when the ledger is off (`JOB_LEDGER_ENABLED=false`).
+   - `scanRunning`: true while a gap scan runs (`isRunning` on the scan wiring, ADR 0084), because the agent scanner reads a worktree of the same repository.
+2. **Busy means skip, not wait.** If any count is above 0, or a scan is running, the timer does not run the report this tick. It logs one line at info, `timed improvement report skipped: tickets or a scan are queued or running; trying again next tick`, with the three values, and tries again at the next tick (`IMPROVE_PROPOSE_HOURS` later). It does not hold the tick open or poll, so a long ticket cannot keep a timer run waiting at shutdown.
+3. **Never fail open.** If the state cannot be read (for example the ledger's database throws), the tick is skipped too, logged at warn as `timed improvement report skipped: could not read whether tickets are queued or running; trying again next tick` with the error's message. A busy or unknown state never opens a pull request.
+4. **Always on for the open-PR path, no new setting.** The guard only adds skips. When the queue is idle the run is exactly as before, and the open-PR path is off by default, so turning the guard on changes nothing for anyone who has not opted in. A setting to turn it off would only bring back the risk it removes. The notice-only path (`IMPROVE_PROPOSE_OPEN_PR=false`) makes no worktree and no fetch, so it does not read the queue and runs as before.
+5. **What it does not do.** The check is a snapshot: a ticket that arrives in the moment between the check and the run can still start while the proposal runs. That window is covered by item 6 of Amendment 1. Pausing the queue during the run would close it, but `pause` and `resume` are a person's controls on the Pipeline screen, and a resume from the timer could undo a person's pause, so the timer does not touch them. A gateway whose queue is never idle at the tick never opens the proposal on its own; `npm run factory -- improve propose --open-pr` still opens it by hand.
+
+Proved by: `src/improve/timer.test.ts` (an idle queue opens the pull request; a busy queue skips with the log line and the next tick runs; a running scan alone skips; a state that throws skips at warn and sends nothing; with the open-PR setting off the queue is not read and the run is as before; `openLedgerJobs` counts `queued` and `running` rows and not finished ones, counts 0 with no ledger, and throws on a closed database); `src/scan/wire.test.ts` (`isRunning` is true only while a scan runs). Not run inside a live gateway with a ticket in flight.
+
+## Amendment 3 (2026-12-25): part 2b, model suggestions for causes the rules leave unclassified
 
 The fixed rules (item 2) give a run the fault code `UNCLASSIFIED` when its result line names no known code and the taxonomy (`src/fault/taxonomy.ts`, the factory's list of known stop reasons) matches none of its error text. Those runs said nothing about what went wrong. Part 2b lets a model suggest a known code for them.
 
@@ -84,6 +99,6 @@ Proved by: `src/improve/classify.test.ts` with a scripted model (`src/improve/__
 - `src/improve/open-pr.ts`: `openProposalPr`, `gitProposalVcs`.
 - `src/vcs/pull-request.ts`: `createOpenPullRequestFinder`.
 - `src/cli/commands/improve.ts`: the command, its report and the pull request body.
-- `src/improve/timer.ts`: `startImproveTimer`, `createImproveTick` (part 2a); wired in `src/gateway/index.ts`.
+- `src/improve/timer.ts`: `startImproveTimer`, `createImproveTick` (part 2a), and the queue-idle guard with `openLedgerJobs` (Amendment 2); wired in `src/gateway/index.ts`.
 - `src/improve/classify.ts`: `classifyUnclassified`, `buildClassifyPrompt`, `parseClassifyAnswer` (part 2b); called from `src/cli/commands/improve.ts`.
 - `src/fault/taxonomy.ts`: `faultForCode`.

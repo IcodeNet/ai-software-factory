@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ImproveData } from '../cli/commands/improve';
 import { CLI, type CommandResult } from '../cli/types';
 import { startPurgeTimer } from '../lib/purge-timer';
+import type { SqliteJobLedger as JobLedgerReader } from '../ledger/job-ledger';
 import type { Logger } from '../logging/logger';
 import type { Notification, NotifyPort } from '../ports/notify';
 
@@ -14,10 +15,50 @@ export interface ImproveTimerSettings {
   openPr: boolean;
 }
 
+/** What else is using the factory's repository right now. Every count is a number of jobs; zero everywhere means idle. */
+export interface WorkInProgress {
+  /** Tickets this gateway holds in its queue, waiting or running. */
+  queued: number;
+  /** Rows in the job ledger still `queued` or `running` (claimed), from any process that shares the database; 0 when the ledger is off. */
+  ledgerOpen: number;
+  /** True while a gap scan runs; the agent scanner works in the same repository. */
+  scanRunning: boolean;
+}
+
 export interface ImproveTimerDeps {
   run: (openPr: boolean) => Promise<CommandResult<ImproveData>>;
   notify: NotifyPort;
   logger: Logger;
+  /** Read before a run that opens a pull request. It may throw when the state cannot be read; the run is then skipped. */
+  workInProgress: () => WorkInProgress;
+}
+
+/** Jobs the ledger still holds as `queued` or `running`; 0 when the ledger is off. A failed read throws, so the caller skips. */
+export function openLedgerJobs(ledger: Pick<JobLedgerReader, 'list'> | undefined): number {
+  if (ledger === undefined) return 0;
+  const { counts } = ledger.list({ limit: 0 });
+  return counts.queued + counts.running;
+}
+
+function isIdle(work: WorkInProgress): boolean {
+  return work.queued === 0 && work.ledgerOpen === 0 && !work.scanRunning;
+}
+
+/**
+ * The open-PR path makes a git worktree and fetches in the repository that tickets work in, so it runs only when
+ * nothing else does. It never fails open: a state it cannot read counts as busy. True means go ahead.
+ */
+function queueIsIdle(deps: ImproveTimerDeps): boolean {
+  let work: WorkInProgress;
+  try {
+    work = deps.workInProgress();
+  } catch (error) {
+    deps.logger.warn({ reason: error instanceof Error ? error.message : 'unknown' }, 'timed improvement report skipped: could not read whether tickets are queued or running; trying again next tick');
+    return false;
+  }
+  if (isIdle(work)) return true;
+  deps.logger.info({ ...work }, 'timed improvement report skipped: tickets or a scan are queued or running; trying again next tick');
+  return false;
 }
 
 /** The same changes always give the same key, so a proposal that is still waiting is not announced again on every tick. */
@@ -45,7 +86,8 @@ function notice(data: ImproveData, key: string): Notification {
 }
 
 /**
- * One run of the report. It logs a one-line summary, and sends one notice for each new proposal: a proposal already
+ * One run of the report. With `openPr` it first checks that no ticket or scan is queued or running, and skips the tick
+ * when one is (ADR 0135, Amendment 2). It logs a one-line summary, and sends one notice for each new proposal: a proposal already
  * announced, or already waiting in an open pull request, is not sent again. A run still going when the next tick
  * comes is not overlapped. `idle` resolves when no run is going, so shutdown can wait for one to finish its clean-up.
  */
@@ -53,6 +95,7 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
   let running: Promise<void> | undefined;
   let lastAnnounced: string | undefined;
   const runOnce = async (): Promise<void> => {
+    if (settings.openPr && !queueIsIdle(deps)) return;
     const result = await deps.run(settings.openPr);
     const { data } = result;
     const summary = {
