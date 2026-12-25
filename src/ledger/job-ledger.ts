@@ -1092,6 +1092,22 @@ export class SqliteJobLedger implements JobLedgerPort {
     this.db.prepare('UPDATE job_ledger SET state = ?, last_error = ?, result = ?, updated_at = ? WHERE id = ? AND dispatch_key IS NULL').run(state, error === undefined ? null : redactJobError(error), result === undefined ? null : redactJobError(result), this.now().toISOString(), id);
   }
 
+  /** The state of the newest row for a key, or undefined when the key has none. */
+  latestStateOf(key: string): JobState | undefined {
+    return this.db.prepare<[string], { state: JobState }>('SELECT state FROM job_ledger WHERE job_key = ? ORDER BY created_at DESC, id DESC LIMIT 1').get(key)?.state;
+  }
+
+  /**
+   * Moves the newest row for a key on from one exact finished result, as a waiting plan's ticket row does when its
+   * resume starts and ends (ADR 0130). A row in any other state or with any other result is left as it is.
+   */
+  replaceResult(key: string, from: string, state: FinalJobState, result: string): boolean {
+    const latest = this.db.prepare<[string], { id: string }>('SELECT id FROM job_ledger WHERE job_key = ? ORDER BY created_at DESC, id DESC LIMIT 1').get(key);
+    if (latest === undefined) return false;
+    const changed = this.db.prepare(`UPDATE job_ledger SET state = ?, result = ?, updated_at = ? WHERE id = ? AND state = 'done' AND result = ? AND dispatch_key IS NULL`).run(state, redactJobError(result), this.now().toISOString(), latest.id, redactJobError(from));
+    return changed.changes === 1;
+  }
+
   /**
    * A job left `queued` never started, so it is simply queued again. A job left `running` was cut off mid-run:
    * it gets one more go, and if it is cut off again it is parked as `quarantined` rather than looping forever.

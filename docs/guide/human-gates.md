@@ -4,7 +4,7 @@ A human gate stops a workflow, saves where it was, and waits for a named person 
 
 ## What it is for
 
-Some steps should not run until a person has looked. The defect responder uses a gate before it tries a fix. The risk-capture workflow uses two gates, one before scoring and one before it creates tickets. A gate keeps the workflow's saved state, lists the things to review (called "items"), and records every decision with who made it and when. The record is never edited or deleted. The ticket-to-PR pipeline can stop at a `work-plan` gate, where a person reviews the plan before any code is written; that stage cannot be switched on yet ([ADR 0130](../decisions/0130-stages-as-data.md)).
+Some steps should not run until a person has looked. The defect responder uses a gate before it tries a fix. The risk-capture workflow uses two gates, one before scoring and one before it creates tickets. A gate keeps the workflow's saved state, lists the things to review (called "items"), and records every decision with who made it and when. The record is never edited or deleted. The ticket-to-PR pipeline can stop at a `work-plan` gate, where a person reviews the plan before any code is written; it is off unless `factory.json` switches it on ([ADR 0130](../decisions/0130-stages-as-data.md)). Once a person approves the plan, the factory writes the code and opens the pull request on its own.
 
 ## How to turn it on
 

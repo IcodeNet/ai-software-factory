@@ -18,6 +18,7 @@ export type WorkItemOrigin = 'webhook' | 'scan';
 
 const payloadSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('work-item'), item: workItemSchema, origin: z.unknown().optional() }),
+  z.object({ kind: z.literal('plan-resume'), gateId: z.string().min(1).max(200), decision: z.literal('confirmed') }),
   z.object({ kind: z.literal('event'), event: workEventSchema.omit({ raw: true }).extend({ labels: z.array(z.string()).optional() }) }),
 ]);
 
@@ -29,6 +30,11 @@ export function workItemRecord(item: WorkItem, origin: WorkItemOrigin): JobRecor
   return { source: LEGACY_WEBHOOK_SOURCE, summary: item.title, payload: { kind: 'work-item', item, origin } };
 }
 
+/** A confirmed plan's resume job (ADR 0130). Only ids are stored: the ticket and the plan stay in the gate store. */
+export function planResumeRecord(gateId: string, ticketId: string): JobRecordInput {
+  return { source: 'plan-resume', summary: `resume ${ticketId} after its plan was approved`, payload: { kind: 'plan-resume', gateId, decision: 'confirmed' } };
+}
+
 /** `raw` is the vendor payload; it is left out, so a recovered run works from the neutral fields only. */
 export function eventRecord(event: LabelledWorkEvent): JobRecordInput {
   const { raw: _raw, ...neutral } = event;
@@ -38,6 +44,8 @@ export function eventRecord(event: LabelledWorkEvent): JobRecordInput {
 export interface JobRunners {
   runWorkItem: (item: WorkItem, origin: WorkItemOrigin) => Promise<unknown>;
   runEvent: (event: LabelledWorkEvent) => Promise<unknown>;
+  /** Resumes a confirmed plan; a rebuilt job is `recovered`, so it may run again after its own claim. Unset fails such a row. */
+  runPlanResume?: (gateId: string, recovered: boolean) => Promise<unknown>;
 }
 
 /** A row whose payload no longer parses is reported as not rebuildable and marked failed by the queue. */
@@ -46,6 +54,10 @@ export function jobRebuilder(runners: JobRunners): JobRebuilder {
     const parsed = payloadSchema.safeParse(row.payload);
     if (!parsed.success) return undefined;
     const payload = parsed.data;
+    if (payload.kind === 'plan-resume') {
+      const resume = runners.runPlanResume;
+      return resume === undefined ? undefined : () => resume(payload.gateId, true);
+    }
     if (payload.kind === 'work-item') return () => runners.runWorkItem(payload.item, payload.origin === 'webhook' ? 'webhook' : 'scan');
     return () => runners.runEvent({ ...payload.event, raw: undefined });
   };

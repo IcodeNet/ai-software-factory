@@ -10,7 +10,7 @@ A gate is a point where a workflow stops and waits for a person.
 
 ## Two-gate pattern
 
-Implementation status: partly built. `defect-responder` uses one gate, before a fix. `ticket-to-pr` can open one `work-plan` gate, before any code ([ADR 0130](../decisions/0130-stages-as-data.md)); its resume is not built yet, so it cannot be switched on. Ticket-draft gates are not built.
+Implementation status: partly built. `defect-responder` uses one gate, before a fix. `ticket-to-pr` can open one `work-plan` gate, before any code ([ADR 0130](../decisions/0130-stages-as-data.md)), when `factory.json` switches its plan stage on. Ticket-draft gates are not built.
 
 Workflows that create things in other systems use two gates:
 
@@ -38,15 +38,15 @@ Gate states:
 
 **Resume.** When the step opens the gate it also saves a *resume point* (the redacted event and the outputs of the earlier steps). `resumeFromGate(gateId, deps)` checks the gate is `confirmed`, builds a fresh runtime for the workflow, keeps only the steps after the gate, and runs them through the normal engine. The gate step's output becomes the confirmed gate (who, when, accepted items). A resume is claimed in the database first, so it runs once even after a double click. See [ADR 0031](../decisions/0031-gate-resume-by-tail-runtime.md).
 
-The gateway resumes a paused workflow on its own: the `onConfirmed` hook in `src/gateway/edges.ts` calls `resumeFromGate` once a gate is confirmed. A confirmed `work-plan` gate is not resumed yet (ADR 0130 build step 3b).
+The gateway resumes a paused workflow on its own: the `onConfirmed` hook in `src/gateway/edges.ts` calls `resumeFromGate` once a gate is confirmed. A confirmed `work-plan` gate is resumed differently: `onConfirmed` queues a job with the key `plan-resume:<gate id>`, written to the job ledger before it runs, and the job (`resumePlan` in `src/workflows/plan-resume.ts`) takes the resume claim as its first act. A double confirm resumes once. After a restart, a resume job left queued or running is rebuilt and runs again under the same key, even though its claim was already taken; the ledger row is its proof that it owns the resume.
 
 ### The `work-plan` gate
 
-The plan stage of ticket-to-pr opens it after the planner answers with a valid work plan (a JSON list of steps, each with a summary and the files it touches, and a list of risks). It holds one item of type `work-plan`, asks for the `gate-approver` role, expires after `workflows.ticketToPr.plan.gate.expiryHours` hours (or `GATE_EXPIRY_HOURS`), and never asks for a second person. Its resume point also keeps the ticket (id, title, description, acceptance criteria, and `origin`, the ticket's address on its tracker when it has one, so the result can be posted back there), masked like the rest of the point, and the triage and recall outputs. The run ends with the ticket outcome `awaiting_review`; the job finishes as `done`, the Dashboard shows it as "Waiting for plan review", and it is not counted as delivered or finished. No worktree exists while it waits.
+The plan stage of ticket-to-pr opens it after the planner answers with a valid work plan (a JSON list of steps, each with a summary and the files it touches, and a list of risks). It holds one item of type `work-plan`, asks for the `gate-approver` role, expires after `workflows.ticketToPr.plan.gate.expiryHours` hours (or `GATE_EXPIRY_HOURS`), and never asks for a second person. Its resume point also keeps the ticket (id, title, description, acceptance criteria, and `origin`, the ticket's address on its tracker when it has one, so the result can be posted back there), masked like the rest of the point, and the triage and recall outputs. The run ends with the ticket outcome `awaiting_review`; the job finishes as `done`, the Dashboard shows it as "Waiting for plan review", and it is not counted as delivered or finished. No worktree exists while it waits. On resume, the confirmed plan is checked again and a plan that is not a valid work plan stops the run with no branch; a valid one goes into the coding agent's prompt, and the pull request says the run resumed from masked ticket text. The ticket's job row then moves from "waiting for plan review" to the resumed run's result. If the same webhook job runs again while its gate is open (for example after a restart), it waits at that gate instead of planning again.
 
 - **Approve, or edit and confirm.** An edited plan is masked like any edit, and the confirm (`/confirm` or `/approve`) is refused with `409` while any plan on the gate is not a valid work plan.
 - **No add.** A `work-plan` gate holds one plan, so an `add` decision is refused with `409` (`SINGLE_ITEM_TYPES` in `src/gate/types.ts`).
-- **Reject** (asking for changes) and the expiry sweep come with build step 4.
+- **Reject** ends the run for now. Asking for changes, which re-runs the planner, and the expiry sweep come with build step 4.
 
 ## Explicit final confirmation by a named human
 

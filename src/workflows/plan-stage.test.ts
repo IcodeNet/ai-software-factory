@@ -4,34 +4,19 @@ import type { NotifyPort } from '../ports/notify';
 import { factoryDefinitionSchema } from '../definition/schema';
 import { processTicket } from '../gateway/pipeline';
 import { defaultPersonasDir, loadPersonas } from '../personas/loader';
-import type { AgentRequest, AgentRunResult } from '../ports/agent-runner';
+import type { AgentRunResult } from '../ports/agent-runner';
 import { makeMockWorkItem } from '../ports/__mocks__/makeMockWorkItem.mock';
-import { makeMockPipelineDeps } from './__mocks__/makeMockPipelineDeps.mock';
 import { extractPlan, planFromPrevious, planSection } from './plan-stage';
 import { fixWithTicketToPr } from './defect-responder';
 import { createTicketToPrRuntime, runTicketToPr, workItemFromEvent, type PipelineDeps } from './ticket-to-pr';
 import { makeMockWorkEvent } from './__mocks__/makeMockWorkEvent.mock';
+import { agentCalls, makeMockPlanDeps, MOCK_PLAN_JSON } from './__mocks__/makeMockPlanDeps.mock';
 
 const PLAN_PATH = '/repo/.worktrees/.plan/proj-1';
 const REGISTRY = loadPersonas({ defaultsDir: defaultPersonasDir() });
-const PLAN_JSON = '{"steps": [{"summary": "Add greet() and mail ada@example.test", "files": ["src/greet.ts"]}], "risks": ["No test yet"]}';
-const CODE_DIFF = 'diff --git a/src/a.ts b/src/a.ts\n@@ -0,0 +1 @@\n+x';
-
-/** The planner answers with `plannerOutputs` in turn; every other run edits as usual. */
-function planDeps(plannerOutputs: readonly string[], overrides: Partial<PipelineDeps> = {}, plannerChanges: readonly string[] = []): PipelineDeps {
-  const outputs = [...plannerOutputs];
-  const base = makeMockPipelineDeps();
-  return makeMockPipelineDeps({
-    personas: REGISTRY,
-    launchAgent: vi.fn(async (request: AgentRequest): Promise<AgentRunResult> => (request.role === 'plan' ? { status: 'ok', output: outputs.shift() ?? '' } : { status: 'ok' })),
-    workspace: { ...base.workspace, createReadOnly: vi.fn(async () => 'abc123'), readOnlyChanges: vi.fn(async () => [...plannerChanges]), diffAgainstBase: vi.fn(async () => CODE_DIFF) },
-    ...overrides,
-  });
-}
-
-function plannerCalls(deps: PipelineDeps): AgentRequest[] {
-  return vi.mocked(deps.launchAgent).mock.calls.map(([request]) => request).filter((request) => request.role === 'plan');
-}
+const PLAN_JSON = MOCK_PLAN_JSON;
+const planDeps = makeMockPlanDeps;
+const plannerCalls = (deps: PipelineDeps) => agentCalls(deps, 'plan');
 
 describe('extractPlan', () => {
   it('should return the plan when the answer ends with a valid work-plan object after prose', () => {
@@ -203,10 +188,10 @@ describe('where the plan stage is reachable', () => {
     expect(runtime.definition.steps.map((step) => step.id)).toEqual(['triage', 'recall', 'implement', 'verify', 'dispatch']);
   });
 
-  it('should refuse plan.enabled true in factory.json while a confirmed plan cannot resume', () => {
+  it('should accept plan.enabled true in factory.json now that a confirmed plan resumes', () => {
     const parsed = factoryDefinitionSchema.safeParse({ schemaVersion: 1, name: 'acme-widgets', workflows: { ticketToPr: { plan: { enabled: true } } } });
 
-    expect(parsed.error?.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)).toEqual(['workflows.ticketToPr.plan.enabled: cannot be true yet: a confirmed plan cannot resume until ADR 0130 build step 3b is built']);
+    expect(parsed.success).toBe(true);
   });
 
   it('should accept the plan section with the stage switched off, its attempts and its gate expiry', () => {

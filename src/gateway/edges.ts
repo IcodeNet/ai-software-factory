@@ -27,7 +27,8 @@ import type { RunRegistry } from '../workflows/run-registry';
 import { pendingTicketCount, RISK_CAPTURE_ID, createRiskCaptureRuntime, riskCaptureFactory, riskCaptureWorkflow, type RiskCaptureDeps } from '../workflows/risk-capture';
 import { createDefectResponderRuntime, DEFECT_RESPONDER_ID, defectResponderFactory, defectResponderWorkflow, fixWithTicketToPr, type DefectResponderDeps } from '../workflows/defect-responder';
 import { createTicketToPrRuntime, TICKET_TO_PR_ID, ticketToPrWorkflow, workItemFromEvent, type PipelineDeps } from '../workflows/ticket-to-pr';
-import { eventRecord } from '../ledger/wire';
+import { eventRecord, planResumeRecord } from '../ledger/wire';
+import { planResumeKey, resumePlan, type PlanResumeDeps, type PlanResumeOutcome } from '../workflows/plan-resume';
 import { assertPlansValid } from '../workflows/plan-stage';
 import type { EnqueueResult, JobQueue } from './job-queue';
 import { afterRun, buildWriteBacks, type WriteBack } from './write-back';
@@ -50,7 +51,9 @@ export interface EdgeWiring {
   /** Stops live runs; empty unless GATE_APPROVE_TOKEN is set. */
   stopRouter: Router;
   /** Read by the `/inbox` route for the gates waiting on a person, and by `/metrics/summary` for the gates a person answered. */
-  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween' | 'open'>;
+  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween' | 'open' | 'latestFor'>;
+  /** Runs a confirmed plan's resume job; the ledger rebuilds it with `recovered` true. */
+  runPlanResume: (gateId: string, recovered: boolean) => Promise<PlanResumeOutcome>;
   close: () => void;
 }
 
@@ -64,6 +67,8 @@ export interface EdgeContext {
   events: EventSink;
   /** The job ledger, which keeps accepted steering notes; absent when it is off. */
   steers?: { recordSteer: (runId: string, who: string, noteChars: number) => void } | undefined;
+  /** The job ledger again, for moving a waiting plan's ticket row on; absent when it is off. */
+  planJobs?: PlanResumeDeps['jobs'];
 }
 
 function handoffsOf(workflows: readonly Workflow[]): Record<string, Handoff> {
@@ -120,6 +125,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
   const rules = config.ROUTING_RULES_PATH === undefined ? DEFAULT_ROUTING_RULES : loadRoutingRules(config.ROUTING_RULES_PATH, catalog.names());
   const handoffs = handoffsOf([ticketToPrWorkflow, defectResponderWorkflow, ...(riskDeps ? [riskCaptureWorkflow] : [])]);
 
+  const runPlanResume = (gateId: string, recovered: boolean): Promise<PlanResumeOutcome> => resumePlan(gateId, { gates, pipeline: pipelineDeps, ...(context.planJobs === undefined ? {} : { jobs: context.planJobs }) }, recovered);
   const runOptions = { logger, hooks: pipelineDeps.hooks, personas: pipelineDeps.personas, events, registry };
   const gateRouter = createGateRouter({
     store: gates,
@@ -134,8 +140,11 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
       if (answered !== count) throw new GateRefusedError(gateId, `send "ticketCount": ${count} to confirm that ${count} ticket(s) will be created`);
     },
     onConfirmed: async (gate) => {
-      // A confirmed plan gate resumes with ADR 0130 build step 3b; until then nothing opens one in production.
-      if (gate.workflowId === TICKET_TO_PR_ID) return;
+      // The resume is a queued job, written to the ledger before it runs, so a restart cannot lose it (ADR 0130).
+      if (gate.workflowId === TICKET_TO_PR_ID) {
+        queue.enqueue(planResumeKey(gate.id), () => runPlanResume(gate.id, false), planResumeRecord(gate.id, gate.correlationId));
+        return;
+      }
       if (gate.workflowId === RISK_CAPTURE_ID && gate.stepId === 'ticket-review') {
         const { question } = await pendingTicketCount(gates, gate.id);
         riskStore.appendAudit({ who: gate.confirmedBy ?? 'unknown', correlationId: gate.correlationId, action: 'confirm', subject: gate.id, detail: `${question} yes` });
@@ -159,6 +168,7 @@ export function wireEdges(context: EdgeContext): EdgeWiring {
     scanRouter: createScanRouter({ token: riskDeps ? config.GATE_APPROVE_TOKEN : undefined, projects: riskDeps?.projects ?? [], submitEvent }),
     stopRouter: createStopRouter({ registry, queue, token: config.GATE_APPROVE_TOKEN, logger, steers: context.steers }),
     gates,
+    runPlanResume,
     close: () => {
       stopSignalPurge();
       riskStore.close();

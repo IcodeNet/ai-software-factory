@@ -227,6 +227,11 @@ export class SqliteGateStore implements GateStore {
     return result.changes === 1;
   }
 
+  async latestFor(workflowId: string, stepId: string, correlationId: string): Promise<Gate | undefined> {
+    const row = this.db.prepare<[string, string, string], { id: string }>('SELECT id FROM gates WHERE workflow_id = ? AND step_id = ? AND correlation_id = ? ORDER BY opened_at DESC, rowid DESC LIMIT 1').get(workflowId, stepId, correlationId);
+    return row === undefined ? undefined : this.get(row.id);
+  }
+
   isHealthy(): boolean {
     return this.db.prepare<[], { ok: number }>('SELECT 1 AS ok').get()?.ok === 1;
   }

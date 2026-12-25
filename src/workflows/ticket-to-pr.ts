@@ -28,6 +28,7 @@ import { runWorkflow, type RunResult } from './engine';
 import type { RunRegistry } from './run-registry';
 import type { EngineStepResult, QuarantineRequest, StepContext, WorkflowRuntime } from './types';
 import { untrustedBlock } from '../lib/untrusted-text';
+import { PENDING_STATES } from '../gate/types';
 import { openPlanGate, PLAN_STEP, planFromPrevious, planSection, runPlanStep, type PlanOptions, type WorkPlan } from './plan-stage';
 
 export interface Workspace {
@@ -321,6 +322,11 @@ export function evidenceSection(passingCheck: string | undefined, approvedDiffHa
   return `\n\nChecks that passed on this exact change (diff sha256 ${approvedDiffHash.slice(0, 12)}):\n\n\`\`\`\n${passingCheck.replaceAll('```', "'''")}\n\`\`\`\n`;
 }
 
+/** A resumed run worked from the masked ticket, so its pull request says so (ADR 0130). */
+export function resumedNote(gateId: string | undefined): string {
+  return gateId === undefined ? '' : `\n\n> This run resumed after a person approved its plan at gate ${gateId}. It worked from the stored ticket text, in which values that look like secrets or email addresses are masked.\n`;
+}
+
 export const REVIEWED_CHANGE_MOVED = 'the change to push is not the change the review approved';
 
 function blockedBy(gate: { blocked: true; reason: string }): EngineStepResult {
@@ -370,6 +376,8 @@ export interface TicketToPrRunOptions {
   feedback?: string;
   /** The pull request already open for this branch. The push updates it and no second one is opened. */
   existingPullRequest?: string;
+  /** Set when the run resumed after a person confirmed its plan at this gate; the pull request says so. */
+  resumedAtGate?: string;
   /** Runs the plan stage before implement. Ignored with `resumeFromBranch`, where the code already exists. */
   plan?: PlanOptions;
 }
@@ -440,6 +448,12 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
 
   /** The checkout is gone before the gate opens, so a paused run holds no files. */
   const plan = async (input: StepContext): Promise<EngineStepResult> => {
+    const waiting = options.plan?.gate === undefined ? undefined : await options.plan.gate.store.latestFor(TICKET_TO_PR_ID, PLAN_STEP.id, input.event.correlationId);
+    // A recovered job runs again after its gate was saved; it waits at that gate rather than planning and opening a second one.
+    if (waiting !== undefined && PENDING_STATES.includes(waiting.state)) {
+      log.info({ gateId: waiting.id }, 'work plan already waiting at its gate; reusing it');
+      return { status: 'paused', gateId: waiting.id };
+    }
     const planned = await runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log }, input);
     const gate = options.plan?.gate;
     if (planned.status !== 'done' || gate === undefined) return planned;
@@ -533,7 +547,7 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     }
     const blindTestNote = await runBlindTestsIfEnabled(deps, item, workspacePath, log);
     const provenance = await runProvenance(input.runId, await commitIdsOrUndefined(deps, workspacePath, log));
-    const pullRequest = await deps.openPullRequest({ workspacePath, branchName: branches.work, title: `feat(${item.id}): ${item.title}`, body: pullRequestBody(item, verified, input.annotations(), risk, blindTestNote, deps.prTemplate, evidenceSection(state.passingCheck, state.approvedDiffHash), provenance) });
+    const pullRequest = await deps.openPullRequest({ workspacePath, branchName: branches.work, title: `feat(${item.id}): ${item.title}`, body: pullRequestBody(item, verified, input.annotations(), risk, blindTestNote, deps.prTemplate, evidenceSection(state.passingCheck, state.approvedDiffHash) + resumedNote(options.resumedAtGate), provenance) });
     log.info({ attempts: verified.attempts, pullRequest }, 'pull request opened');
     return { status: 'done', output: { status: 'pr_created', ticketId: item.id, attempts: verified.attempts, pullRequest } satisfies TicketOutcome, ...(risk === undefined ? {} : { eventPayload: { changeRisk: risk.tier, blastRadius: risk.blast.tier, verificationComplexity: risk.complexity.tier, files: risk.blast.files, lines: risk.blast.lines } }) };
   };

@@ -17,7 +17,7 @@ import type { EngineStepResult, StepContext } from './types';
 
 /** Where an accepted plan waits for a person: the `work-plan` gate (ADR 0130, build step 3). */
 export interface PlanGateOptions {
-  store: Pick<GateStore, 'open'>;
+  store: Pick<GateStore, 'open' | 'latestFor'>;
   /** Hours until the gate expires; the store refuses anything to do with it after that. */
   expiryHours: number;
   /** Sends "a plan waits for review"; unset sends nothing. */

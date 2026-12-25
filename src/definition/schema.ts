@@ -86,12 +86,9 @@ const scorersSchema = z.strictObject({
   threshold: z.number().min(0).max(1).optional(),
 });
 
-/**
- * The optional plan stage of ticket-to-pr (ADR 0130). `enabled: true` is refused until the confirmed plan can resume
- * (build step 3b), so the stage can never open a gate that nothing would carry on from. `maxRevisions` comes with step 4.
- */
+/** The optional plan stage of ticket-to-pr (ADR 0130). `maxRevisions` (asking for changes) comes with build step 4. */
 const planSchema = z.strictObject({
-  enabled: z.boolean().refine((value) => !value, 'cannot be true yet: a confirmed plan cannot resume until ADR 0130 build step 3b is built').optional(),
+  enabled: z.boolean().optional(),
   maxAttempts: z.number().int().min(1).max(3).optional(),
   gate: z.strictObject({ expiryHours: z.number().int().min(1).max(168).optional() }).optional(),
 });

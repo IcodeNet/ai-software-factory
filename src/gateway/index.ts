@@ -8,6 +8,7 @@ import { loadEnvFiles } from '../lib/load-env';
 import { layerDefinition } from '../definition/apply';
 import { planStageStartupProblems, type PlanStageSettings } from '../definition/plan-section';
 import type { PlanOptions } from '../workflows/plan-stage';
+import { planInFlight } from '../workflows/plan-resume';
 import type { GateStore } from '../gate/types';
 import type { NotifyPort } from '../ports/notify';
 import type { Server } from 'node:http';
@@ -167,7 +168,7 @@ function main(): void {
     isBusy: () => queue.size > 0,
     submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item, 'scan')),
   });
-  const edges = wireEdges({ config, logger, models, pipelineDeps: eventedDeps, registry, queue, events: withOtel(intake.eventLog), steers: durability.ledger });
+  const edges = wireEdges({ config, logger, models, pipelineDeps: eventedDeps, registry, queue, events: withOtel(intake.eventLog), steers: durability.ledger, planJobs: durability.ledger });
   if (config.RETRIEVAL_DOCS_DIR !== undefined) eventedDeps.retrieveDocs = edges.retrieveDocs;
   let shuttingDown = false;
   let repoReady = false;
@@ -196,9 +197,13 @@ function main(): void {
     inbound: { sources: edges.sources, submit: edges.submitEvent },
     extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), ...inboxRouters({ gates: edges.gates, jobs: durability.ledger }, intake.events?.readToken), ...prTemplatesRouters(config.PR_TEMPLATES_DIR, intake.events?.readToken), ...aeepInboundRouters(aeep)],
     intake: durability.intake,
-    submit: (item) => queue.enqueue(item.id, () => runWebhookItem(item), workItemRecord(item, 'webhook')),
+    submit: async (item) => {
+      // Off, there is no plan and nothing to look up, so the submit is exactly as before.
+      if (webhookPlan !== undefined && durability.ledger !== undefined && (await planInFlight(item.id, { gates: edges.gates, jobs: durability.ledger }))) return 'duplicate';
+      return queue.enqueue(item.id, () => runWebhookItem(item), workItemRecord(item, 'webhook'));
+    },
   });
-  queue.recover(jobRebuilder({ runWorkItem: (item, origin) => (origin === 'webhook' ? runWebhookItem(item) : runRecoveredScanItem(item)), runEvent: edges.runEvent }));
+  queue.recover(jobRebuilder({ runWorkItem: (item, origin) => (origin === 'webhook' ? runWebhookItem(item) : runRecoveredScanItem(item)), runEvent: edges.runEvent, runPlanResume: edges.runPlanResume }));
 
   scans.start();
   const improve = startImproveTimer(
@@ -255,7 +260,7 @@ function main(): void {
 }
 
 /** Only webhook tickets plan (ADR 0130), and always with their gate; no plan section gives undefined, so runs are as before. */
-export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open'>; gateExpiryHours: number; notify: () => NotifyPort }): PlanOptions | undefined {
+export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open' | 'latestFor'>; gateExpiryHours: number; notify: () => NotifyPort }): PlanOptions | undefined {
   if (plan === undefined) return undefined;
   return { maxAttempts: plan.maxAttempts, gate: { store: parts.gates, expiryHours: plan.expiryHours ?? parts.gateExpiryHours, notify: parts.notify() } };
 }

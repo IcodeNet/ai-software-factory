@@ -22,10 +22,15 @@ function deliveredLine(outcome: Record<string, unknown>): string | undefined {
 
 const AWAITING_LEAD = 'waiting for a person to review the plan at gate ';
 
+/** The ledger result line of a ticket whose plan waits at gate `gateId`. */
+export function awaitingResultLine(gateId: string): string {
+  return `${AWAITING_LEAD}${gateId}`;
+}
+
 /** The plan waits at a gate: the job is done for now, and the line names the gate a person must answer (ADR 0130). */
 function awaitingLine(outcome: Record<string, unknown>): string | undefined {
   const gateId = text(outcome.gateId);
-  return outcome.status === 'awaiting_review' && gateId !== undefined ? `${AWAITING_LEAD}${gateId}` : undefined;
+  return outcome.status === 'awaiting_review' && gateId !== undefined ? awaitingResultLine(gateId) : undefined;
 }
 
 /** One finished run as one plain line, or nothing when the run produced nothing a person could follow. */
