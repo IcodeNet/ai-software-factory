@@ -1,6 +1,6 @@
 # 0131. Write-back: post each ticket's result on the ticket it came from
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-15
 
 This is parity plan step 9, parts 1 and 2, in [02-how-we-build-it.md](../software-factory/02-how-we-build-it.md) ("Intake and write-back").

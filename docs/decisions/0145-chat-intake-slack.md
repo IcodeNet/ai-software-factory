@@ -1,6 +1,6 @@
 # 0145. Chat intake: start a ticket from a Slack thread and reply there
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-25
 
 This is parity plan step 9, part 3, in [02-how-we-build-it.md](../software-factory/02-how-we-build-it.md) ("Intake and write-back"). Parts 1 and 2 are [ADR 0131](0131-ticket-write-back.md).
