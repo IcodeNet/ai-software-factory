@@ -12,6 +12,7 @@ A test (`npm run docs:guide-check`) runs in CI and before every push. It fails i
 - [Review: a second look before any pull request](review.md)
 - [Pull requests: how a finished change is delivered](pull-requests.md)
 - [Write-back: the result is posted on the ticket it came from](write-back.md)
+- [Start work from a chat thread (Slack) and get the result back there](chat-intake.md)
 - [Personas: each agent has a job, and the factory enforces it](personas.md)
 - [Lessons: the factory remembers what went wrong](lessons.md)
 - [Cost: what each run costs, and a spending limit](cost.md)

@@ -49,6 +49,8 @@ export const DELIVERY_ID_HEADERS: Readonly<Record<string, string>> = {
   sentry: 'request-id',
 };
 
+const SIGNED_TIMESTAMP_HEADERS: Readonly<Record<string, string>> = { 'incident-io': 'webhook-timestamp', slack: 'x-slack-request-timestamp' };
+
 const DELIVERY_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/;
 
 /** A repeated or oddly shaped header is ignored, so the request is handled as if it carried no id. */
@@ -59,13 +61,13 @@ export function deliveryIdOf(source: string, headers: Headers): string | undefin
 }
 
 /**
- * Send time in epoch milliseconds, only where the sender's signature covers it; undefined otherwise. Only
- * incident.io qualifies: it signs `webhook-timestamp` with the body. Sentry's timestamp header is not signed,
+ * Send time in epoch milliseconds, only where the sender's signature covers it; undefined otherwise. incident.io
+ * signs `webhook-timestamp` with the body and Slack signs `x-slack-request-timestamp`. Sentry's timestamp header is not signed,
  * and Jira's body `timestamp` is the event time, kept the same on retries. Call only after the signature passed.
  */
 export function signedTimestampMs(source: string, headers: Headers): number | undefined {
-  if (source !== 'incident-io') return undefined;
-  const value = headers['webhook-timestamp'];
+  const name = SIGNED_TIMESTAMP_HEADERS[source];
+  const value = name === undefined ? undefined : headers[name];
   return typeof value === 'string' && /^\d{1,12}$/.test(value) ? Number(value) * 1000 : undefined;
 }
 

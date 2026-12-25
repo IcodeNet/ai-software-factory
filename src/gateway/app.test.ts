@@ -7,6 +7,8 @@ import { makeMockTicketTemplate } from '../templates/__mocks__/makeMockTicketTem
 import { makeMockWorkEvent } from '../workflows/__mocks__/makeMockWorkEvent.mock';
 import { createApp, WEBHOOK_PATH, type IntakeGuards } from './app';
 import { signBody } from './webhook';
+import { createSlackSource } from '../adapters/source/slack';
+import { makeMockSlackMention, makeMockSlackSignedRequest } from '../adapters/source/__mocks__/makeMockInboundRequest.mock';
 
 const SECRET = 'test-secret-0123456789';
 const JIRA_EVENT = JSON.stringify({ issue: { key: 'PROJ-1', fields: { summary: 'Add greet helper' } } });
@@ -247,6 +249,45 @@ describe('createApp intake guards', () => {
     expect(response.status).toBe(409);
     expect(response.body).toEqual({ status: 'conflict', error: 'this delivery id was already used with a different body' });
     expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('should echo the handshake answer and queue nothing when the source recognises a set-up request', async () => {
+    const inboundSubmit = vi.fn(() => 'accepted' as const);
+    const source: SourcePort = { id: 'chat', handshake: async () => ({ challenge: 'sample-challenge-1' }), handleWebhook: async () => [makeMockWorkEvent()] };
+    const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '1kb', isReady: () => true, submit: vi.fn(), inbound: { sources: new Map([['chat', source]]), submit: inboundSubmit } });
+
+    const response = await request(app).post('/sources/chat').send('{}');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ challenge: 'sample-challenge-1' });
+    expect(inboundSubmit).not.toHaveBeenCalled();
+  });
+
+  it('should answer 200 duplicate when a source reads the same delivery id from a retried body', async () => {
+    const inboundSubmit = vi.fn(() => 'accepted' as const);
+    const source: SourcePort = { id: 'chat', deliveryId: () => 'Ev0SAMPLE0001', handleWebhook: async () => [makeMockWorkEvent()] };
+    const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '1kb', isReady: () => true, submit: vi.fn(), inbound: { sources: new Map([['chat', source]]), submit: inboundSubmit }, intake: { now: () => NOW, deliveryIds: deliveryIds() } });
+    await request(app).post('/sources/chat').send('{}');
+
+    const response = await request(app).post('/sources/chat').send('{}');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ status: 'duplicate' });
+    expect(inboundSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('should answer a chat retry 200 duplicate when it is resent with a new signature after the first run finished', async () => {
+    const finished = vi.fn(() => 'accepted' as const);
+    const source = createSlackSource({ secret: 'test-source-signing-secret', workspaces: ['T0ACME001'], logger: makeMockLogger(), now: () => new Date(NOW) });
+    const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '4kb', isReady: () => true, submit: vi.fn(), inbound: { sources: new Map([['slack', source]]), submit: finished }, intake: { now: () => NOW, deliveryIds: deliveryIds() } });
+    const post = (signed: ReturnType<typeof makeMockSlackSignedRequest>) => request(app).post('/sources/slack').set(signed.headers as Record<string, string>).set('Content-Type', 'application/json').send(signed.rawBody.toString('utf8'));
+    await post(makeMockSlackSignedRequest(makeMockSlackMention(), '1792659540'));
+
+    const response = await post(makeMockSlackSignedRequest(makeMockSlackMention(), '1792659600'));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ status: 'duplicate' });
+    expect(finished).toHaveBeenCalledTimes(1);
   });
 
   it('should answer 409 conflict on a source route when its delivery id repeats with a different body', async () => {

@@ -27,6 +27,10 @@ export interface SourcePort {
   handleWebhook(request: InboundRequest): Promise<LabelledWorkEvent[]>;
   /** Pull mode, for sources with no webhooks (chat exports, mailboxes). Omitted when a source is push only. */
   collect?(query: CollectQuery, signal?: AbortSignal): Promise<LabelledWorkEvent[]>;
+  /** A signed set-up request the sender expects echoed (a URL check): the JSON answer, or undefined for any other request. */
+  handshake?(request: InboundRequest): Promise<Record<string, string> | undefined>;
+  /** For senders whose retry id is in the body, not a header. Called only after handleWebhook accepted the request. */
+  deliveryId?(request: InboundRequest): string | undefined;
 }
 
 /** Signature, token or allow-list check failed. The gateway answers 401 and never logs the body. */

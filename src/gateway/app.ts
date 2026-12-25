@@ -160,12 +160,18 @@ export function createApp(deps: AppDeps): express.Express {
       }
       try {
         const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-        const events = await source.handleWebhook({ headers: req.headers, rawBody, path: req.path });
+        const request = { headers: req.headers, rawBody, path: req.path };
+        const handshake = await source.handshake?.(request);
+        if (handshake !== undefined) {
+          res.status(200).json(handshake);
+          return;
+        }
+        const events = await source.handleWebhook(request);
         if (isTooOld(guards, signedTimestampMs(source.id, req.headers))) {
           res.status(401).json({ error: 'delivery is older than WEBHOOK_MAX_AGE_SECONDS' });
           return;
         }
-        const deliveryId = guards.deliveryIds ? deliveryIdOf(source.id, req.headers) : undefined;
+        const deliveryId = guards.deliveryIds ? (source.deliveryId?.(request) ?? deliveryIdOf(source.id, req.headers)) : undefined;
         const delivery = deliveryId === undefined ? 'new' : (guards.deliveryIds?.check(source.id, deliveryId, rawBody) ?? 'new');
         if (delivery === 'conflict') {
           res.status(409).json({ status: 'conflict', error: 'this delivery id was already used with a different body' });

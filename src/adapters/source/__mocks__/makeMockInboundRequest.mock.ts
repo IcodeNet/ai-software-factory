@@ -33,3 +33,21 @@ export function makeMockBasicAuthRequest(body: unknown, password = MOCK_SOURCE_S
   const credentials = Buffer.from(`hook:${password}`).toString('base64');
   return makeMockInboundRequest({ rawBody: Buffer.from(JSON.stringify(body)), headers: { authorization: `Basic ${credentials}` } });
 }
+
+/** Signed per Slack's v0 scheme: hex HMAC of `v0:timestamp:body`, sent as `v0=<hex>`. */
+export function makeMockSlackSignedRequest(body: unknown, timestamp = MOCK_NOW_SECONDS, secret = MOCK_SOURCE_SECRET): InboundRequest {
+  const rawBody = Buffer.from(JSON.stringify(body));
+  const signature = `v0=${createHmac('sha256', secret).update(`v0:${timestamp}:${rawBody.toString('utf8')}`).digest('hex')}`;
+  return makeMockInboundRequest({ rawBody, headers: { 'x-slack-request-timestamp': timestamp, 'x-slack-signature': signature } });
+}
+
+/** An invented `app_mention` callback from the Acme Widgets workspace; the app's own user is U0BOT0001. */
+export function makeMockSlackMention(event: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    type: 'event_callback',
+    team_id: 'T0ACME001',
+    event_id: 'Ev0SAMPLE0001',
+    authorizations: [{ user_id: 'U0BOT0001', is_bot: true }],
+    event: { type: 'app_mention', user: 'U0PERSON01', text: '<@U0BOT0001> Add a greet helper\nIt should say hello.', channel: 'C0WIDGETS1', ts: '1792659500.000100', ...event },
+  };
+}

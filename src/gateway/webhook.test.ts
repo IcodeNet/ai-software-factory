@@ -185,6 +185,10 @@ describe('signedTimestampMs', () => {
     expect(signedTimestampMs('incident-io', { 'webhook-timestamp': '1676033031' })).toBe(1676033031000);
   });
 
+  it('should read the signed Slack timestamp when the source is slack', () => {
+    expect(signedTimestampMs('slack', { 'x-slack-request-timestamp': '1792659600' })).toBe(1792659600000);
+  });
+
   it('should return undefined for a source whose docs sign no timestamp', () => {
     expect(signedTimestampMs('sentry', { 'sentry-hook-timestamp': '1676033031' })).toBeUndefined();
   });
