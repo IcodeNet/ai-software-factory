@@ -1,6 +1,6 @@
 # 0138. Run-level scorers: rule checks that grade each finished run
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-16
 
 ## Context

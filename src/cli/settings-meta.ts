@@ -172,7 +172,7 @@ export const SETTING_META: Record<string, SettingMeta> = {
   SCAN_TICKET_TYPE: { group: 'scans', type: 'string', description: 'Tracker work-item type for scan tickets.' },
   SELF_IMPROVE_MODE: { group: 'scans', type: 'enum', description: 'What happens to agent-scan suggestions: draft (a person sends each one on) or auto (each becomes a pull request by itself, never merged).' },
   IMPROVE_PROPOSE_HOURS: { group: 'scans', type: 'integer', description: 'Hours between runs of the improvement report inside the gateway (up to 168); 0 is off.' },
-  IMPROVE_PROPOSE_OPEN_PR: { group: 'scans', type: 'boolean', description: 'Open the proposal as a pull request (never merged) instead of only sending a notice.' },
+  IMPROVE_PROPOSE_OPEN_PR: { group: 'scans', type: 'boolean', description: 'Open the proposal as a pull request (never merged) instead of only sending a notice; skipped while a ticket or scan is queued or running.' },
 
   CIRCUIT_FAILURE_THRESHOLD: { group: 'resilience', type: 'integer', description: 'Failures in a row before a provider is skipped; 0 is off.' },
   CIRCUIT_COOLDOWN_SECONDS: { group: 'resilience', type: 'integer', description: 'How long a tripped provider is skipped.' },
