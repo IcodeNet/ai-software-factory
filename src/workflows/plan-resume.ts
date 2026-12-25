@@ -168,7 +168,7 @@ export async function reconcilePlans(sources: ReconcileSources, enqueue: (gateId
 
 /** The ledger line of a ticket whose plan gate expired: the run ended, finished and not delivered. */
 export function expiredResultLine(gateId: string): string {
-  return `plan gate expired at gate ${gateId}: no one answered in time, so the run ended with no branch`;
+  return `plan gate ${gateId} expired: no one answered in time, so the run ended with no branch`;
 }
 
 /** Ends an expired plan's waiting row as failed, the outcome ADR 0130 gives an expiry; only the exact waiting line moves. */

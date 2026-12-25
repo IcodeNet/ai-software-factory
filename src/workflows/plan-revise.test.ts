@@ -70,6 +70,18 @@ describe('a reject at a plan gate', () => {
     expect(outcome.status).toBe('awaiting_review');
   });
 
+  it('should end the waiting row once the running jobs end when a reject at the limit comes before the pause is written', async () => {
+    const { store, ledger, gateId } = await rejectedTicket(0);
+    ledger.replaceResult('PROJ-1', `waiting for a person to review the plan at gate ${gateId}`, 'done', 'still running');
+    const later: Array<() => void> = [];
+
+    await onPlanRejected(gate(gateId), { gates: store, jobs: ledger, enqueue: vi.fn(), afterCurrentJobs: (settle) => void later.push(settle) });
+    ledger.replaceResult('PROJ-1', 'still running', 'done', `waiting for a person to review the plan at gate ${gateId}`);
+    for (const settle of later) settle();
+
+    expect(ledger.list({ limit: 1 }).jobs[0]?.result).toBe(`plan rejected at gate ${gateId} with no change requests left; the run ended with no branch and a person must take the ticket on`);
+  });
+
   it('should end the run for a person when no change requests are left', async () => {
     const { store, ledger, gateId } = await rejectedTicket(0);
     const enqueue = vi.fn();
@@ -171,6 +183,20 @@ describe('plan gate expiry', () => {
     const written = await finishExpiredRuns(store, events, (runId) => finished[runId]);
 
     expect([written, events.emit.mock.calls.map(([event]) => event.runId)]).toEqual([1, ['g-kept']]);
+  });
+
+  it('should write one event when the start-up backfill and the expiry listener both fire for the same gate', async () => {
+    const { store, gateId } = await rejectedTicket(1);
+    const written: { runId: string }[] = [];
+    const events = { emit: vi.fn((event: { runId: string }) => void written.push(event)) };
+    const runFinished = (runId: string) => written.some((event) => event.runId === runId);
+    const runId = (await store.resumePoint(gateId))?.runId ?? '';
+    const ended = { endedFor: vi.fn(async () => [{ id: gateId, state: 'expired' as const }]), resumePoint: (id: string) => store.resumePoint(id) };
+
+    await finishExpiredRuns(ended, events, runFinished);
+    await onPlanExpired({ id: gateId, workflowId: 'ticket-to-pr', stepId: 'plan', correlationId: 'PROJ-1' }, { gates: store, events, runFinished });
+
+    expect(written.map((event) => event.runId)).toEqual([runId]);
   });
 
   it('should sweep at start-up and every 15 minutes, and stop when the gateway shuts down', async () => {
