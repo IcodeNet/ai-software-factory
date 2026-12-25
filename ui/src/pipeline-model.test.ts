@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { stagesFrom } from './pipeline-model';
+import { planSnippet, revisionLoopLabel, stagesFrom, waitingPlanGates } from './pipeline-model';
 import type { SettingRow } from './setting-rows';
 
 function row(key: string, value: string | null, extra: Partial<SettingRow> = {}): SettingRow {
@@ -8,7 +8,7 @@ function row(key: string, value: string | null, extra: Partial<SettingRow> = {})
 
 describe('stagesFrom', () => {
   it('should list the stages in the order they run', () => {
-    expect(stagesFrom([]).map((stage) => stage.id)).toEqual(['triage', 'recall', 'prepare', 'baseline', 'implement', 'verify', 'risk', 'delivery', 'dispatch', 'improve']);
+    expect(stagesFrom([]).map((stage) => stage.id)).toEqual(['triage', 'recall', 'plan', 'prepare', 'baseline', 'implement', 'verify', 'risk', 'delivery', 'dispatch', 'improve']);
   });
 
   it('should lock triage, recall, implement, verify and dispatch on', () => {
@@ -67,3 +67,36 @@ describe('stagesFrom', () => {
     expect(stagesFrom([]).at(-1)?.control).toEqual({ kind: 'choice', key: 'SELF_IMPROVE_MODE', value: 'draft', options: ['draft', 'auto'] });
   });
 });
+
+describe('the plan stage', () => {
+  const ON = { maxAttempts: 2, maxRevisions: 2, expiryHours: 48 };
+
+  it('should read off and offer the defaults switched on when factory.json does not turn it on', () => {
+    expect(stagesFrom([row('GATE_EXPIRY_HOURS', '24')]).find((stage) => stage.id === 'plan')?.control).toEqual({ kind: 'plan', on: false, summary: 'off', maxRevisions: 0, snippet: planSnippet(null, [row('GATE_EXPIRY_HOURS', '24')]) });
+  });
+
+  it('should give the defaults with GATE_EXPIRY_HOURS in the snippet when the stage is off', () => {
+    expect(JSON.parse(planSnippet(null, [row('GATE_EXPIRY_HOURS', '24')]))).toEqual({ workflows: { ticketToPr: { plan: { enabled: true, maxAttempts: 1, maxRevisions: 1, gate: { expiryHours: 24 } } } } });
+  });
+
+  it('should read the change requests and the gate expiry when factory.json turns it on', () => {
+    expect(stagesFrom([], ON).find((stage) => stage.id === 'plan')?.control).toMatchObject({ kind: 'plan', on: true, summary: 'on: at most 2 change requests, gate expires after 48 hours', maxRevisions: 2 });
+  });
+
+  it('should fall back to GATE_EXPIRY_HOURS when the plan section sets no expiry', () => {
+    expect(stagesFrom([row('GATE_EXPIRY_HOURS', '72')], { maxAttempts: 1, maxRevisions: 1, expiryHours: null }).find((stage) => stage.id === 'plan')?.control).toMatchObject({ summary: 'on: at most 1 change request, gate expires after 72 hours' });
+  });
+
+  it('should copy the values in use when the stage is on', () => {
+    expect(JSON.parse(planSnippet(ON, []))).toEqual({ workflows: { ticketToPr: { plan: { enabled: true, maxAttempts: 2, maxRevisions: 2, gate: { expiryHours: 48 } } } } });
+  });
+
+  it('should count only the plan gates waiting in the inbox', () => {
+    expect(waitingPlanGates([{ kind: 'gate', gateStep: 'ticket-to-pr/plan' }, { kind: 'gate', gateStep: 'defect-responder/gate' }, { kind: 'quarantined' }, { kind: 'gate', gateStep: 'ticket-to-pr/plan' }])).toBe(2);
+  });
+
+  it('should label the loop back with the change request limit', () => {
+    expect(revisionLoopLabel(2)).toBe('changes requested, at most 2');
+  });
+});
+

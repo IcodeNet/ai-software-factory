@@ -190,6 +190,10 @@ dialog.fix-dialog form[method='dialog'] { margin-top: 1rem; text-align: right; }
 .stage-locked-text, .stage-locked { margin: 0.25rem 0 0; color: var(--fx-muted); font-size: 0.85em; }
 .stage-what { margin: 0.25rem 0; font-size: 0.85em; color: var(--fx-muted); }
 .stage-control { display: flex; align-items: center; gap: 0.5rem; margin: 0.4rem 0 0; }
+.stage-plan { flex-direction: column; align-items: flex-start; }
+.stage-plan-snippet { max-width: 205px; overflow-x: auto; font-size: 0.75em; }
+.stage-gate { border-style: dashed; }
+.stage-gate-count { margin: 0.25rem 0 0; font-weight: 600; }
 .stage-control select { flex: 1; min-width: 0; }
 
 .stage .stage-control { flex-wrap: nowrap; }

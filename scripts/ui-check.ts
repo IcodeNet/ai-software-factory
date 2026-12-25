@@ -510,10 +510,10 @@ async function main(): Promise<void> {
       return ok ? undefined : `FAIL dropdown arrow ${JSON.stringify({ dark, light })}`;
     });
 
-    await check('Pipeline: ten stages are drawn, five are locked, the baseline switch and the self-improvement choice write the settings file, and both change back', async () => {
+    await check('Pipeline: eleven stages are drawn (Plan reads off), five are locked, the baseline switch and the self-improvement choice write the settings file, and both change back', async () => {
       await open.setViewport(1280, 900);
       await open.eval("location.hash='#/pipeline'");
-      await open.waitFor("document.querySelectorAll('.react-flow__node').length === 10", 15000);
+      await open.waitFor("document.querySelectorAll('.react-flow__node').length === 11", 15000);
       await sleep(500);
       const drawn = await open.eval<{ nodes: number; locked: number; switches: number; selects: number; readonly: number; names: string[] }>("({nodes: document.querySelectorAll('.react-flow__node').length, locked: document.querySelectorAll('p.stage-locked').length, switches: document.querySelectorAll('.stage input[role=switch]').length, selects: document.querySelectorAll('.stage select').length, readonly: document.querySelectorAll('.stage a[href=\"#/setup\"]').length, names: [...document.querySelectorAll('.stage strong')].map(e=>e.innerText)})");
       await shoot('pipeline');
@@ -532,7 +532,33 @@ async function main(): Promise<void> {
       await open.eval(pick('draft'));
       await open.waitFor("!!document.querySelector('.pipeline-status') && document.querySelector('.pipeline-status').innerText.includes('SELF_IMPROVE_MODE set to draft')", 8000);
       const draftSaved = fs.readFileSync(envFile, 'utf8').includes('SELF_IMPROVE_MODE=draft');
-      return equal([drawn.nodes, drawn.locked, drawn.switches, drawn.selects, drawn.readonly, drawn.names[0], baselineOn, afterOff, switchOff, afterOn, autoSaved, draftSaved], [10, 5, 1, 2, 2, 'Triage', true, true, true, true, true, true]);
+      const planOff = await open.eval<string>("document.querySelector('.stage-plan-summary') ? document.querySelector('.stage-plan-summary').innerText : ''");
+      return equal([drawn.nodes, drawn.locked, drawn.switches, drawn.selects, drawn.readonly, drawn.names[0], drawn.names[2], planOff, baselineOn, afterOff, switchOff, afterOn, autoSaved, draftSaved], [11, 5, 1, 2, 2, 'Triage', 'Plan', 'off', true, true, true, true, true, true]);
+    });
+
+    await check('Pipeline: with the plan stage on in factory.json, the Plan box, the gate node and the dashed loop label show, the snippet holds the values, and the screen fits 390 px', async () => {
+      const saved = fs.readFileSync(envFile, 'utf8');
+      const definitionFile = path.join(sandbox.root, 'factory.json');
+      fs.writeFileSync(definitionFile, '{"schemaVersion":1,"name":"acme-widgets","workflows":{"ticketToPr":{"plan":{"enabled":true,"maxRevisions":2,"gate":{"expiryHours":48}}}}}');
+      fs.writeFileSync(envFile, `${saved.trimEnd()}\nFACTORY_DEFINITION=factory.json\n`, { mode: 0o600 });
+      try {
+        await open.setViewport(1280, 900);
+        await open.eval("location.hash='#/dashboard'");
+        await open.eval("location.hash='#/pipeline'");
+        await open.waitFor("document.querySelectorAll('.react-flow__node').length === 12", 15000);
+        await sleep(500);
+        const shown = await open.eval<{ summary: string; gate: string; loop: string; snippet: string }>("({summary: document.querySelector('.stage-plan-summary').innerText, gate: document.querySelector('.stage-gate .stage-gate-count').innerText, loop: [...document.querySelectorAll('.react-flow__edge-text')].map(e=>e.textContent).join('|'), snippet: document.querySelector('.stage-plan-snippet').textContent})");
+        await shoot('pipeline-plan-on');
+        await open.setViewport(390, 800);
+        await sleep(300);
+        const wide = await open.eval<boolean>('document.documentElement.scrollWidth > innerWidth + 1');
+        await open.setViewport(1280, 900);
+        const snippet = JSON.parse(shown.snippet) as { workflows: { ticketToPr: { plan: unknown } } };
+        return equal([shown.summary, shown.gate.startsWith('Waiting now: '), shown.loop.includes('changes requested, at most 2'), snippet.workflows.ticketToPr.plan, wide], ['on: at most 2 change requests, gate expires after 48 hours', true, true, { enabled: true, maxAttempts: 1, maxRevisions: 2, gate: { expiryHours: 48 } }, false]);
+      } finally {
+        fs.writeFileSync(envFile, saved, { mode: 0o600 });
+        fs.rmSync(definitionFile, { force: true });
+      }
     });
 
     await check('Cost: the total splits into coding agents and model calls, and the spending limit shows, from the real gateway', async () => {
