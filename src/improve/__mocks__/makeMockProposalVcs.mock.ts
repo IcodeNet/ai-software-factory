@@ -3,8 +3,9 @@ import path from 'node:path';
 import type { ProposalVcs } from '../open-pr';
 
 /** A fake code host: `create` puts `baseFile` in the worktree as the base branch's copy; every call is recorded. */
-export function makeMockProposalVcs(options: { relativeFile: string; baseFile: string; extraChanged?: string[]; openPullRequest?: string; remoteBranch?: boolean; createFails?: boolean }): { vcs: ProposalVcs; calls: string[]; written: () => string | undefined } {
+export function makeMockProposalVcs(options: { relativeFile: string; baseFile: string; extraChanged?: string[]; openPullRequest?: string; remoteBranch?: boolean; createFails?: boolean }): { vcs: ProposalVcs; calls: string[]; bodies: string[]; written: () => string | undefined } {
   const calls: string[] = [];
+  const bodies: string[] = [];
   let written: string | undefined;
   const vcs: ProposalVcs = {
     findOpenPullRequest: (branch) => {
@@ -34,6 +35,7 @@ export function makeMockProposalVcs(options: { relativeFile: string; baseFile: s
     },
     openPullRequest: (input) => {
       calls.push(`open ${input.branchName}`);
+      bodies.push(input.body);
       return Promise.resolve('https://example.test/acme/widgets/pull/7');
     },
     remove: (worktree) => {
@@ -46,5 +48,5 @@ export function makeMockProposalVcs(options: { relativeFile: string; baseFile: s
       return Promise.resolve();
     },
   };
-  return { vcs, calls, written: () => written };
+  return { vcs, calls, bodies, written: () => written };
 }

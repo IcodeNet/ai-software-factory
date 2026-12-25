@@ -53,6 +53,7 @@ describe('classifyUnclassified', () => {
       unclassified: 2,
       sent: 2,
       left: 0,
+      stoppedAtTimeLimit: false,
       groups: [
         {
           code: 'AGENT_TIMED_OUT',
@@ -102,7 +103,7 @@ describe('classifyUnclassified', () => {
   it('should give up and leave the run unclassified when the model does not answer in time', async () => {
     const mock = makeMockModels(['hang']);
 
-    const result = await classifyUnclassified([odd(1)], mock.models, 5, 10);
+    const result = await classifyUnclassified([odd(1)], mock.models, 5, { callMs: 10 });
 
     expect({ left: result.left, aborted: mock.options[0]?.signal?.aborted }).toEqual({ left: 1, aborted: true });
   });
@@ -122,5 +123,13 @@ describe('classifyUnclassified', () => {
     const result = await classifyUnclassified([injected], models, 5);
 
     expect({ left: result.left, groups: result.groups }).toEqual({ left: 1, groups: [] });
+  });
+
+  it('should abort the call and send no more runs when the whole step passes its time limit', async () => {
+    const mock = makeMockModels(['hang', 'hang', 'hang']);
+
+    const result = await classifyUnclassified([odd(1), odd(2), odd(3)], mock.models, 5, { callMs: 1000, totalMs: 20 });
+
+    expect({ calls: mock.prompts.length, sent: result.sent, left: result.left, stopped: result.stoppedAtTimeLimit, aborted: mock.options[0]?.signal?.aborted }).toEqual({ calls: 1, sent: 1, left: 1, stopped: true, aborted: true });
   });
 });

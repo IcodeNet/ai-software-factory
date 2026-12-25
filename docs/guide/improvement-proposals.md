@@ -42,8 +42,10 @@ Some runs stop for a reason no fixed rule knows. The report lists them under the
 1. Set `IMPROVE_CLASSIFY_MAX_RUNS=10` (any whole number from 1 to 50). This is the most runs one report sends to the model, one call each, so it caps the cost. The report uses your low-tier model (the `MODEL_LOW_*` settings); with the free local default, that is a model on your own machine.
 2. Run the report as usual. A new section shows how many unclassified runs were sent, and for each known cause the model chose: "the model suggests AGENT_TIMED_OUT on 2 tickets", what that code means, and the runs as evidence.
 3. These are suggestions for you to check. They never change `factory.json`, never open a pull request and never send a notice, because the model read the run's own error text, which can quote a ticket and could try to steer it.
-4. A run stays unclassified when the model fails, takes more than 30 seconds, or answers with anything other than a code on the factory's list. The report never waits on it or fails because of it.
-5. The run's error text goes to the model marked as untrusted data, cut to 2000 characters. It is never printed in the report. When the gateway timer runs the report, the model calls are counted in run cost like any other model call.
+4. A run stays unclassified when the model fails, takes more than 30 seconds, or answers with anything other than a code on the factory's list. The whole step also stops after 2 minutes: a call still going is stopped, the rest are not sent, and the report says so. The report never fails because of the model.
+5. The step runs after the pull request (with `--open-pr` or `IMPROVE_PROPOSE_OPEN_PR=true`) is opened, so it never delays it.
+6. The run's error text goes to the model marked as untrusted data, cut to 2000 characters. It is never printed in the report.
+7. Cost: when the gateway timer runs the report and cost tracking is on (`COST_PRICING_PATH` names a price list), the step's model calls are stored as one run named `factory-improve` on the Cost screen and count towards the spending limit (`COST_LIMIT`). When you type the command yourself, its calls are not recorded; `IMPROVE_CLASSIFY_MAX_RUNS` is then the only limit.
 
 Set `IMPROVE_CLASSIFY_MAX_RUNS=0` (the default) to turn it off.
 

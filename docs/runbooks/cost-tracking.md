@@ -65,6 +65,8 @@ Each agent run is counted too, as one call, under the provider and model the age
 
 Cache tokens are charged at the input price, which can overstate the bill. Not counted: hosted decision adapters that do not go through the model tiers.
 
+Model calls outside a ticket run are not counted, with one exception: the improvement report's optional model step (`IMPROVE_CLASSIFY_MAX_RUNS`) run by the gateway timer is stored as its own row, workflow `factory-improve`, and counts towards `COST_LIMIT` (`CostTracking.trackRun`, ADR 0135 Amendment 3).
+
 ## Storage
 
 One table, `run_costs`, in the shared SQLite file. It adds missing columns by itself on start and never drops any (ADR 0062). Back it up with the rest of the file: see [sqlite-backup-restore.md](sqlite-backup-restore.md).

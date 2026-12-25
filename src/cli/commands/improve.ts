@@ -3,7 +3,7 @@ import path from 'node:path';
 import { ConfigError, FACTORY_CHECKOUT_PATH, loadConfig, type Config } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
 import { buildModels } from '../../adapters/registry';
-import { classifyUnclassified, type ModelClassification } from '../../improve/classify';
+import { CLASSIFY_TOTAL_MS, classifyUnclassified, type ModelClassification } from '../../improve/classify';
 import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
 import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, type ProposalVcs } from '../../improve/open-pr';
 import { buildProposal, MIN_REPEATS, type Proposal } from '../../improve/propose';
@@ -51,6 +51,9 @@ const DEFAULT_DEPS: ImproveDeps = {
   modelsFor: (config) => buildModels(config, createLogger('silent')),
 };
 
+/** Runs the model step inside a cost run of its own; the gateway passes CostTracking.trackRun (ADR 0135, Amendment 3). */
+export type CostTrack = <T>(work: () => Promise<T>) => Promise<T>;
+
 /**
  * The optional model step (ADR 0135, part 2b). Unset or 0 does nothing at all, so the report is exactly as before. It
  * never blocks the report: settings it cannot use give one note, and a model failure leaves runs unclassified.
@@ -94,7 +97,7 @@ function definitionPath(context: CliContext, env: Record<string, string | undefi
  * Reads failed and held runs and lesson outcomes, groups repeated causes and proposes changes to factory.json. A dry
  * run by default; with --open-pr it opens one pull request that changes only the definition file, and never merges.
  */
-export async function improveProposeCommand(context: CliContext, options: { days?: string | undefined; openPr: boolean; database?: string; models?: TieredModels }, deps: ImproveDeps = DEFAULT_DEPS): Promise<CommandResult<ImproveData>> {
+export async function improveProposeCommand(context: CliContext, options: { days?: string | undefined; openPr: boolean; database?: string; models?: TieredModels; trackCost?: CostTrack }, deps: ImproveDeps = DEFAULT_DEPS): Promise<CommandResult<ImproveData>> {
   const days = parseDays(options.days);
   const env = contextEnv(context);
   const to = deps.now();
@@ -115,17 +118,20 @@ export async function improveProposeCommand(context: CliContext, options: { days
   // The shell and the settings file without the definition: a value set there wins, so factory.json is not the place to change it.
   const local = effectiveEnv(readEnvFile(context.envFile), context.env);
   const proposal = buildProposal(evidence.jobs, evidence.lessons, definition, { AGENT_TIMEOUT_MS: local.AGENT_TIMEOUT_MS });
-  const step = await modelStep(env, evidence.jobs, options.models, deps);
-  const notes = step.note === undefined ? evidence.notes : [...evidence.notes, step.note];
-  const data: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes, proposal, ...(step.classification === undefined ? {} : { modelClassification: step.classification }) };
+  const data: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes: evidence.notes, proposal };
   const validateFix = `${CLI} definition validate --file ${shellQuote(definitionFile ?? DEFAULT_DEFINITION_FILE)}`;
   const problems: Problem[] = [
     ...(fileProblem === undefined ? [] : [fileProblem]),
     ...(loaded?.ok === false ? [{ message: `${definitionFile ?? ''} is not a valid factory definition: ${loaded.problems.join('; ')}`, fix: validateFix }] : []),
     ...proposal.problems.map((message) => ({ message: `the proposed definition would not be valid: ${message}`, fix: validateFix })),
   ];
-  if (problems.length > 0 || !options.openPr) return { command: 'improve propose', exitCode: problems.length > 0 ? 1 : 0, data, problems };
-  return openPr(context, data, deps);
+  const result: CommandResult<ImproveData> = problems.length > 0 || !options.openPr ? { command: 'improve propose', exitCode: problems.length > 0 ? 1 : 0, data, problems } : await openPr(context, data, deps);
+  // After the pull request, never before: the step can take minutes, which would make the timer's idle check stale, and its labels are never in the pull request.
+  const track = options.trackCost ?? ((work) => work());
+  const step = await track(() => modelStep(env, evidence.jobs, options.models, deps));
+  if (step.classification === undefined && step.note === undefined) return result;
+  const notes = step.note === undefined ? result.data.notes : [...result.data.notes, step.note];
+  return { ...result, data: { ...result.data, notes, ...(step.classification === undefined ? {} : { modelClassification: step.classification }) } };
 }
 
 async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
@@ -235,6 +241,7 @@ function formatModelClassification(result: ModelClassification): string[] {
     lines.push(`  the model suggests ${group.code} on ${group.tickets} ${group.tickets === 1 ? 'ticket' : 'tickets'}. What it means: ${group.meaning}`);
     lines.push(...group.runs.map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
   }
+  if (result.stoppedAtTimeLimit) lines.push(`  stopped at the time limit for the whole step (${CLASSIFY_TOTAL_MS / 60_000} minutes); runs not yet sent stay unclassified`);
   if (result.left > 0) lines.push(`  left unclassified: ${result.left} (the model failed, timed out, or answered with a code not on the list)`);
   return lines;
 }

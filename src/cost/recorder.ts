@@ -69,6 +69,20 @@ export class CostRecorder {
     this.context.enterWith({ runId, open: true });
   }
 
+  /**
+   * Counts the model calls `work` awaits as one run of their own, for work outside any workflow run (the improvement
+   * report's model step). Unlike bindRun it leaves the caller's async context unchanged; read the totals with `finish`.
+   */
+  async runIn<T>(runId: string, work: () => Promise<T>): Promise<T> {
+    this.runs.set(runId, { status: 'actual', currency: this.pricing.currency, amount: 0, input: 0, output: 0, calls: 0, estimatedCalls: 0, unpricedCalls: 0, agentAmount: 0, agentCalls: 0, cachedInput: 0, agentInput: 0 });
+    const binding: RunBinding = { runId, open: true };
+    try {
+      return await this.context.run(binding, work);
+    } finally {
+      binding.open = false;
+    }
+  }
+
   private openRun(): RunCost | undefined {
     const binding = this.context.getStore();
     return binding?.open ? this.runs.get(binding.runId) : undefined;

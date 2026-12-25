@@ -12,6 +12,8 @@ export const CLASSIFIABLE_CODES: readonly string[] = FAULT_CODES.filter((code) =
 export const MAX_FAILURE_TEXT = 2000;
 /** A call that takes longer is given up on and its run stays unclassified, so a slow model never holds up the report. */
 export const CLASSIFY_TIMEOUT_MS = 30_000;
+/** The whole step stops after this long: a call still going is aborted and the runs not yet sent stay unclassified. */
+export const CLASSIFY_TOTAL_MS = 120_000;
 const CLASSIFY_MAX_TOKENS = 200;
 
 export interface ModelClassification {
@@ -22,6 +24,8 @@ export interface ModelClassification {
   sent: number;
   /** Runs the model's answer could not be used for: an error, a timeout, or an answer not on the closed list. */
   left: number;
+  /** True when the step hit CLASSIFY_TOTAL_MS; runs after that point were not sent. */
+  stoppedAtTimeLimit: boolean;
   /** The model's labels, grouped as the rules group; suggestions only, never acted on. */
   groups: FailureGroup[];
 }
@@ -74,21 +78,26 @@ async function askModel(models: TieredModels, text: string, timeoutMs: number): 
 
 /**
  * Asks the model about the first `maxRuns` runs the fixed rules call UNCLASSIFIED, one call each, in the order read.
+ * Each call has `callMs` and the whole step `totalMs`; at the total a call still going is aborted and no more are sent.
  * Fails closed: an error, a timeout or an off-list answer leaves the run unclassified, and nothing here throws.
  */
-export async function classifyUnclassified(jobs: readonly FailedJob[], models: TieredModels, maxRuns: number, timeoutMs: number = CLASSIFY_TIMEOUT_MS): Promise<ModelClassification> {
+export async function classifyUnclassified(jobs: readonly FailedJob[], models: TieredModels, maxRuns: number, limits: { callMs?: number; totalMs?: number } = {}): Promise<ModelClassification> {
+  const callMs = limits.callMs ?? CLASSIFY_TIMEOUT_MS;
+  const deadline = Date.now() + (limits.totalMs ?? CLASSIFY_TOTAL_MS);
   const unclassified = jobs.filter((job) => faultCodeOf(job) === UNCLASSIFIED);
-  const batch = unclassified.slice(0, maxRuns);
   const labelled: Array<{ job: FailedJob; code: string }> = [];
-  for (const job of batch) {
-    const code = await askModel(models, job.lastError ?? job.result ?? '', timeoutMs);
+  let sent = 0;
+  let stoppedAtTimeLimit = false;
+  for (const job of unclassified.slice(0, maxRuns)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      stoppedAtTimeLimit = true;
+      break;
+    }
+    sent += 1;
+    const code = await askModel(models, job.lastError ?? job.result ?? '', Math.min(callMs, remaining));
     if (code !== undefined) labelled.push({ job, code });
+    else if (Date.now() >= deadline) stoppedAtTimeLimit = true;
   }
-  return {
-    maxRuns,
-    unclassified: unclassified.length,
-    sent: batch.length,
-    left: batch.length - labelled.length,
-    groups: groupJobs(labelled),
-  };
+  return { maxRuns, unclassified: unclassified.length, sent, left: sent - labelled.length, stoppedAtTimeLimit, groups: groupJobs(labelled) };
 }
