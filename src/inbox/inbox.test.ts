@@ -17,6 +17,7 @@ describe('buildInbox', () => {
       asks: 'Approve or reject the proposed fix before the factory makes it.',
       since: '2026-12-01T08:00:00.000Z',
       gateId: 'defect-responder:DEF-1:abcd1234',
+      gateStep: 'defect-responder/gate',
       expiresAt: '2026-12-04T08:00:00.000Z',
       actions: [
         { label: 'See what it asks', method: 'GET', route: '/gates/defect-responder:DEF-1:abcd1234', token: 'GATE_APPROVE_TOKEN' },

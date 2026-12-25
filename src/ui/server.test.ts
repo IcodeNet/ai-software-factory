@@ -162,7 +162,14 @@ describe('settingsView', () => {
     const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json', CHANGE_RISK_MODE: 'hold' } });
     const file = makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","description":"Acme Widgets factory","limits":{"changeRisk":"note"}}');
 
-    expect(settingsView(context).definition).toEqual({ path: file, valid: true, name: 'acme-widgets', description: 'Acme Widgets factory', problems: [], keys: ['CHANGE_RISK_MODE'], overridden: [{ key: 'CHANGE_RISK_MODE', by: 'shell' }] });
+    expect(settingsView(context).definition).toEqual({ path: file, valid: true, name: 'acme-widgets', description: 'Acme Widgets factory', problems: [], keys: ['CHANGE_RISK_MODE'], overridden: [{ key: 'CHANGE_RISK_MODE', by: 'shell' }], plan: null });
+  });
+
+  it('should give the plan stage values when the definition switches it on', () => {
+    const context = makeMockCliContext({ env: { FACTORY_DEFINITION: 'factory.json' } });
+    makeMockDefinitionFile(context.cwd, '{"schemaVersion":1,"name":"acme-widgets","workflows":{"ticketToPr":{"plan":{"enabled":true,"maxRevisions":2,"gate":{"expiryHours":48}}}}}');
+
+    expect(settingsView(context).definition?.plan).toEqual({ maxAttempts: 1, maxRevisions: 2, expiryHours: 48 });
   });
 
   it('should list each problem with the validate Fix when the definition is invalid', () => {

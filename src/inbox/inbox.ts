@@ -33,6 +33,8 @@ export interface InboxItem {
   since: string;
   actions: InboxAction[];
   gateId?: string;
+  /** Gates only: `<workflow>/<step>`, for example `ticket-to-pr/plan`, so a screen can count one kind of gate. */
+  gateStep?: string;
   expiresAt?: string;
   /** Held runs: every branch the work was kept on (one per held run of the job). */
   branches?: string[];
@@ -89,6 +91,7 @@ function gateItem({ gate, workTitle }: PendingGate): InboxItem {
     asks,
     since: gate.openedAt,
     gateId: gate.id,
+    gateStep: `${gate.workflowId}/${gate.stepId}`,
     expiresAt: gate.expiresAt,
     actions: [
       { label: 'See what it asks', method: 'GET', route, token: GATE_ROUTE_TOKEN },

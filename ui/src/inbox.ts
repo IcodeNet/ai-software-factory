@@ -20,6 +20,8 @@ export interface InboxItem {
   branches?: string[];
   reason?: string;
   gateId?: string;
+  /** `<workflow>/<step>` of a gate, such as `ticket-to-pr/plan`. */
+  gateStep?: string;
   expiresAt?: string;
 }
 
@@ -56,7 +58,7 @@ function toItem(value: unknown): InboxItem | undefined {
   if (typeof id !== 'string' || !isKind(kind) || typeof ticket !== 'string' || typeof title !== 'string' || typeof asks !== 'string' || typeof since !== 'string') return undefined;
   const parsed = Array.isArray(actions) ? actions.map(toAction).filter((action): action is InboxAction => action !== undefined) : [];
   const kept = Array.isArray(branches) ? branches.filter((branch): branch is string => typeof branch === 'string') : [];
-  return { id, kind, ticket, title, asks, since, actions: parsed, ...(kept.length === 0 ? {} : { branches: kept }), ...optionalText(value, 'reason'), ...optionalText(value, 'gateId'), ...optionalText(value, 'expiresAt') };
+  return { id, kind, ticket, title, asks, since, actions: parsed, ...(kept.length === 0 ? {} : { branches: kept }), ...optionalText(value, 'reason'), ...optionalText(value, 'gateId'), ...optionalText(value, 'gateStep'), ...optionalText(value, 'expiresAt') };
 }
 
 /** Reads the gateway answer defensively: a wrong shape gives an empty list, never a thrown error. */

@@ -1,0 +1,5 @@
+[
+  { "state": "off", "plan": null, "snippet": { "workflows": { "ticketToPr": { "plan": { "enabled": true, "maxAttempts": 1, "maxRevisions": 1 } } } } },
+  { "state": "on with no expiry in the file", "plan": { "maxAttempts": 1, "maxRevisions": 1, "expiryHours": null }, "snippet": { "workflows": { "ticketToPr": { "plan": { "enabled": true, "maxAttempts": 1, "maxRevisions": 1 } } } } },
+  { "state": "on with every value set", "plan": { "maxAttempts": 3, "maxRevisions": 1, "expiryHours": 168 }, "snippet": { "workflows": { "ticketToPr": { "plan": { "enabled": true, "maxAttempts": 3, "maxRevisions": 1, "gate": { "expiryHours": 168 } } } } } }
+]
