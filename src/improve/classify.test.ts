@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FailedJob } from './evidence';
 import { buildClassifyPrompt, classifyUnclassified, parseClassifyAnswer } from './classify';
 import { makeMockModels } from './__mocks__/makeMockModels.mock';
@@ -125,10 +125,30 @@ describe('classifyUnclassified', () => {
     expect({ left: result.left, groups: result.groups }).toEqual({ left: 1, groups: [] });
   });
 
-  it('should abort the call and send no more runs when the whole step passes its time limit', async () => {
-    const mock = makeMockModels(['hang', 'hang', 'hang']);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
 
-    const result = await classifyUnclassified([odd(1), odd(2), odd(3)], mock.models, 5, { callMs: 1000, totalMs: 20 });
+  it('should stop at the time limit even when the clock reads a little short as the timer fires', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Date, 'now').mockReturnValue(0);
+    const mock = makeMockModels(['hang', 'hang', 'hang']);
+    const running = classifyUnclassified([odd(1), odd(2), odd(3)], mock.models, 5, { callMs: 1000, totalMs: 20 });
+
+    await vi.advanceTimersByTimeAsync(20);
+    const result = await running;
+
+    expect({ calls: mock.prompts.length, stopped: result.stoppedAtTimeLimit }).toEqual({ calls: 1, stopped: true });
+  });
+
+  it('should abort the call and send no more runs when the whole step passes its time limit', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockModels(['hang', 'hang', 'hang']);
+    const running = classifyUnclassified([odd(1), odd(2), odd(3)], mock.models, 5, { callMs: 1000, totalMs: 20 });
+
+    await vi.advanceTimersByTimeAsync(20);
+    const result = await running;
 
     expect({ calls: mock.prompts.length, sent: result.sent, left: result.left, stopped: result.stoppedAtTimeLimit, aborted: mock.options[0]?.signal?.aborted }).toEqual({ calls: 1, sent: 1, left: 1, stopped: true, aborted: true });
   });
