@@ -8,7 +8,7 @@ import { SqliteJobLedger } from '../ledger/job-ledger';
 import { planResumeRecord, workItemRecord } from '../ledger/wire';
 import { makeMockWorkItem } from '../ports/__mocks__/makeMockWorkItem.mock';
 import { agentCalls, makeMockPlanDeps, MOCK_PLAN_JSON } from './__mocks__/makeMockPlanDeps.mock';
-import { endPlanWait, planResumeKey, planStanding, queueMissingResumes, resumePlan, writeBackAfterResume } from './plan-resume';
+import { endPlanWait, planResumeKey, planStanding, reconcilePlans, resumeFinishedIn, resumePlan, writeBackAfterResume } from './plan-resume';
 import type { PipelineDeps } from './ticket-to-pr';
 
 let gates: SqliteGateStore | undefined;
@@ -113,6 +113,32 @@ describe('resumePlan', () => {
   });
 });
 
+describe('resumePlan after a crash', () => {
+  it('should keep the leftover worktree and stop with a clear reason when a recovered resume finds it', async () => {
+    const { store, deps, gateId } = await pausedTicket();
+    await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
+    await store.confirm(gateId, makeMockApprover());
+    await store.claimResume(gateId);
+
+    const outcome = await resumePlan(gateId, { gates: store, pipeline: deps, exists: () => true }, true);
+
+    expect([outcome.status === 'blocked' ? outcome.reason : outcome.status, vi.mocked(deps.workspace.create).mock.calls.length, vi.mocked(deps.workspace.remove).mock.calls.filter(([where]) => where === '/repo/.worktrees/proj-1').length]).toEqual(['stopped at the implement step: the worktree of the interrupted run is still at /repo/.worktrees/proj-1, so it was kept as it is and the run did not start again. Fix: look at its changes, keep what you need, remove it with git worktree remove --force /repo/.worktrees/proj-1, then send the ticket again', 0, 0]);
+  });
+
+  it('should end the ticket row as failed and pass the error on when the resumed run throws', async () => {
+    const { store, deps, gateId } = await pausedTicket();
+    jobs = new SqliteJobLedger(':memory:');
+    jobs.recordFinished('PROJ-1', workItemRecord(makeMockWorkItem(), 'webhook'), 'done', `waiting for a person to review the plan at gate ${gateId}`);
+    await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
+    await store.confirm(gateId, makeMockApprover());
+    const broken = { ...deps, workspace: { ...deps.workspace, create: vi.fn(async () => Promise.reject(new Error('disk full'))) } };
+
+    await expect(resumePlan(gateId, { gates: store, pipeline: broken, jobs })).rejects.toThrow('disk full');
+
+    expect([jobs.list({ limit: 1 }).jobs[0]?.state, jobs.list({ limit: 1 }).jobs[0]?.result]).toEqual(['failed', 'the resumed run failed: disk full']);
+  });
+});
+
 describe('a ticket sent again while its plan is in flight', () => {
   it('should reuse the open gate and not plan again when the same webhook job runs again', async () => {
     const { store, deps, gateId } = await pausedTicket();
@@ -120,6 +146,31 @@ describe('a ticket sent again while its plan is in flight', () => {
     const again = await processTicket(makeMockWorkItem(), deps, { gate: { store, expiryHours: 48 } });
 
     expect([again, agentCalls(deps, 'plan').length, (await store.listPending()).length]).toEqual([{ status: 'awaiting_review', ticketId: 'PROJ-1', gateId }, 1, 1]);
+  });
+
+  it('should wait at a confirmed gate whose resume has not finished instead of planning again', async () => {
+    const { store, deps, gateId } = await pausedTicket();
+    jobs = new SqliteJobLedger(':memory:');
+    await store.decide(gateId, makeMockApprover(), { kind: 'approve', itemId: 'plan' });
+    await store.confirm(gateId, makeMockApprover());
+
+    const again = await processTicket(makeMockWorkItem(), deps, { gate: { store, expiryHours: 48, resumeFinished: resumeFinishedIn(jobs) } });
+
+    expect([again, agentCalls(deps, 'plan').length]).toEqual([{ status: 'awaiting_review', ticketId: 'PROJ-1', gateId }, 1]);
+  });
+
+  it('should end the run with no branch when the plan is rejected before the run pauses', async () => {
+    const store = new SqliteGateStore(':memory:');
+    gates = store;
+    const notify = { id: 'fake', send: vi.fn(async () => {
+      const [open] = await store.listPending();
+      await store.decide(open?.id ?? '', makeMockApprover(), { kind: 'reject', itemId: 'plan', reason: 'wrong approach' });
+      return { provider: 'fake', delivered: true };
+    }) };
+
+    const outcome = await processTicket(makeMockWorkItem(), makeMockPlanDeps([MOCK_PLAN_JSON]), { gate: { store, expiryHours: 48, notify } });
+
+    expect(outcome.status === 'blocked' ? outcome.reason : outcome.status).toMatch(/^stopped at the plan step: the plan was rejected at gate ticket-to-pr:PROJ-1:[0-9a-f]{8} before the run paused; no branch was created$/);
   });
 
   it('should count as in flight when its plan gate is open', async () => {
@@ -166,7 +217,7 @@ describe('a ticket sent again while its plan is in flight', () => {
   });
 });
 
-describe('queueMissingResumes', () => {
+describe('reconcilePlans', () => {
   it('should queue the resume of a confirmed plan that has no resume job, once, and leave one that has', async () => {
     const { store, gateId } = await pausedTicket();
     jobs = new SqliteJobLedger(':memory:');
@@ -174,10 +225,23 @@ describe('queueMissingResumes', () => {
     await store.confirm(gateId, makeMockApprover());
     const enqueue = vi.fn((key: string) => jobs?.record(planResumeKey(key), planResumeRecord(key, 'PROJ-1')));
 
-    const first = await queueMissingResumes({ gates: store, jobs }, enqueue);
-    const second = await queueMissingResumes({ gates: store, jobs }, enqueue);
+    const first = await reconcilePlans({ gates: store, jobs }, enqueue);
+    const second = await reconcilePlans({ gates: store, jobs }, enqueue);
 
     expect([first, second, enqueue.mock.calls]).toEqual([1, 0, [[gateId, 'PROJ-1']]]);
+  });
+});
+
+describe('reconcilePlans for ended gates', () => {
+  it('should end the waiting row of a plan gate that was rejected before its row was updated', async () => {
+    const { store, gateId } = await pausedTicket();
+    jobs = new SqliteJobLedger(':memory:');
+    jobs.recordFinished('PROJ-1', workItemRecord(makeMockWorkItem(), 'webhook'), 'done', `waiting for a person to review the plan at gate ${gateId}`);
+    await store.decide(gateId, makeMockApprover(), { kind: 'reject', itemId: 'plan', reason: 'wrong approach' });
+
+    await reconcilePlans({ gates: store, jobs }, vi.fn());
+
+    expect(jobs.list({ limit: 1 }).jobs[0]?.result).toBe(`plan rejected at gate ${gateId}; the run ended with no branch`);
   });
 });
 

@@ -236,6 +236,11 @@ export class SqliteGateStore implements GateStore {
     return this.db.prepare<[string, string], { id: string; correlation_id: string }>(`SELECT id, correlation_id FROM gates WHERE workflow_id = ? AND step_id = ? AND state = 'confirmed' AND resumed_at IS NULL ORDER BY confirmed_at, id`).all(workflowId, stepId).map((row) => ({ id: row.id, correlationId: row.correlation_id }));
   }
 
+  /** Rejected and expired gates of one workflow step, for a startup sweep that ends rows a crash left waiting. */
+  async endedFor(workflowId: string, stepId: string): Promise<{ id: string; correlationId: string; state: 'rejected' | 'expired' }[]> {
+    return this.db.prepare<[string, string], { id: string; correlation_id: string; state: 'rejected' | 'expired' }>(`SELECT id, correlation_id, state FROM gates WHERE workflow_id = ? AND step_id = ? AND state IN ('rejected', 'expired') ORDER BY opened_at, id`).all(workflowId, stepId).map((row) => ({ id: row.id, correlationId: row.correlation_id, state: row.state }));
+  }
+
   async latestFor(workflowId: string, stepId: string, correlationId: string): Promise<Gate | undefined> {
     const row = this.db.prepare<[string, string, string], { id: string }>('SELECT id FROM gates WHERE workflow_id = ? AND step_id = ? AND correlation_id = ? ORDER BY opened_at DESC, rowid DESC LIMIT 1').get(workflowId, stepId, correlationId);
     return row === undefined ? undefined : this.get(row.id);

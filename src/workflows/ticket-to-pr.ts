@@ -451,8 +451,11 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
   const plan = async (input: StepContext): Promise<EngineStepResult> => {
     const waiting = options.plan?.gate === undefined ? undefined : await options.plan.gate.store.latestFor(TICKET_TO_PR_ID, PLAN_STEP.id, input.event.correlationId);
     // A recovered job runs again after its gate was saved; it waits at that gate rather than planning and opening a second one.
-    if (waiting !== undefined && PENDING_STATES.includes(waiting.state)) {
-      log.info({ gateId: waiting.id }, 'work plan already waiting at its gate; reusing it');
+    const gateOptions = options.plan?.gate;
+    // Confirmed but not finished resuming counts as waiting too, as in planStanding: the resume carries the ticket on.
+    const confirmedUnfinished = waiting?.state === 'confirmed' && gateOptions?.resumeFinished !== undefined && !gateOptions.resumeFinished(waiting.id);
+    if (waiting !== undefined && (PENDING_STATES.includes(waiting.state) || confirmedUnfinished)) {
+      log.info({ gateId: waiting.id }, 'work plan already at its gate; reusing it');
       return { status: 'paused', gateId: waiting.id };
     }
     const planned = await runPlanStep(deps, { item, lessons: lessonsFromPrevious(input.previous, log), tier: tierFromPrevious(input.previous, log), agentName, planPath: planCheckoutPath(workspacePath), log }, input);
@@ -460,7 +463,11 @@ export function createTicketToPrRuntime(item: WorkItem, deps: PipelineDeps, opti
     if (planned.status !== 'done' || gate === undefined) return planned;
     // A run stopped or timed out while the checkout was removed has already ended, so it must leave no gate behind.
     if (input.signal?.aborted === true) return { status: 'failed', reason: 'the run was stopped before its plan gate opened', retryable: false };
-    return openPlanGate(gate, { item, workflowId: TICKET_TO_PR_ID, plan: planned.output as WorkPlan, log }, input);
+    const paused = await openPlanGate(gate, { item, workflowId: TICKET_TO_PR_ID, plan: planned.output as WorkPlan, log }, input);
+    // A reject or an expiry while the notice was sent found no waiting row to end, so the run ends here instead.
+    const ended = paused.status === 'paused' ? (await gate.store.get(paused.gateId))?.state : undefined;
+    if (ended === 'rejected' || ended === 'expired') return { status: 'failed', reason: `the plan was ${ended} at gate ${paused.status === 'paused' ? paused.gateId : ''} before the run paused`, retryable: false };
+    return paused;
   };
 
   const implement = async (input: StepContext): Promise<EngineStepResult> => {

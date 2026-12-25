@@ -8,7 +8,7 @@ import { loadEnvFiles } from '../lib/load-env';
 import { layerDefinition } from '../definition/apply';
 import { planStageStartupProblems, type PlanStageSettings } from '../definition/plan-section';
 import type { PlanOptions } from '../workflows/plan-stage';
-import { planStanding, queueMissingResumes } from '../workflows/plan-resume';
+import { planStanding, reconcilePlans, resumeFinishedIn } from '../workflows/plan-resume';
 import type { GateStore } from '../gate/types';
 import type { NotifyPort } from '../ports/notify';
 import type { Server } from 'node:http';
@@ -182,7 +182,9 @@ function main(): void {
       logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'could not clone the target repository; staying not ready');
     });
 
-  const webhookPlan = webhookPlanOptions(definition.state === 'loaded' ? definition.plan : undefined, { gates: edges.gates, gateExpiryHours: config.GATE_EXPIRY_HOURS, notify: () => buildNotifyAdapter(config) });
+  const webhookPlan = webhookPlanOptions(definition.state === 'loaded' ? definition.plan : undefined, { gates: edges.gates, gateExpiryHours: config.GATE_EXPIRY_HOURS, notify: () => buildNotifyAdapter(config), ...(durability.ledger === undefined ? {} : { resumeFinished: resumeFinishedIn(durability.ledger) }) });
+  // Set only with the plan stage on; the startup checks make the job ledger a must then.
+  const planLedger = webhookPlan === undefined ? undefined : durability.ledger;
   const runWorkItemWith = (plan: PlanOptions | undefined) => afterRun((item: WorkItem) => processTicket(item, eventedDeps, plan), edges.writeBackWorkItem);
   const runWebhookItem = runWorkItemWith(webhookPlan);
   const runRecoveredScanItem = runWorkItemWith(undefined);
@@ -197,24 +199,26 @@ function main(): void {
     inbound: { sources: edges.sources, submit: edges.submitEvent },
     extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), ...inboxRouters({ gates: edges.gates, jobs: durability.ledger }, intake.events?.readToken), ...prTemplatesRouters(config.PR_TEMPLATES_DIR, intake.events?.readToken), ...aeepInboundRouters(aeep)],
     intake: durability.intake,
-    submit: async (item) => {
-      // Off, there is no plan and nothing to look up, so the submit is exactly as before.
-      if (webhookPlan !== undefined && durability.ledger !== undefined) {
-        const standing = await planStanding(item.id, { gates: edges.gates, jobs: durability.ledger });
-        if (standing.state === 'waiting') return 'duplicate';
-        // A confirm whose resume was never written: the ticket goes on through that resume, not through a new plan.
-        if (standing.state === 'resume_missing') return edges.queuePlanResume(standing.gateId, item.id) === 'closed' ? 'closed' : 'duplicate';
-      }
-      return queue.enqueue(item.id, () => runWebhookItem(item), workItemRecord(item, 'webhook'));
-    },
+    submit: planLedger === undefined
+      ? (item) => queue.enqueue(item.id, () => runWebhookItem(item), workItemRecord(item, 'webhook'))
+      : async (item) => {
+          const standing = await planStanding(item.id, { gates: edges.gates, jobs: planLedger });
+          if (standing.state === 'waiting') return 'duplicate';
+          // A confirm whose resume was never written: the ticket goes on through that resume, not through a new plan.
+          if (standing.state === 'resume_missing') return edges.queuePlanResume(standing.gateId, item.id) === 'closed' ? 'closed' : 'duplicate';
+          return queue.enqueue(item.id, () => runWebhookItem(item), workItemRecord(item, 'webhook'));
+        },
   });
   queue.recover(jobRebuilder({ runWorkItem: (item, origin) => (origin === 'webhook' ? runWebhookItem(item) : runRecoveredScanItem(item)), runEvent: edges.runEvent, runPlanResume: edges.runPlanResume }));
   // After recovery, so a resume row the ledger rebuilt keeps its key and this sweep leaves it.
-  if (webhookPlan !== undefined && durability.ledger !== undefined) {
-    const ledger = durability.ledger;
-    void queueMissingResumes({ gates: edges.gates, jobs: ledger }, (gateId, ticketId) => edges.queuePlanResume(gateId, ticketId)).then((count) => {
-      if (count > 0) logger.warn({ count }, 'queued the resume of confirmed plans whose resume job was missing');
-    });
+  if (planLedger !== undefined) {
+    void reconcilePlans({ gates: edges.gates, jobs: planLedger }, (gateId, ticketId) => edges.queuePlanResume(gateId, ticketId))
+      .then((count) => {
+        if (count > 0) logger.warn({ count }, 'queued the resume of confirmed plans whose resume job was missing');
+      })
+      .catch((error: unknown) => {
+        logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'plan sweep at startup failed; it runs again at the next start, and a re-delivered ticket queues its own missing resume');
+      });
   }
 
   scans.start();
@@ -272,9 +276,9 @@ function main(): void {
 }
 
 /** Only webhook tickets plan (ADR 0130), and always with their gate; no plan section gives undefined, so runs are as before. */
-export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open' | 'latestFor'>; gateExpiryHours: number; notify: () => NotifyPort }): PlanOptions | undefined {
+export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open' | 'latestFor' | 'get'>; gateExpiryHours: number; notify: () => NotifyPort; resumeFinished?: (gateId: string) => boolean }): PlanOptions | undefined {
   if (plan === undefined) return undefined;
-  return { maxAttempts: plan.maxAttempts, gate: { store: parts.gates, expiryHours: plan.expiryHours ?? parts.gateExpiryHours, notify: parts.notify() } };
+  return { maxAttempts: plan.maxAttempts, gate: { store: parts.gates, expiryHours: plan.expiryHours ?? parts.gateExpiryHours, notify: parts.notify(), ...(parts.resumeFinished === undefined ? {} : { resumeFinished: parts.resumeFinished }) } };
 }
 
 /** Unset (the default) keeps the gateway always on, as before. Set SCALE_QUEUE_ACCOUNT to let a host scale it to zero between tickets; see docs/decisions/0100-running-cost.md. */

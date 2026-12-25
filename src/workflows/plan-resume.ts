@@ -2,7 +2,8 @@ import { classifyStop } from '../fault/taxonomy';
 import { confirmedGateOutput, eventFromResumePoint, tailRuntime } from '../gate/resume';
 import { PENDING_STATES, type GateStore } from '../gate/types';
 import type { Gate } from '../ports/gate';
-import { awaitingResultLine, finalStateOf, resultOf } from '../gateway/job-result';
+import { awaitingResultLine, finalStateOf, resultOf, resumingResultLine } from '../gateway/job-result';
+import fs from 'node:fs';
 import type { FinalJobState, JobState } from '../ledger/job-ledger';
 import { checkOutput } from '../personas/output-schemas';
 import type { WorkItem } from '../ports/work-item';
@@ -24,9 +25,11 @@ export interface PlanResumeDeps {
   pipeline: PipelineDeps;
   /** Moves the ticket's own ledger row off "waiting for plan review"; absent without the job ledger. */
   jobs?: { replaceResult(key: string, from: string, state: FinalJobState, result: string): boolean };
+  /** Whether a path exists; tests pass their own. */
+  exists?: (path: string) => boolean;
 }
 
-const resumingLine = (gateId: string): string => `plan approved at gate ${gateId}; the run is going on as job ${planResumeKey(gateId)}`;
+const resumingLine = resumingResultLine;
 
 /** The confirmed plan, checked again: a reviewer's edit is untrusted (ADR 0127), and an unreadable plan must stop the run, not vanish. */
 async function confirmedPlan(deps: PlanResumeDeps, gateId: string): Promise<WorkPlan | undefined> {
@@ -60,11 +63,25 @@ export async function resumePlan(gateId: string, deps: PlanResumeDeps, recovered
     settle(finalStateOf(refused), resultOf(refused) ?? reason, resumingLine(gateId));
     return refused;
   }
+  const workspacePath = deps.pipeline.workspacePathFor(item.id);
+  if (recovered && (deps.exists ?? fs.existsSync)(workspacePath)) {
+    // A crash mid-run left its worktree, maybe with edits; recreating the branch over it fails, so it is kept for a person.
+    const reason = `stopped at the implement step: the worktree of the interrupted run is still at ${workspacePath}, so it was kept as it is and the run did not start again. Fix: look at its changes, keep what you need, remove it with git worktree remove --force ${workspacePath}, then send the ticket again`;
+    const kept: TicketOutcome = { status: 'blocked', ticketId: item.id, stepId: 'implement', reason, fault: classifyStop('blocked', reason) };
+    settle(finalStateOf(kept), resultOf(kept) ?? reason, resumingLine(gateId));
+    return kept;
+  }
   const { runtime } = createTicketToPrRuntime(item, deps.pipeline, { plan: {}, resumedAtGate: gateId });
   const tail = tailRuntime(runtime as WorkflowRuntime<unknown>, PLAN_STEP.id, { ...point.previous, [PLAN_STEP.id]: plan });
   if (tail === undefined) return { status: 'not_resumed', gateId, reason: 'no step follows the plan step' };
   const { logger, hooks, personas, events, registry } = deps.pipeline;
-  const result = await runWorkflow(tail, event, { logger, hooks, personas, events, registry });
+  let result: Awaited<ReturnType<typeof runWorkflow>>;
+  try {
+    result = await runWorkflow(tail, event, { logger, hooks, personas, events, registry });
+  } catch (error) {
+    settle('failed', `the resumed run failed: ${error instanceof Error ? error.message : 'unknown error'}`, resumingLine(gateId));
+    throw error;
+  }
   const outcome = toTicketOutcome(item, result as Parameters<typeof toTicketOutcome>[1], false);
   settle(finalStateOf(outcome), resultOf(outcome) ?? 'the resumed run ended with no result', resumingLine(gateId));
   return outcome;
@@ -95,13 +112,29 @@ export async function planStanding(ticketId: string, sources: PlanInFlightSource
   return FINISHED.includes(resume) ? { state: 'none' } : { state: 'waiting' };
 }
 
+/** True once a confirmed gate's resume job has a finished row in the ledger. */
+export function resumeFinishedIn(jobs: PlanInFlightSources['jobs']): (gateId: string) => boolean {
+  return (gateId) => {
+    const state = jobs.latestStateOf(planResumeKey(gateId));
+    return state !== undefined && FINISHED.includes(state);
+  };
+}
+
+export interface ReconcileSources {
+  gates: { confirmedUnresumed(workflowId: string, stepId: string): Promise<{ id: string; correlationId: string }[]>; endedFor(workflowId: string, stepId: string): Promise<{ id: string; correlationId: string; state: 'rejected' | 'expired' }[]> };
+  jobs: PlanInFlightSources['jobs'] & NonNullable<PlanResumeDeps['jobs']>;
+}
+
 /**
- * Queues the resume of every confirmed plan gate whose claim was never taken and that has no resume job, as at
- * startup after a confirm that was lost. Idempotent by key: a gate with a ledger row, or already in the queue, is left.
+ * The startup sweep. It queues the resume of every confirmed plan gate whose claim was never taken and that has no
+ * resume job (a lost confirm), idempotent by key: a gate with a ledger row, or already queued, is left. It also ends
+ * the waiting row of every rejected or expired plan gate, in case a stop came between that change and its row
+ * update; a row already moved on is left, because only the exact waiting line is replaced. Returns the resumes queued.
  */
-export async function queueMissingResumes(sources: { gates: { confirmedUnresumed(workflowId: string, stepId: string): Promise<{ id: string; correlationId: string }[]> }; jobs: PlanInFlightSources['jobs'] }, enqueue: (gateId: string, ticketId: string) => unknown): Promise<number> {
+export async function reconcilePlans(sources: ReconcileSources, enqueue: (gateId: string, ticketId: string) => unknown): Promise<number> {
   const missing = (await sources.gates.confirmedUnresumed(TICKET_TO_PR_ID, PLAN_STEP.id)).filter((gate) => sources.jobs.latestStateOf(planResumeKey(gate.id)) === undefined);
   for (const gate of missing) enqueue(gate.id, gate.correlationId);
+  for (const gate of await sources.gates.endedFor(TICKET_TO_PR_ID, PLAN_STEP.id)) endPlanWait(sources.jobs, { ...gate, workflowId: TICKET_TO_PR_ID, stepId: PLAN_STEP.id }, gate.state);
   return missing.length;
 }
 

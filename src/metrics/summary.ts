@@ -1,6 +1,6 @@
 import { Decimal } from 'decimal.js';
 import type { RunCostRow } from '../cost/sqlite-run-cost-store';
-import { isAwaitingReviewJob, isDeliveredJob } from '../gateway/job-result';
+import { isDeliveredJob, isPlanPendingJob } from '../gateway/job-result';
 import { JOB_STATES, type JobState, type WindowJob } from '../ledger/job-ledger';
 import { RESUME_SOURCE } from '../ledger/resumed-run';
 import { eventIdOf, type RunEvent } from '../ports/run-event';
@@ -180,7 +180,7 @@ function resendsOf(jobs: readonly WindowJob[]): number {
 function autonomyOf(jobs: readonly WindowJob[], involvedKeys: ReadonlySet<string>): NonNullable<MetricsSummary['autonomy']> {
   const byKey = new Map<string, WindowJob[]>();
   for (const job of jobs.filter((each) => each.ticket)) byKey.set(job.key, [...(byKey.get(job.key) ?? []), job]);
-  const finished = [...byKey.values()].filter((rows) => { const last = rows[rows.length - 1]; return last !== undefined && FINISHED.includes(last.state) && !isAwaitingReviewJob(last); });
+  const finished = [...byKey.values()].filter((rows) => { const last = rows[rows.length - 1]; return last !== undefined && FINISHED.includes(last.state) && !isPlanPendingJob(last); });
   const handsOff = finished.filter(([only, ...rest]) => only !== undefined && rest.length === 0 && only.source !== RESUME_SOURCE && isDeliveredJob(only) && !involvedKeys.has(only.key)).length;
   return { finished: finished.length, handsOff, rate: share(handsOff, finished.length) };
 }
@@ -190,8 +190,8 @@ function jobFigures(jobs: readonly WindowJob[], reasons: Record<string, string>)
   const counts = Object.fromEntries(JOB_STATES.map((state) => [state, 0])) as Record<JobState, number>;
   for (const job of jobs) counts[job.state] += 1;
   const finishedJobs = jobs.filter((job) => FINISHED.includes(job.state));
-  // A plan waiting at its gate ends the job as done, but the ticket is not finished, so it is left out of the delivered share.
-  const finishedTickets = finishedJobs.filter((job) => job.ticket && !isAwaitingReviewJob(job));
+  // A plan waiting at its gate, or being resumed, ends the job as done, but the ticket is not finished, so it is left out of the delivered share.
+  const finishedTickets = finishedJobs.filter((job) => job.ticket && !isPlanPendingJob(job));
   const delivered = finishedTickets.filter(isDeliveredJob);
   const cycle = median(finishedTickets.flatMap((job) => minutes(job.createdAt, job.updatedAt) ?? []));
   if (finishedTickets.length === 0) reasons['delivered.share'] = 'no finished tickets in the window';

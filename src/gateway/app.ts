@@ -147,7 +147,7 @@ export function createApp(deps: AppDeps): express.Express {
       };
       const result = deps.submit(checked.item);
       if (typeof result === 'string') answer(result);
-      else result.then(answer, next);
+      else result.then(answer).catch(next);
     },
   );
 

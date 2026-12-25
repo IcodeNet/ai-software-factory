@@ -51,7 +51,7 @@ export interface EdgeWiring {
   /** Stops live runs; empty unless GATE_APPROVE_TOKEN is set. */
   stopRouter: Router;
   /** Read by the `/inbox` route for the gates waiting on a person, and by `/metrics/summary` for the gates a person answered. */
-  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween' | 'open' | 'latestFor' | 'confirmedUnresumed'>;
+  gates: Pick<SqliteGateStore, 'listPending' | 'resumePoint' | 'answeredBetween' | 'open' | 'latestFor' | 'confirmedUnresumed' | 'endedFor' | 'get'>;
   /** Runs a confirmed plan's resume job; the ledger rebuilds it with `recovered` true. */
   runPlanResume: (gateId: string, recovered: boolean) => Promise<PlanResumeOutcome>;
   /** Queues a confirmed plan's resume job and logs an enqueue that did not take; returns what the queue said. */
