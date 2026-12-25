@@ -6,6 +6,10 @@ import '../lib/node-guard';
 import { explainSystemError } from '../lib/explain-error';
 import { loadEnvFiles } from '../lib/load-env';
 import { layerDefinition } from '../definition/apply';
+import { planStageStartupProblems, type PlanStageSettings } from '../definition/plan-section';
+import type { PlanOptions } from '../workflows/plan-stage';
+import type { GateStore } from '../gate/types';
+import type { NotifyPort } from '../ports/notify';
 import type { Server } from 'node:http';
 import { streamCommand } from '../adapters/agent/stream-command';
 import { buildAgentRunner, buildDecision, buildModels } from '../adapters/registry';
@@ -114,6 +118,8 @@ function main(): void {
     if (definition.state === 'invalid') throw new ConfigError(definition.problems);
     Object.assign(process.env, definition.env);
     config = loadConfig(process.env);
+    const planProblems = planStageStartupProblems(config, definition.state === 'loaded' ? definition.plan : undefined);
+    if (planProblems.length > 0) throw new ConfigError(planProblems);
   } catch (error) {
     if (error instanceof ConfigError) {
       process.stderr.write(`${error.message}\n`);
@@ -159,7 +165,7 @@ function main(): void {
     ...(aeep.status === 'on' ? { everyTick: aeep.tick } : {}),
     runAgent: pipelineDeps.launchAgent,
     isBusy: () => queue.size > 0,
-    submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item)),
+    submit: (item) => queue.enqueue(item.id, () => processTicket(item, eventedDeps), workItemRecord(item, 'scan')),
   });
   const edges = wireEdges({ config, logger, models, pipelineDeps: eventedDeps, registry, queue, events: withOtel(intake.eventLog), steers: durability.ledger });
   if (config.RETRIEVAL_DOCS_DIR !== undefined) eventedDeps.retrieveDocs = edges.retrieveDocs;
@@ -175,7 +181,10 @@ function main(): void {
       logger.error({ reason: error instanceof Error ? error.message : 'unknown' }, 'could not clone the target repository; staying not ready');
     });
 
-  const runWorkItem = afterRun((item: WorkItem) => processTicket(item, eventedDeps), edges.writeBackWorkItem);
+  const webhookPlan = webhookPlanOptions(definition.state === 'loaded' ? definition.plan : undefined, { gates: edges.gates, gateExpiryHours: config.GATE_EXPIRY_HOURS, notify: () => buildNotifyAdapter(config) });
+  const runWorkItemWith = (plan: PlanOptions | undefined) => afterRun((item: WorkItem) => processTicket(item, eventedDeps, plan), edges.writeBackWorkItem);
+  const runWebhookItem = runWorkItemWith(webhookPlan);
+  const runRecoveredScanItem = runWorkItemWith(undefined);
 
   const app = createApp({
     logger,
@@ -187,9 +196,9 @@ function main(): void {
     inbound: { sources: edges.sources, submit: edges.submitEvent },
     extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), ...inboxRouters({ gates: edges.gates, jobs: durability.ledger }, intake.events?.readToken), ...prTemplatesRouters(config.PR_TEMPLATES_DIR, intake.events?.readToken), ...aeepInboundRouters(aeep)],
     intake: durability.intake,
-    submit: (item) => queue.enqueue(item.id, () => runWorkItem(item), workItemRecord(item)),
+    submit: (item) => queue.enqueue(item.id, () => runWebhookItem(item), workItemRecord(item, 'webhook')),
   });
-  queue.recover(jobRebuilder({ runWorkItem, runEvent: edges.runEvent }));
+  queue.recover(jobRebuilder({ runWorkItem: (item, origin) => (origin === 'webhook' ? runWebhookItem(item) : runRecoveredScanItem(item)), runEvent: edges.runEvent }));
 
   scans.start();
   const improve = startImproveTimer(
@@ -243,6 +252,12 @@ function main(): void {
 
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('SIGINT', () => void shutdown('SIGINT'));
+}
+
+/** Only webhook tickets plan (ADR 0130), and always with their gate; no plan section gives undefined, so runs are as before. */
+export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: { gates: Pick<GateStore, 'open'>; gateExpiryHours: number; notify: () => NotifyPort }): PlanOptions | undefined {
+  if (plan === undefined) return undefined;
+  return { maxAttempts: plan.maxAttempts, gate: { store: parts.gates, expiryHours: plan.expiryHours ?? parts.gateExpiryHours, notify: parts.notify() } };
 }
 
 /** Unset (the default) keeps the gateway always on, as before. Set SCALE_QUEUE_ACCOUNT to let a host scale it to zero between tickets; see docs/decisions/0100-running-cost.md. */

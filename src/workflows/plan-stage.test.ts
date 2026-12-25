@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SqliteGateStore } from '../gate/sqlite-gate-store';
+import type { NotifyPort } from '../ports/notify';
 import { factoryDefinitionSchema } from '../definition/schema';
 import { processTicket } from '../gateway/pipeline';
 import { defaultPersonasDir, loadPersonas } from '../personas/loader';
@@ -201,9 +203,96 @@ describe('where the plan stage is reachable', () => {
     expect(runtime.definition.steps.map((step) => step.id)).toEqual(['triage', 'recall', 'implement', 'verify', 'dispatch']);
   });
 
-  it('should reject a factory.json that has a workflows section', () => {
+  it('should refuse plan.enabled true in factory.json while a confirmed plan cannot resume', () => {
     const parsed = factoryDefinitionSchema.safeParse({ schemaVersion: 1, name: 'acme-widgets', workflows: { ticketToPr: { plan: { enabled: true } } } });
 
+    expect(parsed.error?.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)).toEqual(['workflows.ticketToPr.plan.enabled: cannot be true yet: a confirmed plan cannot resume until ADR 0130 build step 3b is built']);
+  });
+
+  it('should accept the plan section with the stage switched off, its attempts and its gate expiry', () => {
+    const parsed = factoryDefinitionSchema.safeParse({ schemaVersion: 1, name: 'acme-widgets', workflows: { ticketToPr: { plan: { enabled: false, maxAttempts: 2, gate: { expiryHours: 48 } } } } });
+
+    expect(parsed.success).toBe(true);
+  });
+
+  it('should refuse maxRevisions in the plan section before changes requested is built', () => {
+    const parsed = factoryDefinitionSchema.safeParse({ schemaVersion: 1, name: 'acme-widgets', workflows: { ticketToPr: { plan: { maxRevisions: 1 } } } });
+
     expect(parsed.success).toBe(false);
+  });
+});
+
+describe('runTicketToPr with the plan gate', () => {
+  let gates: SqliteGateStore | undefined;
+  const openStore = (): SqliteGateStore => {
+    gates = new SqliteGateStore(':memory:', { now: () => new Date('2026-12-25T09:00:00.000Z') });
+    return gates;
+  };
+
+  afterEach(() => {
+    gates?.close();
+    gates = undefined;
+  });
+
+  it('should pause awaiting review with no worktree created and the checkout removed when the plan is accepted', async () => {
+    const deps = planDeps([PLAN_JSON]);
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), deps, { plan: { gate: { store: openStore(), expiryHours: 48 } } });
+
+    expect(outcome).toEqual({ status: 'awaiting_review', ticketId: 'PROJ-1', gateId: expect.stringMatching(/^ticket-to-pr:PROJ-1:[0-9a-f]{8}$/) });
+    expect(vi.mocked(deps.launchAgent).mock.calls.map(([request]) => request.role)).toEqual(['plan']);
+    expect(deps.workspace.create).not.toHaveBeenCalled();
+    expect(deps.workspace.remove).toHaveBeenCalledWith(PLAN_PATH);
+  });
+
+  it('should open one work-plan gate with the masked plan and the configured expiry when the run pauses', async () => {
+    const store = openStore();
+
+    await runTicketToPr(makeMockWorkItem(), planDeps([PLAN_JSON]), { plan: { gate: { store, expiryHours: 48 } } });
+
+    const [gate] = await store.listPending();
+    expect(gate).toMatchObject({ workflowId: 'ticket-to-pr', stepId: 'plan', correlationId: 'PROJ-1', expiresAt: '2026-12-27T09:00:00.000Z', policy: { requiredApproverRole: 'gate-approver', expiresAfterHours: 48, requireSecondPerson: false } });
+    expect(gate?.items.map((item) => [item.type, item.payload])).toEqual([['work-plan', { steps: [{ summary: 'Add greet() and mail [redacted]', files: ['src/greet.ts'] }], risks: ['No test yet'] }]]);
+  });
+
+  it('should keep the ticket with its acceptance criteria and the triage output in the resume point when the gate opens', async () => {
+    const store = openStore();
+
+    await runTicketToPr(makeMockWorkItem(), planDeps([PLAN_JSON]), { plan: { gate: { store, expiryHours: 48 } } });
+
+    const [gate] = await store.listPending();
+    const point = await store.resumePoint(gate?.id ?? '');
+    expect([point?.stepId, point?.workItem, point?.previous['triage']]).toEqual(['plan', makeMockWorkItem(), expect.objectContaining({ routing: 'low' })]);
+  });
+
+  it('should send an action-needed notice naming the gate when a notifier is set', async () => {
+    const notify: NotifyPort = { id: 'fake', send: vi.fn(async () => ({ provider: 'fake', delivered: true })) };
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), planDeps([PLAN_JSON]), { plan: { gate: { store: openStore(), expiryHours: 48, notify } } });
+
+    const gateId = outcome.status === 'awaiting_review' ? outcome.gateId : '';
+    expect(notify.send).toHaveBeenCalledWith({ level: 'action_needed', channel: 'plans', subject: 'Plan for PROJ-1 waits for review', body: `Gate ${gateId} holds a work plan with 1 step(s). Approve it, or edit it and confirm, before any code is written.`, correlationId: 'PROJ-1' }, expect.anything());
+  });
+
+  it('should still pause awaiting review when the notice fails to send', async () => {
+    const notify: NotifyPort = { id: 'fake', send: vi.fn(async () => Promise.reject(new Error('chat is down'))) };
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), planDeps([PLAN_JSON]), { plan: { gate: { store: openStore(), expiryHours: 48, notify } } });
+
+    expect(outcome.status).toBe('awaiting_review');
+  });
+
+  it('should open no gate and stop with no branch when the planner fails', async () => {
+    const store = openStore();
+
+    const outcome = await runTicketToPr(makeMockWorkItem(), planDeps(['no plan here']), { plan: { gate: { store, expiryHours: 48 } } });
+
+    expect([outcome.status, await store.listPending()]).toEqual(['blocked', []]);
+  });
+
+  it('should pass the plan options through when processTicket is given them', async () => {
+    const outcome = await processTicket(makeMockWorkItem(), planDeps([PLAN_JSON]), { gate: { store: openStore(), expiryHours: 48 } });
+
+    expect(outcome.status).toBe('awaiting_review');
   });
 });

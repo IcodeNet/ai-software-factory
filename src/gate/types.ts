@@ -13,7 +13,12 @@ export interface ResumePoint {
   stepId: string;
   event: RedactedWorkEvent;
   previous: Record<string, unknown>;
+  /** The ticket, masked with the rest of the point when stored; only the plan gate keeps it (ADR 0130). */
+  workItem?: { id: string; title: string; description: string; acceptanceCriteria: string; origin?: string };
 }
+
+/** Item types whose gate holds exactly one item: a reviewer edits it, and an `add` is refused. */
+export const SINGLE_ITEM_TYPES: readonly string[] = ['work-plan'];
 
 export interface OpenOptions {
   resume?: ResumePoint;

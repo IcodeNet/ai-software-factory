@@ -13,14 +13,20 @@ export const LEGACY_WEBHOOK_SOURCE = 'jira-or-ado';
 
 const workItemSchema = z.object({ id: z.string(), title: z.string(), description: z.string(), acceptanceCriteria: z.string(), origin: z.string().max(2000).optional() });
 
+/** Where a ticket job came from. A plan stage runs only for `webhook`; an old row without the field counts as `scan`. */
+export type WorkItemOrigin = 'webhook' | 'scan';
+
 const payloadSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('work-item'), item: workItemSchema }),
+  z.object({ kind: z.literal('work-item'), item: workItemSchema, origin: z.string().max(20).optional() }),
   z.object({ kind: z.literal('event'), event: workEventSchema.omit({ raw: true }).extend({ labels: z.array(z.string()).optional() }) }),
 ]);
 
-/** The legacy webhook route's job. The summary is the title; the ledger redacts and shortens it. */
-export function workItemRecord(item: WorkItem): JobRecordInput {
-  return { source: LEGACY_WEBHOOK_SOURCE, summary: item.title, payload: { kind: 'work-item', item } };
+/**
+ * A ticket job from the legacy webhook route or a scan. The summary is the title; the ledger redacts and shortens it.
+ * `origin` sits beside the item, not in it: the item's own `origin` is the ticket's address on its tracker.
+ */
+export function workItemRecord(item: WorkItem, origin: WorkItemOrigin): JobRecordInput {
+  return { source: LEGACY_WEBHOOK_SOURCE, summary: item.title, payload: { kind: 'work-item', item, origin } };
 }
 
 /** `raw` is the vendor payload; it is left out, so a recovered run works from the neutral fields only. */
@@ -30,7 +36,7 @@ export function eventRecord(event: LabelledWorkEvent): JobRecordInput {
 }
 
 export interface JobRunners {
-  runWorkItem: (item: WorkItem) => Promise<unknown>;
+  runWorkItem: (item: WorkItem, origin: WorkItemOrigin) => Promise<unknown>;
   runEvent: (event: LabelledWorkEvent) => Promise<unknown>;
 }
 
@@ -40,7 +46,7 @@ export function jobRebuilder(runners: JobRunners): JobRebuilder {
     const parsed = payloadSchema.safeParse(row.payload);
     if (!parsed.success) return undefined;
     const payload = parsed.data;
-    if (payload.kind === 'work-item') return () => runners.runWorkItem(payload.item);
+    if (payload.kind === 'work-item') return () => runners.runWorkItem(payload.item, payload.origin === 'webhook' ? 'webhook' : 'scan');
     return () => runners.runEvent({ ...payload.event, raw: undefined });
   };
 }

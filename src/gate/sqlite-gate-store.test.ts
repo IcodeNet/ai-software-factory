@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GateRefusedError } from '../ports/gate';
 import { makeMockApprover, makeMockGateInput } from './__mocks__/makeMockGateInput.mock';
+import { makeMockPlanGateInput } from './__mocks__/makeMockPlanGateInput.mock';
 import { hashPayload } from './canonical';
 import { SqliteGateStore } from './sqlite-gate-store';
 import { GateNotFoundError } from './types';
@@ -98,6 +99,13 @@ describe('SqliteGateStore decisions', () => {
     await gates.open(makeMockGateInput());
 
     await expect(gates.decide('defect-responder:DEF-1:abcd1234', makeMockApprover(), { kind: 'reject', itemId: 'proposal', reason: '  ' })).rejects.toThrow('reject needs a reason');
+  });
+
+  it('should refuse an add when the gate holds a work plan', async () => {
+    const gates = makeStore();
+    await gates.open(makeMockPlanGateInput());
+
+    await expect(gates.decide('ticket-to-pr:PROJ-1:abcd1234', makeMockApprover(), { kind: 'add', payload: { steps: [], risks: [] }, reason: 'a second plan' })).rejects.toThrow('a work-plan gate holds one item; edit item plan instead of adding another');
   });
 
   it('should replace the payload and record both hashes when an item is edited', async () => {

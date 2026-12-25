@@ -6,7 +6,7 @@ import type { JournalMode } from '../memory/sqlite-store';
 import { GateRefusedError, type Approver, type AuditDecision, type AuditEntry, type BatchReject, type Gate, type GateDecision, type GateItem, type GatePolicy, type GateState } from '../ports/gate';
 import { hashPayload } from './canonical';
 import { redactGatePayload, redactGateText } from './redact';
-import { GateNotFoundError, PENDING_STATES, type GateStore, type OpenGateInput, type OpenOptions, type ResumePoint } from './types';
+import { GateNotFoundError, PENDING_STATES, SINGLE_ITEM_TYPES, type GateStore, type OpenGateInput, type OpenOptions, type ResumePoint } from './types';
 
 /**
  * Additive only, like the run-event table: later versions add tables or nullable columns, never rename or drop,
@@ -280,6 +280,8 @@ export class SqliteGateStore implements GateStore {
         return;
       }
       case 'add': {
+        const single = items.find((item) => SINGLE_ITEM_TYPES.includes(item.type));
+        if (single !== undefined) throw new GateRefusedError(gateId, `a ${single.type} gate holds one item; edit item ${single.id} instead of adding another`);
         const reason = requireReason(decision.reason);
         const itemId = `human-${items.length + 1}`;
         const hash = this.insertItem(gateId, { id: itemId, position: items.length, type: items[0]?.type ?? 'item', payload: decision.payload, origin: 'human', decision: 'add' });

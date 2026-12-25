@@ -83,10 +83,23 @@ Each problem names the field path, such as `agents.runner`. `definition schema` 
 
 Model keys, webhook secrets and tokens have no field on purpose.
 
+### `workflows`: the plan stage of ticket-to-pr
+
+This section fills no setting. The gateway reads it into the ticket-to-pr runtime ([ADR 0130](../decisions/0130-stages-as-data.md)). It switches on one optional stage, `plan`: before any code is written, a planner agent writes a work plan (a list of steps, each with the files it touches, and the risks), and the run waits at a human gate until a person approves it.
+
+| Field | Range | Default | Meaning |
+| --- | --- | --- | --- |
+| `workflows.ticketToPr.plan.enabled` | `false` only, for now | `false` | Runs the plan stage for new webhook tickets. `true` is refused until a confirmed plan can resume (ADR 0130 build step 3b). |
+| `workflows.ticketToPr.plan.maxAttempts` | 1 to 3 | 1 | Planner runs per round. An answer that is not a valid work plan, or a failed agent run, uses one. |
+| `workflows.ticketToPr.plan.gate.expiryHours` | 1 to 168 (one week) | `GATE_EXPIRY_HOURS` | Hours until the plan gate expires. |
+
+Only webhook tickets plan. Scan tickets, defect fixes, resumed runs and catalogue-routed events never do. Once the stage can be switched on, the gateway refuses to start with it on unless `GATE_APPROVE_TOKEN` is set (or no one could approve a plan) and the job ledger is on (`JOB_LEDGER_ENABLED=true`, or a confirmed plan could be lost in a restart). Each refusal ends with a Fix line. `maxRevisions` (asking for changes) is not accepted yet; it comes with build step 4.
+
 ## In code
 
 - `src/definition/schema.ts`: `factoryDefinitionSchema`. Ids come from the same lists the settings use.
 - `src/definition/to-settings.ts`: `definitionToSettings`, the mapping above. A test feeds the example's output through `loadConfig`.
 - `src/definition/load.ts`: `loadDefinition` and `parseDefinition`.
 - `src/definition/apply.ts`: `mergeDefinitionSettings`, the one merge the gateway, the CLI and the console use, and `layerDefinition`, which reads `FACTORY_DEFINITION`.
+- `src/definition/plan-section.ts`: `planStageFrom`, which reads the `workflows` section, and `planStageStartupProblems`, the two startup checks above.
 - `src/cli/commands/definition.ts`: the two commands.

@@ -20,13 +20,21 @@ function deliveredLine(outcome: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+const AWAITING_LEAD = 'waiting for a person to review the plan at gate ';
+
+/** The plan waits at a gate: the job is done for now, and the line names the gate a person must answer (ADR 0130). */
+function awaitingLine(outcome: Record<string, unknown>): string | undefined {
+  const gateId = text(outcome.gateId);
+  return outcome.status === 'awaiting_review' && gateId !== undefined ? `${AWAITING_LEAD}${gateId}` : undefined;
+}
+
 /** One finished run as one plain line, or nothing when the run produced nothing a person could follow. */
 function lineFor(run: unknown): string | undefined {
   if (!isRecord(run)) return undefined;
   const status = text(run.status);
   const outputs = isRecord(run.outputs) ? run.outputs : {};
   if (status === 'completed') return isRecord(outputs.dispatch) ? deliveredLine(outputs.dispatch) : undefined;
-  const delivered = deliveredLine(run);
+  const delivered = deliveredLine(run) ?? awaitingLine(run);
   if (delivered !== undefined) return delivered;
   if (status === 'quarantined' || status === 'blocked') {
     const fault = isRecord(run.fault) ? text(run.fault.code) : undefined;
@@ -45,12 +53,21 @@ export function deliversChange(result: string | undefined): boolean {
   return result !== undefined && result.split(' | ').some((part) => CHANGE_LINE.test(part));
 }
 
+/** True when a stored result line says the job's plan waits at a gate; such a job is neither delivered nor finished. */
+export function isAwaitingReviewJob(job: { state: string; result?: string | undefined }): boolean {
+  return job.state === 'done' && job.result !== undefined && job.result.split(' | ').some((part) => part.startsWith(AWAITING_LEAD));
+}
+
 /** The one definition of delivered, for the Dashboard and the metrics summary: done, with a pull request or a pushed branch. */
 export function isDeliveredJob(job: { state: string; result?: string | undefined }): boolean {
   return job.state === 'done' && deliversChange(job.result);
 }
 
-/** A run that ends held (quarantined or blocked) is kept apart from a clean finish, so the ledger shows it. A dispatch outcome holds its runs in `results`. */
+/**
+ * A run that ends held (quarantined or blocked) is kept apart from a clean finish, so the ledger shows it. A plan
+ * waiting at its gate finishes as `done`: the job is over, and the confirm starts a job of its own. A dispatch
+ * outcome holds its runs in `results`.
+ */
 export function finalStateOf(result: unknown): FinalJobState {
   const runs = isRecord(result) && Array.isArray(result.results) ? result.results : [result];
   const isHeld = runs.some((run) => isRecord(run) && (run.status === 'quarantined' || run.status === 'blocked'));
@@ -71,7 +88,7 @@ const HELD_NEXT_STEP = 'A person on the team will look at it.';
 
 /** A run paused at a human gate is not finished, so it gets no comment; a ticket that bypassed routing reports the pause as blocked. */
 function isGatePause(run: Record<string, unknown>): boolean {
-  return run.status === 'paused' || (run.status === 'blocked' && text(run.reason)?.startsWith('paused at gate ') === true);
+  return run.status === 'paused' || run.status === 'awaiting_review' || (run.status === 'blocked' && text(run.reason)?.startsWith('paused at gate ') === true);
 }
 
 /**

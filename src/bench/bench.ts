@@ -91,7 +91,7 @@ async function benchTicket(name: string, golden: Golden, settings: Record<string
     differences: diff,
     steps: result.steps,
     attempts: result.observed.attempts ?? 0,
-    stoppedForPerson: result.gateWaits > 0 || result.observed.status === 'blocked',
+    stoppedForPerson: result.gateWaits > 0 || result.observed.status === 'blocked' || result.observed.status === 'awaiting_review',
     cost: result.cost,
     scores: result.scores,
   };

@@ -86,12 +86,24 @@ const scorersSchema = z.strictObject({
   threshold: z.number().min(0).max(1).optional(),
 });
 
+/**
+ * The optional plan stage of ticket-to-pr (ADR 0130). `enabled: true` is refused until the confirmed plan can resume
+ * (build step 3b), so the stage can never open a gate that nothing would carry on from. `maxRevisions` comes with step 4.
+ */
+const planSchema = z.strictObject({
+  enabled: z.boolean().refine((value) => !value, 'cannot be true yet: a confirmed plan cannot resume until ADR 0130 build step 3b is built').optional(),
+  maxAttempts: z.number().int().min(1).max(3).optional(),
+  gate: z.strictObject({ expiryHours: z.number().int().min(1).max(168).optional() }).optional(),
+});
+
+const workflowsSchema = z.strictObject({ ticketToPr: z.strictObject({ plan: planSchema.optional() }).optional() });
+
 /** The name is printed by `validate`, so it also refuses the `sk-` key prefix and long unbroken runs the redactor lets through. */
 const KEY_LIKE_NAME = /^sk-|[A-Za-z0-9]{32,}/;
 
 export const DEFINITION_SCHEMA_VERSION = 1;
 
-/** One versioned file for what the factory runs. Every field maps onto an existing setting (see to-settings.ts). */
+/** One versioned file for what the factory runs. Every field maps onto an existing setting (see to-settings.ts), except `workflows`, which the gateway reads into the ticket-to-pr runtime (plan-section.ts). */
 export const factoryDefinitionSchema = z.strictObject({
   schemaVersion: z.literal(DEFINITION_SCHEMA_VERSION),
   name: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/, 'must be a plain id: 1 to 100 letters, digits, dots, dashes or underscores').refine((value) => notSecret(value) && !KEY_LIKE_NAME.test(value), SECRET_MESSAGE),
@@ -104,6 +116,7 @@ export const factoryDefinitionSchema = z.strictObject({
   automations: z.strictObject({ scans: scansSchema.optional(), selfImprove: z.enum(SELF_IMPROVE_MODES).optional() }).optional(),
   limits: limitsSchema.optional(),
   scorers: scorersSchema.optional(),
+  workflows: workflowsSchema.optional(),
 });
 
 export type FactoryDefinition = z.infer<typeof factoryDefinitionSchema>;

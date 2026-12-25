@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ageText, deliveredLine, isDelivered, jobsFromResponse, lastOutputText, nextStep, pausedLine, queueBadge, latestReview, reviewLine, settledTrail, trailOf, tryText, visibleJobs, type JobSummary } from './jobs';
+import { ageText, deliveredLine, isDelivered, jobsFromResponse, jobStateLabel, lastOutputText, nextStep, pausedLine, queueBadge, latestReview, reviewLine, settledTrail, trailOf, tryText, visibleJobs, type JobSummary } from './jobs';
 
 const JOB = { id: 'job-1', key: 'PROJ-1', source: 'jira-or-ado', summary: 'Add greet', state: 'failed', attempts: 1, recoveries: 0, createdAt: '2026-10-22T09:00:00.000Z', updatedAt: '2026-10-22T09:00:05.000Z', lastError: 'verify failed' };
 
@@ -221,5 +221,21 @@ describe('trailOf with reviews', () => {
     const trail = trailOf({ steps: [{ step: 'verify', state: 'passed', reviews: [PANEL_REJECT, PANEL_APPROVE] }] });
 
     expect(trail === undefined ? undefined : latestReview(trail)).toEqual(PANEL_APPROVE);
+  });
+});
+
+describe('a job whose plan waits at its gate', () => {
+  const AWAITING: JobSummary = { ...JOB, key: 'PROJ-9', state: 'done', lastError: undefined, result: 'waiting for a person to review the plan at gate ticket-to-pr:PROJ-9:abcd1234', awaitingReview: true };
+
+  it('should read as waiting for plan review when the gateway marks it awaiting review', () => {
+    expect(jobStateLabel(AWAITING)).toBe('Waiting for plan review');
+  });
+
+  it('should tell the person to approve or edit the plan when the gateway marks it awaiting review', () => {
+    expect(nextStep(AWAITING)).toBe('Open the gate named above. Approve the plan, or edit it and confirm. No code is written until then.');
+  });
+
+  it('should stay in view with the waiting jobs and out of the finished count when nothing is picked', () => {
+    expect([visibleJobs([AWAITING], { delivered: false, showFinished: false }), deliveredLine([AWAITING])]).toEqual([{ shown: [AWAITING], hiddenFinished: 0 }, undefined]);
   });
 });
