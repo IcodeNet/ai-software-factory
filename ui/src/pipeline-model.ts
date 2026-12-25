@@ -20,8 +20,10 @@ export interface PlanView {
 const PLAN_DEFAULTS = { maxAttempts: 1, maxRevisions: 1 };
 
 function hoursOf(plan: PlanView | null, rows: readonly SettingRow[]): number {
-  const fallback = Number.parseInt(valueOf(rowFor(rows, 'GATE_EXPIRY_HOURS')), 10);
-  return plan?.expiryHours ?? (Number.isFinite(fallback) && fallback > 0 ? fallback : 72);
+  // Read as the gateway reads it (a number, then a positive whole number), so "1e2" is 100 here as it is there.
+  const text = valueOf(rowFor(rows, 'GATE_EXPIRY_HOURS')).trim();
+  const fallback = text === '' ? Number.NaN : Number(text);
+  return plan?.expiryHours ?? (Number.isInteger(fallback) && fallback > 0 ? fallback : 72);
 }
 
 /**

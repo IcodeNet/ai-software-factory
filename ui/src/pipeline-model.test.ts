@@ -92,6 +92,10 @@ describe('the plan stage', () => {
     expect(stagesFrom([row('GATE_EXPIRY_HOURS', '72')], { maxAttempts: 1, maxRevisions: 1, expiryHours: null }).find((stage) => stage.id === 'plan')?.control).toMatchObject({ summary: 'on: at most 1 change request, gate expires after 72 hours' });
   });
 
+  it('should read GATE_EXPIRY_HOURS as the gateway does when the value is written as 1e2', () => {
+    expect(stagesFrom([row('GATE_EXPIRY_HOURS', '1e2')], { maxAttempts: 1, maxRevisions: 1, expiryHours: null }).find((stage) => stage.id === 'plan')?.control).toMatchObject({ summary: 'on: at most 1 change request, gate expires after 100 hours' });
+  });
+
   it('should copy the values in use when the stage is on', () => {
     expect(JSON.parse(planSnippet(ON))).toEqual({ workflows: { ticketToPr: { plan: { enabled: true, maxAttempts: 2, maxRevisions: 2, gate: { expiryHours: 48 } } } } });
   });
