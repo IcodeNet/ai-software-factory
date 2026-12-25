@@ -69,7 +69,7 @@ function PlanControl({ summary, snippet }: { summary: string; snippet: string })
       <button type="button" className="stage-plan-copy" onClick={copy}>
         {copied === 'copied' ? 'Copied' : 'Copy JSON snippet'}
       </button>
-      {copied === 'failed' && <span role="status">Copy was refused; select the block below.</span>}
+      <span role="status">{copied === 'copied' ? 'Copied to the clipboard.' : copied === 'failed' ? 'Copy was refused; select the block below.' : ''}</span>
       <details>
         <summary>Show the block for factory.json</summary>
         <pre className="stage-plan-snippet">{snippet}</pre>
@@ -81,6 +81,8 @@ function PlanControl({ summary, snippet }: { summary: string; snippet: string })
 export interface GateNodeData extends Record<string, unknown> {
   /** Plan gates waiting now; undefined when the inbox could not be read. */
   waiting: number | undefined;
+  /** The change request limit, said in words too, for readers who cannot see the dashed arrow. */
+  maxRevisions: number;
 }
 
 export type GateNodeType = Node<GateNodeData, 'gate'>;
@@ -92,7 +94,7 @@ export function GateFlowNode({ data }: NodeProps<GateNodeType>): ReactElement {
     <div className="stage stage-gate" aria-label="Plan gate">
       <Handle type="target" position={Position.Top} />
       <strong>Plan gate</strong>
-      <p className="stage-what">A person approves the plan, edits it and confirms, or asks for changes.</p>
+      <p className="stage-what">A person approves the plan, edits it and confirms, or asks for changes (at most {data.maxRevisions}).</p>
       <p className="stage-gate-count">{text}</p>
       <Handle type="source" position={Position.Bottom} />
     </div>

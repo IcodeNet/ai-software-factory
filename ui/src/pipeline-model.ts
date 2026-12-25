@@ -24,10 +24,15 @@ function hoursOf(plan: PlanView | null, rows: readonly SettingRow[]): number {
   return plan?.expiryHours ?? (Number.isFinite(fallback) && fallback > 0 ? fallback : 72);
 }
 
-/** The `workflows.ticketToPr.plan` block to paste into factory.json: the values in use, or the defaults switched on. */
-export function planSnippet(plan: PlanView | null, rows: readonly SettingRow[]): string {
+/**
+ * The `workflows.ticketToPr.plan` block to paste into factory.json: the values in use, or the defaults switched on.
+ * `gate` is written only when the file sets it: without it the gate keeps following GATE_EXPIRY_HOURS, which has no
+ * upper limit, while the file accepts 1 to 168 hours.
+ */
+export function planSnippet(plan: PlanView | null): string {
   const values = plan ?? PLAN_DEFAULTS;
-  const block = { workflows: { ticketToPr: { plan: { enabled: true, maxAttempts: values.maxAttempts, maxRevisions: values.maxRevisions, gate: { expiryHours: hoursOf(plan, rows) } } } } };
+  const gate = plan?.expiryHours == null ? {} : { gate: { expiryHours: plan.expiryHours } };
+  const block = { workflows: { ticketToPr: { plan: { enabled: true, maxAttempts: values.maxAttempts, maxRevisions: values.maxRevisions, ...gate } } } };
   return JSON.stringify(block, null, 2);
 }
 
@@ -78,7 +83,7 @@ function commandSummary(row: SettingRow | undefined): string {
 export function stagesFrom(rows: readonly SettingRow[], plan: PlanView | null = null): Stage[] {
   const risk = rowFor(rows, 'CHANGE_RISK_MODE');
   const improve = rowFor(rows, 'SELF_IMPROVE_MODE');
-  const planControl: StageControl = { kind: 'plan', on: plan !== null, summary: planSummary(plan, rows), snippet: planSnippet(plan, rows), maxRevisions: plan?.maxRevisions ?? 0 };
+  const planControl: StageControl = { kind: 'plan', on: plan !== null, summary: planSummary(plan, rows), snippet: planSnippet(plan), maxRevisions: plan?.maxRevisions ?? 0 };
   return [
     { id: 'triage', label: 'Triage', what: 'Decides if the ticket needs code and which model tier fits.', control: { kind: 'locked', reason: 'Every ticket is triaged.' } },
     { id: 'recall', label: 'Recall', what: 'Looks up lessons from earlier tickets.', control: { kind: 'locked', reason: 'Part of every run.' } },

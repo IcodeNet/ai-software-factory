@@ -546,8 +546,9 @@ async function main(): Promise<void> {
         await open.eval("location.hash='#/dashboard'");
         await open.eval("location.hash='#/pipeline'");
         await open.waitFor("document.querySelectorAll('.react-flow__node').length === 12", 15000);
-        await sleep(500);
-        const shown = await open.eval<{ summary: string; gate: string; loop: string; snippet: string }>("({summary: document.querySelector('.stage-plan-summary').innerText, gate: document.querySelector('.stage-gate .stage-gate-count').innerText, loop: [...document.querySelectorAll('.react-flow__edge-text')].map(e=>e.textContent).join('|'), snippet: document.querySelector('.stage-plan-snippet').textContent})");
+        // React Flow draws edges only once it has measured the nodes, and can hide a node while it measures it again, so text is read with textContent.
+        await open.waitFor("!!document.querySelector('.stage-gate .stage-gate-count') && document.querySelectorAll('.react-flow__edge-text').length > 0", 15000);
+        const shown = await open.eval<{ summary: string; gate: string; loop: string; snippet: string }>("({summary: document.querySelector('.stage-plan-summary').textContent, gate: document.querySelector('.stage-gate .stage-gate-count').textContent, loop: [...document.querySelectorAll('.react-flow__edge-text')].map(e=>e.textContent).join('|'), snippet: document.querySelector('.stage-plan-snippet').textContent})");
         await shoot('pipeline-plan-on');
         await open.setViewport(390, 800);
         await sleep(300);

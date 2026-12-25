@@ -98,7 +98,7 @@ button.link { background: transparent; border-color: transparent; color: var(--f
 ol.steps { padding-left: 1.2rem; color: var(--fx-muted); }
 .runs ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
 .flow { height: 20rem; }
-.react-flow { --xy-background-color: var(--fx-surface); --xy-node-color: var(--fx-foreground); --xy-edge-stroke: var(--fx-muted); --xy-controls-button-background-color: var(--fx-surface-raised); --xy-controls-button-color: var(--fx-foreground); --xy-controls-button-border-color: var(--fx-border); --xy-background-pattern-color: var(--fx-border); }
+.react-flow { --xy-background-color: var(--fx-surface); --xy-node-color: var(--fx-foreground); --xy-edge-stroke: var(--fx-muted); --xy-controls-button-background-color: var(--fx-surface-raised); --xy-controls-button-color: var(--fx-foreground); --xy-controls-button-border-color: var(--fx-border); --xy-background-pattern-color: var(--fx-border); --xy-edge-label-color: var(--fx-foreground); --xy-edge-label-background-color: var(--fx-surface-raised); }
 .react-flow__attribution { display: none; }
 .react-flow__controls-button { width: 1.625rem; height: 1.625rem; padding: 0; border-radius: 0; border: 0; border-bottom: 1px solid var(--fx-border); display: flex; align-items: center; justify-content: center; }
 .react-flow__controls-button svg { width: 0.8rem; height: 0.8rem; max-width: none; fill: currentColor; }
