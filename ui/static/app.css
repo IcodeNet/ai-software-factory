@@ -98,7 +98,7 @@ button.link { background: transparent; border-color: transparent; color: var(--f
 ol.steps { padding-left: 1.2rem; color: var(--fx-muted); }
 .runs ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
 .flow { height: 20rem; }
-.react-flow { --xy-background-color: var(--fx-surface); --xy-node-color: var(--fx-foreground); --xy-edge-stroke: var(--fx-muted); --xy-controls-button-background-color: var(--fx-surface-raised); --xy-controls-button-color: var(--fx-foreground); --xy-controls-button-border-color: var(--fx-border); --xy-background-pattern-color: var(--fx-border); }
+.react-flow { --xy-background-color: var(--fx-surface); --xy-node-color: var(--fx-foreground); --xy-edge-stroke: var(--fx-muted); --xy-controls-button-background-color: var(--fx-surface-raised); --xy-controls-button-color: var(--fx-foreground); --xy-controls-button-border-color: var(--fx-border); --xy-background-pattern-color: var(--fx-border); --xy-edge-label-color: var(--fx-foreground); --xy-edge-label-background-color: var(--fx-surface-raised); }
 .react-flow__attribution { display: none; }
 .react-flow__controls-button { width: 1.625rem; height: 1.625rem; padding: 0; border-radius: 0; border: 0; border-bottom: 1px solid var(--fx-border); display: flex; align-items: center; justify-content: center; }
 .react-flow__controls-button svg { width: 0.8rem; height: 0.8rem; max-width: none; fill: currentColor; }
@@ -190,6 +190,10 @@ dialog.fix-dialog form[method='dialog'] { margin-top: 1rem; text-align: right; }
 .stage-locked-text, .stage-locked { margin: 0.25rem 0 0; color: var(--fx-muted); font-size: 0.85em; }
 .stage-what { margin: 0.25rem 0; font-size: 0.85em; color: var(--fx-muted); }
 .stage-control { display: flex; align-items: center; gap: 0.5rem; margin: 0.4rem 0 0; }
+.stage-plan { flex-direction: column; align-items: flex-start; }
+.stage-plan-snippet { max-width: 205px; overflow-x: auto; font-size: 0.75em; }
+.stage-gate { border-style: dashed; }
+.stage-gate-count { margin: 0.25rem 0 0; font-weight: 600; }
 .stage-control select { flex: 1; min-width: 0; }
 
 .stage .stage-control { flex-wrap: nowrap; }

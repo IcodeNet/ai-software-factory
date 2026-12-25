@@ -95,6 +95,8 @@ export interface DefinitionView {
   problems: { message: string; fix: string }[];
   keys: string[];
   overridden: { key: string; by: 'shell' | 'file' }[];
+  /** The plan stage of ticket-to-pr as the definition switches it on (ADR 0130); null when it is off. */
+  plan: { maxAttempts: number; maxRevisions: number; expiryHours: number | null } | null;
 }
 
 export interface SettingsView {
@@ -131,10 +133,11 @@ function definitionView(layer: DefinitionLayer, shell: NodeJS.ProcessEnv): Defin
   if (layer.state === 'off') return null;
   if (layer.state === 'invalid') {
     const problems = definitionFindings(layer, shell).problems.map(({ message, fix }) => ({ message, fix }));
-    return { path: layer.file, valid: false, name: null, description: null, problems, keys: [], overridden: [] };
+    return { path: layer.file, valid: false, name: null, description: null, problems, keys: [], overridden: [], plan: null };
   }
   const overridden = layer.overridden.map((key) => ({ key, by: shell[key] !== undefined ? ('shell' as const) : ('file' as const) }));
-  return { path: layer.file, valid: true, name: layer.name, description: layer.description ?? null, problems: [], keys: layer.keys, overridden };
+  const plan = layer.plan === undefined ? null : { maxAttempts: layer.plan.maxAttempts, maxRevisions: layer.plan.maxRevisions, expiryHours: layer.plan.expiryHours ?? null };
+  return { path: layer.file, valid: true, name: layer.name, description: layer.description ?? null, problems: [], keys: layer.keys, overridden, plan };
 }
 
 /** The same picture `config show` gives, grouped for the page; a secret contributes only `isSet`. */
