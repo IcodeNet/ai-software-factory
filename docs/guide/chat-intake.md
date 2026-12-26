@@ -127,7 +127,7 @@ Anyone in the team where the webhook was created, in an allowed tenant, can star
 | `CHAT_REPLY_TOKEN` | not set | Secret. The bot token that posts the reply in the thread. |
 | `TICKET_WRITE_BACK` | `off` | `on` posts results back, in Slack threads and on trackers (not in Teams yet). |
 | `JOB_LEDGER_ENABLED` | `true` | Keeps the job list on disk. Must be `true` for slack and teams. |
-| `EVENTS_READ_TOKEN` | not set | Secret. Lets the monitor pages read results; Teams shows only "queued" without it. |
+| `EVENTS_READ_TOKEN` | not set | Secret. Lets the monitor pages show each ticket's result. Teams itself only ever says "queued", so for teams tickets the monitor pages are the only place the result shows. |
 | `DELIVERY_ID_TTL_MINUTES` | `0` (off) | Minutes to remember each message, so a resend is not run twice. Must be above 0 for slack and teams. |
 
 Technical records: ADR 0145 for Slack, linked as [`../decisions/0145-chat-intake-slack.md`](../decisions/0145-chat-intake-slack.md), and ADR 0146 for Teams, linked as [`../decisions/0146-chat-intake-teams-outgoing-webhook.md`](../decisions/0146-chat-intake-teams-outgoing-webhook.md).
