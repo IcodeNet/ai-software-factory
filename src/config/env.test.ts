@@ -362,6 +362,18 @@ describe('loadConfig intake durability settings', () => {
     expect(() => loadConfig({ ...BASE, IMPROVE_CLASSIFY_MAX_RUNS: '51' })).toThrow(/IMPROVE_CLASSIFY_MAX_RUNS/);
   });
 
+  it('should keep the model labels out of proposals when IMPROVE_CLASSIFY_OPEN_PR is unset', () => {
+    expect(loadConfig(BASE).IMPROVE_CLASSIFY_OPEN_PR).toBe(false);
+  });
+
+  it('should let the model labels count when IMPROVE_CLASSIFY_OPEN_PR is true', () => {
+    expect(loadConfig({ ...BASE, IMPROVE_CLASSIFY_OPEN_PR: 'true' }).IMPROVE_CLASSIFY_OPEN_PR).toBe(true);
+  });
+
+  it('should reject IMPROVE_CLASSIFY_OPEN_PR when it is not a yes or no', () => {
+    expect(() => loadConfig({ ...BASE, IMPROVE_CLASSIFY_OPEN_PR: 'maybe' })).toThrow(/IMPROVE_CLASSIFY_OPEN_PR/);
+  });
+
   it('should refuse IMPROVE_PROPOSE_OPEN_PR when the timer is on and VCS_PROVIDER is none', () => {
     expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_HOURS: '24', IMPROVE_PROPOSE_OPEN_PR: 'true', VCS_PROVIDER: 'none' })).toThrow(/VCS_PROVIDER must name a code host when IMPROVE_PROPOSE_OPEN_PR=true/);
   });

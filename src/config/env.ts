@@ -283,6 +283,8 @@ const improveTimerSchema = {
   IMPROVE_PROPOSE_OPEN_PR: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
   /** Most runs with no known cause (UNCLASSIFIED) one report sends to the model, one call each; 0 is off (ADR 0135, Amendment 3: part 2b). */
   IMPROVE_CLASSIFY_MAX_RUNS: z.coerce.number().int().min(0).max(50).default(0),
+  /** `true` lets the model's labels count towards a proposed change for a code with a rule, so a pull request may follow (ADR 0135, Amendment 4). */
+  IMPROVE_CLASSIFY_OPEN_PR: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
 };
 
 /** Agent idle limit and the heal loop's no-progress stop. Kept apart so other helpers can add blocks beside it. */

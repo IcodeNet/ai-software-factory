@@ -26,8 +26,11 @@ export interface WorkInProgress {
 }
 
 export interface ImproveTimerDeps {
-  /** The report; its `modelStep`, when present, runs after the notice is sent. */
-  run: (openPr: boolean) => Promise<ImproveResult>;
+  /**
+   * The report; its `modelStep`, when present, runs after the notice is sent. `stillIdle` is for a report whose model
+   * step runs before its pull request (IMPROVE_CLASSIFY_OPEN_PR): it reads the queue again, and false means skip.
+   */
+  run: (openPr: boolean, stillIdle: () => boolean) => Promise<ImproveResult>;
   notify: NotifyPort;
   logger: Logger;
   /** Read before a run that opens a pull request. It may throw when the state cannot be read; the run is then skipped. */
@@ -82,8 +85,10 @@ function proposalKey(data: ImproveData): string {
 /** Only factory-made values (setting names, numbers, fault codes, the pull request reference), as in the pull request body (ADR 0135). */
 function notice(data: ImproveData, key: string): Notification {
   const changes = data.proposal.changes.map((change) => {
-    const tickets = data.proposal.repeated.find((group) => group.code === change.cause)?.tickets ?? 0;
-    return `- ${change.label} (${change.field}): ${change.plain}, because ${change.cause} repeated on ${tickets} tickets.`;
+    const group = data.proposal.repeated.find((item) => item.code === change.cause);
+    const byModel = group?.runs.filter((run) => run.labelledBy === 'model').length ?? 0;
+    const marked = byModel === 0 ? '' : ` (${byModel} of the runs labelled by the model, not by the fixed rules)`;
+    return `- ${change.label} (${change.field}): ${change.plain}, because ${change.cause} repeated on ${group?.tickets ?? 0} tickets${marked}.`;
   });
   const next =
     data.pullRequest === undefined
@@ -100,16 +105,27 @@ function notice(data: ImproveData, key: string): Notification {
 
 /**
  * One run of the report. With `openPr` it first checks that no ticket or scan is queued or running, and skips the tick
- * when one is (ADR 0135, Amendment 2). It logs a one-line summary, and sends one notice for each new proposal: a proposal already
+ * when one is (ADR 0135, Amendment 2); a report whose model step runs first checks again after it (Amendment 4). It logs a one-line summary, and sends one notice for each new proposal: a proposal already
  * announced, or already waiting in an open pull request, is not sent again. A run still going when the next tick
  * comes is not overlapped. `idle` resolves when no run is going, so shutdown can wait for one to finish its clean-up.
  */
-export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveTimerDeps): { tick: () => Promise<void>; idle: () => Promise<void> } {
+export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveTimerDeps): { tick: () => Promise<void>; idle: () => Promise<void>; halt: () => void } {
   let running: Promise<void> | undefined;
   let lastAnnounced: string | undefined;
+  let halted = false;
+  // A model step before the pull request can outlast the shutdown wait, so a stopping gateway opens no worktree after it.
+  const stillIdle = (): boolean => {
+    if (!halted) return queueIsIdle(deps);
+    deps.logger.info('timed improvement report skipped before the pull request: the gateway is shutting down');
+    return false;
+  };
   const runOnce = async (): Promise<void> => {
     if (settings.openPr && !queueIsIdle(deps)) return;
-    const result = await deps.run(settings.openPr);
+    const result = await deps.run(settings.openPr, stillIdle);
+    if (result.skipped === 'busy') {
+      if (result.modelStep !== undefined) logModelStep(await result.modelStep(), deps.logger);
+      return;
+    }
     await report(result);
     // After the notice: the step can take minutes, and a shutdown in that time must not lose the notice.
     if (result.modelStep !== undefined) logModelStep(await result.modelStep(), deps.logger);
@@ -145,6 +161,9 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
       return running;
     },
     idle: () => running?.catch(() => undefined) ?? Promise.resolve(),
+    halt: () => {
+      halted = true;
+    },
   };
 }
 
@@ -154,11 +173,12 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
  * resolves once a run in progress has finished, so a pull request's worktree is removed before the process exits.
  */
 export function startImproveTimer(settings: ImproveTimerSettings, deps: ImproveTimerDeps): { stop: () => Promise<void> } {
-  const { tick, idle } = createImproveTick(settings, deps);
+  const { tick, idle, halt } = createImproveTick(settings, deps);
   const stopTimer = startPurgeTimer(settings.hours, tick, deps.logger, 'timed improvement report failed');
   return {
     stop: () => {
       stopTimer();
+      halt();
       return idle();
     },
   };

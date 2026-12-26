@@ -93,12 +93,12 @@ describe('createImproveTick', () => {
 
   it('should pass openPr and name the pull request in the notice when the setting opens one', async () => {
     const notify = fakeNotify();
-    const run = vi.fn(() => Promise.resolve(report({ pullRequest: 'https://example.test/acme/widgets/pull/7' })));
+    const run = vi.fn((_openPr: boolean) => Promise.resolve(report({ pullRequest: 'https://example.test/acme/widgets/pull/7' })));
     const { tick } = createImproveTick({ hours: 24, openPr: true }, { run, notify, logger: makeMockLogger(), workInProgress: idle });
 
     await tick();
 
-    expect(run).toHaveBeenCalledWith(true);
+    expect(run.mock.calls.map((call) => call[0])).toEqual([true]);
     expect(notify.send).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('Opened pull request https://example.test/acme/widgets/pull/7 for review. It changes only the definition file and is never merged by the factory.') as unknown }));
   });
 
@@ -142,13 +142,13 @@ describe('createImproveTick', () => {
 
 describe('createImproveTick queue-idle guard', () => {
   it('should open the pull request when no ticket or scan is queued or running', async () => {
-    const run = vi.fn(() => Promise.resolve(report({ pullRequest: '42' })));
+    const run = vi.fn((_openPr: boolean) => Promise.resolve(report({ pullRequest: '42' })));
     const workInProgress = vi.fn(idle);
     const { tick } = createImproveTick({ hours: 24, openPr: true }, { run, notify: fakeNotify(), logger: makeMockLogger(), workInProgress });
 
     await tick();
 
-    expect([workInProgress.mock.calls.length, run.mock.calls]).toEqual([1, [[true]]]);
+    expect([workInProgress.mock.calls.length, run.mock.calls.map((call) => call[0])]).toEqual([1, [true]]);
   });
 
   it('should skip the tick with a log line and try again next tick when a ticket is queued or running', async () => {
@@ -192,14 +192,14 @@ describe('createImproveTick queue-idle guard', () => {
   });
 
   it('should run as before without reading the queue when the open-PR setting is off', async () => {
-    const run = vi.fn(() => Promise.resolve(report()));
+    const run = vi.fn((_openPr: boolean) => Promise.resolve(report()));
     const notify = fakeNotify();
     const workInProgress = vi.fn(() => BUSY);
     const { tick } = createImproveTick({ hours: 24, openPr: false }, { run, notify, logger: makeMockLogger(), workInProgress });
 
     await tick();
 
-    expect([workInProgress.mock.calls.length, run.mock.calls, notify.send.mock.calls.length]).toEqual([0, [[false]], 1]);
+    expect([workInProgress.mock.calls.length, run.mock.calls.map((call) => call[0]), notify.send.mock.calls.length]).toEqual([0, [false], 1]);
   });
 });
 
@@ -343,3 +343,73 @@ describe('createImproveTick model step', () => {
   });
 });
 
+
+describe('createImproveTick re-check after a model step that runs first (ADR 0135, Amendment 4)', () => {
+  const runThatAsks = (stillIdle: () => boolean) => Promise.resolve(stillIdle() ? report({ pullRequest: '42' }) : { ...report(), skipped: 'busy' as const, modelStep: () => Promise.resolve(SUGGESTIONS) });
+
+  it('should read the queue again and skip with the log line when tickets started during the model step', async () => {
+    const states = [IDLE, BUSY];
+    const workInProgress = vi.fn(() => states.shift() ?? IDLE);
+    const notify = fakeNotify();
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: (_openPr, stillIdle) => runThatAsks(stillIdle), notify, logger, workInProgress });
+
+    await tick();
+
+    expect({ reads: workInProgress.mock.calls.length, notices: notify.send.mock.calls.length, logged: info.mock.calls.map((call) => call[1]) }).toEqual({
+      reads: 2,
+      notices: 0,
+      logged: ['timed improvement report skipped: tickets or a scan are queued or running; trying again next tick', 'timed improvement report model suggestions'],
+    });
+  });
+
+  it('should open the pull request and send the notice when the queue is still idle after the model step', async () => {
+    const workInProgress = vi.fn(idle);
+    const notify = fakeNotify();
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: (_openPr, stillIdle) => runThatAsks(stillIdle), notify, logger: makeMockLogger(), workInProgress });
+
+    await tick();
+
+    expect({ reads: workInProgress.mock.calls.length, notices: notify.send.mock.calls.length }).toEqual({ reads: 2, notices: 1 });
+  });
+
+  it('should say the runs were labelled by the model in the notice when some of the evidence came from it', async () => {
+    const notify = fakeNotify();
+    const base = report();
+    const group = { code: 'AGENT_TIMED_OUT', meaning: 'Run it again.', tickets: 3, runs: [{ jobId: 'job-1', ticket: 'acme-1', state: 'quarantined' as const, at: '2026-12-01T10:00:00.000Z' }, { jobId: 'job-2', ticket: 'acme-2', state: 'failed' as const, at: '2026-12-02T10:00:00.000Z', labelledBy: 'model' as const }] };
+    const result = { ...base, data: { ...base.data, proposal: { ...base.data.proposal, repeated: [group] } } };
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve(result), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+
+    expect(notify.send).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('- agent time limit (agents.timeoutMs): 15 minutes to 30 minutes, because AGENT_TIMED_OUT repeated on 3 tickets (1 of the runs labelled by the model, not by the fixed rules).') as unknown }));
+  });
+});
+
+describe('startImproveTimer shutdown during a model step that runs first', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('should open no pull request and not read the queue again when the gateway stops during the model step', async () => {
+    vi.useFakeTimers();
+    let finishStep: () => void = () => undefined;
+    const answers: boolean[] = [];
+    const run = (_openPr: boolean, stillIdle: () => boolean) => new Promise<void>((resolve) => (finishStep = resolve)).then(() => {
+      answers.push(stillIdle());
+      return { ...report(), skipped: 'busy' as const };
+    });
+    const workInProgress = vi.fn(idle);
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const timer = startImproveTimer({ hours: 1, openPr: true }, { run, notify: fakeNotify(), logger, workInProgress });
+    await vi.advanceTimersByTimeAsync(HOUR_MS);
+
+    const stopping = timer.stop();
+    finishStep();
+    await stopping;
+
+    expect({ answers, reads: workInProgress.mock.calls.length, logged: info.mock.calls.map((call) => call[0]) }).toEqual({ answers: [false], reads: 1, logged: ['timed improvement report skipped before the pull request: the gateway is shutting down'] });
+  });
+});

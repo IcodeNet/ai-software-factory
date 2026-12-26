@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 import { ConfigError, FACTORY_CHECKOUT_PATH, loadConfig, type Config } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
 import { buildModels } from '../../adapters/registry';
-import { CLASSIFY_TOTAL_MS, classifyUnclassified, type ModelClassification } from '../../improve/classify';
+import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type LabelCache, type ModelClassification } from '../../improve/classify';
 import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
 import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, type ProposalVcs } from '../../improve/open-pr';
-import { buildProposal, MIN_REPEATS, type Proposal } from '../../improve/propose';
+import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
 import { createLogger } from '../../logging/logger';
 import type { TieredModels } from '../../ports/model';
@@ -33,6 +34,8 @@ export interface ImproveData {
   alreadyProposed?: boolean;
   /** Present only when IMPROVE_CLASSIFY_MAX_RUNS is above 0: the model's labels for runs with no known cause. */
   modelClassification?: ModelClassification;
+  /** Present only with IMPROVE_CLASSIFY_OPEN_PR=true and a model step that ran: labels for a code with a rule counted towards the proposal. */
+  modelLabelsCounted?: true;
 }
 
 export interface ImproveDeps {
@@ -71,16 +74,38 @@ export interface ImproveOptions {
   spendReached?: () => boolean;
   /** Return the model step as `modelStep` instead of running it, so the timer can send its notice first. */
   deferModelStep?: boolean;
+  /** Asked after a model step that ran before the proposal, just before the pull request; false skips the pull request (ADR 0135, Amendment 4). */
+  stillIdle?: () => boolean;
+  /** The timer's answers from earlier runs, by job id; used only with IMPROVE_CLASSIFY_OPEN_PR, so a run is not paid for on every tick. */
+  labelCache?: LabelCache;
 }
 
-/** The report, and with `deferModelStep` the model step still to run. */
-export type ImproveResult = CommandResult<ImproveData> & { modelStep?: () => Promise<ModelStepResult> };
+/**
+ * The report, and with `deferModelStep` the model step still to run (with IMPROVE_CLASSIFY_OPEN_PR=true it has run
+ * already, and `modelStep` gives its result). `skipped` is set when `stillIdle` said no, so no pull request was opened.
+ */
+export type ImproveResult = CommandResult<ImproveData> & { modelStep?: () => Promise<ModelStepResult>; skipped?: 'busy' };
+
+/** IMPROVE_CLASSIFY_OPEN_PR as set; a value that is not a yes or no counts as off here, and the model step then notes it. */
+function countsModelLabels(env: Record<string, string | undefined>): boolean {
+  const parsed = z.stringbool().safeParse(env.IMPROVE_CLASSIFY_OPEN_PR?.trim() ?? '');
+  return parsed.success && parsed.data;
+}
+
+const STEP_FAILED_NOTE = 'the model step (IMPROVE_CLASSIFY_MAX_RUNS) failed, so none of its labels count towards a change (IMPROVE_CLASSIFY_OPEN_PR)';
+
+/** The step's note and labels added to the report's data; nothing is added when the step did nothing. */
+function withStep(data: ImproveData, step: ModelStepResult, counted: boolean): ImproveData {
+  if (step.classification === undefined && step.note === undefined) return data;
+  const notes = step.note === undefined ? data.notes : [...data.notes, step.note];
+  return { ...data, notes, ...(step.classification === undefined ? {} : { modelClassification: step.classification, ...(counted ? { modelLabelsCounted: true as const } : {}) }) };
+}
 
 /**
  * The optional model step (ADR 0135, part 2b). Unset or 0 does nothing at all, so the report is exactly as before. It
  * never blocks the report: settings it cannot use give one note, and a model failure leaves runs unclassified.
  */
-async function modelStep(env: Record<string, string | undefined>, jobs: readonly FailedJob[], options: ImproveOptions, deps: ImproveDeps): Promise<ModelStepResult> {
+async function modelStep(env: Record<string, string | undefined>, jobs: readonly FailedJob[], options: ImproveOptions, deps: ImproveDeps, counting: boolean): Promise<ModelStepResult> {
   const raw = env.IMPROVE_CLASSIFY_MAX_RUNS?.trim();
   if (raw === undefined || raw === '' || raw === '0') return {};
   let config: Config;
@@ -98,7 +123,7 @@ async function modelStep(env: Record<string, string | undefined>, jobs: readonly
   } catch (error) {
     return { note: `the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the model could not be set up: ${error instanceof Error ? error.message : 'unknown error'}` };
   }
-  return { classification: await classifyUnclassified(jobs, chosen, config.IMPROVE_CLASSIFY_MAX_RUNS) };
+  return { classification: await classifyUnclassified(jobs, chosen, config.IMPROVE_CLASSIFY_MAX_RUNS, {}, counting ? options.labelCache : undefined) };
 }
 
 function parseDays(value: string | undefined): number {
@@ -140,23 +165,32 @@ export async function improveProposeCommand(context: CliContext, options: Improv
   const definition = loaded?.ok === true ? loaded.definition : undefined;
   // The shell and the settings file without the definition: a value set there wins, so factory.json is not the place to change it.
   const local = effectiveEnv(readEnvFile(context.envFile), context.env);
-  const proposal = buildProposal(evidence.jobs, evidence.lessons, definition, { AGENT_TIMEOUT_MS: local.AGENT_TIMEOUT_MS });
-  const data: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes: evidence.notes, proposal };
+  const track = options.trackCost ?? ((work) => work());
+  const counting = countsModelLabels(env);
+  const runStep = () => track(() => modelStep(env, evidence.jobs, options, deps, counting));
+  // With IMPROVE_CLASSIFY_OPEN_PR the labels can shape the proposal, so the step runs first; a throw counts as a failed step, never as labels.
+  const early = counting ? await runStep().catch((): ModelStepResult => ({ note: STEP_FAILED_NOTE })) : undefined;
+  const proposal = buildProposal(evidence.jobs, evidence.lessons, definition, { AGENT_TIMEOUT_MS: local.AGENT_TIMEOUT_MS }, labelsForProposal(early?.classification, evidence.jobs));
+  const report: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes: evidence.notes, proposal };
+  const data = early === undefined ? report : withStep(report, early, true);
   const validateFix = `${CLI} definition validate --file ${shellQuote(definitionFile ?? DEFAULT_DEFINITION_FILE)}`;
   const problems: Problem[] = [
     ...(fileProblem === undefined ? [] : [fileProblem]),
     ...(loaded?.ok === false ? [{ message: `${definitionFile ?? ''} is not a valid factory definition: ${loaded.problems.join('; ')}`, fix: validateFix }] : []),
     ...proposal.problems.map((message) => ({ message: `the proposed definition would not be valid: ${message}`, fix: validateFix })),
   ];
-  const result: CommandResult<ImproveData> = problems.length > 0 || !options.openPr ? { command: 'improve propose', exitCode: problems.length > 0 ? 1 : 0, data, problems } : await openPr(context, data, deps);
+  const asked = problems.length === 0 && options.openPr;
+  if (early !== undefined) {
+    const done = () => Promise.resolve(early);
+    // The step took up to CLASSIFY_TOTAL_MS, so the timer's idle check from before it is stale; it is asked again here.
+    if (asked && proposal.changes.length > 0 && options.stillIdle?.() === false) return { command: 'improve propose', exitCode: 0, data, problems: [], skipped: 'busy', ...(options.deferModelStep === true ? { modelStep: done } : {}) };
+    const result: CommandResult<ImproveData> = asked ? await openPr(context, data, deps) : { command: 'improve propose', exitCode: problems.length > 0 ? 1 : 0, data, problems };
+    return options.deferModelStep === true ? { ...result, modelStep: done } : result;
+  }
+  const result: CommandResult<ImproveData> = asked ? await openPr(context, data, deps) : { command: 'improve propose', exitCode: problems.length > 0 ? 1 : 0, data, problems };
   // After the pull request, never before: the step can take minutes, which would make the timer's idle check stale, and its labels are never in the pull request.
-  const track = options.trackCost ?? ((work) => work());
-  const runStep = () => track(() => modelStep(env, evidence.jobs, options, deps));
   if (options.deferModelStep === true) return { ...result, modelStep: runStep };
-  const step = await runStep();
-  if (step.classification === undefined && step.note === undefined) return result;
-  const notes = step.note === undefined ? result.data.notes : [...result.data.notes, step.note];
-  return { ...result, data: { ...result.data, notes, ...(step.classification === undefined ? {} : { modelClassification: step.classification }) } };
+  return { ...result, data: withStep(result.data, await runStep(), false) };
 }
 
 async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
@@ -166,8 +200,8 @@ async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps)
   if (data.proposal.changes.length === 0) return { command: 'improve propose', exitCode: 0, data, problems: [], notes: [{ message: 'no change to propose, so no pull request was opened', fix: 'nothing to do' }] };
   let config: Config;
   try {
-    // The model step's cap is checked by the step itself, and a bad value there only skips the step; it must not stop the pull request.
-    config = loadConfig({ ...contextEnv(context), IMPROVE_CLASSIFY_MAX_RUNS: undefined });
+    // The model step's settings are checked by the step itself, and a bad value there only skips the step; it must not stop the pull request.
+    config = loadConfig({ ...contextEnv(context), IMPROVE_CLASSIFY_MAX_RUNS: undefined, IMPROVE_CLASSIFY_OPEN_PR: undefined });
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
     return failed({ message: error.issues.join('; '), fix: `${CLI} config check` });
@@ -215,12 +249,22 @@ function prTitle(proposal: Proposal): string {
   return `Factory improvement: ${proposal.changes.map((change) => `${change.label} ${change.plain}`).join(', ')}`;
 }
 
+/** What a reader is told about a run the model labelled; the same words in the report, the pull request and the notice. */
+const BY_MODEL = 'labelled by the model, not by the fixed rules';
+
+/** `, labelled by the model, not by the fixed rules` on a run the model sorted (ADR 0135, Amendment 4); nothing on any other. */
+function byModelMark(run: EvidenceRun): string {
+  return run.labelledBy === 'model' ? `, ${BY_MODEL}` : '';
+}
+
 /** Only factory-made values (fault codes and their fixed meaning, job ids, branch-safe ticket ids): run reasons can quote a ticket, so they are never copied here (ADR 0135). */
 export function prBody(data: ImproveData, relativeFile: string): string {
   const changes = data.proposal.changes.map((change) => `- ${change.label} (\`${change.field}\`): ${change.from} to ${change.to}, that is ${change.plain}, because of ${change.cause} (explained under Evidence). ${change.why}.`);
-  const evidence = data.proposal.repeated
-    .filter((group) => data.proposal.changes.some((change) => change.cause === group.code))
-    .flatMap((group) => [`### ${group.code} on ${group.tickets} tickets`, '', `What it means: ${group.meaning}`, '', ...group.runs.map((run) => `- job \`${run.jobId}\`, ticket \`${run.ticket}\`, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, work kept on \`${run.branch}\``}`), '']);
+  const groups = data.proposal.repeated.filter((group) => data.proposal.changes.some((change) => change.cause === group.code));
+  const evidence = groups.flatMap((group) => [`### ${group.code} on ${group.tickets} tickets`, '', `What it means: ${group.meaning}`, '', ...group.runs.map((run) => `- job \`${run.jobId}\`, ticket \`${run.ticket}\`, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, work kept on \`${run.branch}\``}${byModelMark(run)}`), '']);
+  const byModel = groups.some((group) => group.runs.some((run) => run.labelledBy === 'model'))
+    ? [`A line marked "${BY_MODEL}" is a run the fixed rules could not explain (fault code \`UNCLASSIFIED\`) that a model sorted into this cause, because \`IMPROVE_CLASSIFY_OPEN_PR\` is on. The model read the run's own error text, so check those runs first. A ticket counts once, however many of its runs are listed.`, '']
+    : [];
   return [
     `The factory read its failed and held runs from ${data.window.from} to ${data.window.to} and found causes that repeated on ${MIN_REPEATS} or more tickets. This pull request changes only \`${relativeFile}\`, the factory definition. Nothing merges by itself: a person reviews it.`,
     '',
@@ -232,6 +276,7 @@ export function prBody(data: ImproveData, relativeFile: string): string {
     '',
     'A job id is the job ledger row (see the Dashboard or `GET /jobs`); a ticket id is shown in its branch-safe form.',
     '',
+    ...byModel,
     ...evidence,
     `Opened by \`${CLI} improve propose --open-pr\`. See ADR 0135 in the factory's docs/decisions.`,
   ].join('\n');
@@ -246,7 +291,7 @@ export function formatImprove(data: ImproveData): string {
     const change = proposal.changes.find((item) => item.cause === group.code);
     const outside = proposal.localAdvice.find((item) => item.cause === group.code);
     lines.push(`  ${group.code} on ${group.tickets} tickets. What it means: ${group.meaning}`);
-    lines.push(...group.runs.map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
+    lines.push(...group.runs.map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}${byModelMark(run)}`));
     lines.push(change === undefined ? `    proposed change: none; ${outside === undefined ? 'this cause needs a person to decide (see "What it means")' : `the setting is outside factory.json. ${outside.advice}`}` : `    proposed change: ${change.label} (${change.field}) from ${change.from} to ${change.to}, that is ${change.plain}. ${change.why}`);
   }
   if (proposal.rare.length > 0) lines.push(`Seen on fewer than ${MIN_REPEATS} tickets (not acted on): ${proposal.rare.map((item) => `${item.code} (${item.tickets})`).join(', ')}`);
@@ -254,20 +299,24 @@ export function formatImprove(data: ImproveData): string {
     lines.push('Lessons whose runs were held more often than helped (lessons are not in factory.json; read or reset them in the lesson store):');
     lines.push(...proposal.lessons.map((lesson) => `  lesson ${lesson.id} (${lesson.category}): ${lesson.status}, helped ${lesson.helped}, missed ${lesson.missed}`));
   }
-  if (data.modelClassification !== undefined) lines.push(...formatModelClassification(data.modelClassification));
+  if (data.modelClassification !== undefined) lines.push(...formatModelClassification(data.modelClassification, data.modelLabelsCounted === true));
   if (data.pullRequest !== undefined) lines.push(data.alreadyProposed === true ? `Already proposed: this change is waiting for review in ${pullRequestName(data.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.pullRequest)}`);
   else if (proposal.changes.length > 0 && data.dryRun) lines.push(data.definitionFile === undefined ? 'No factory.json was found, so the change cannot be written; set FACTORY_DEFINITION to the definition file.' : `To open this as a pull request against ${data.definitionFile}: ${CLI} improve propose --open-pr`);
   return lines.join('\n');
 }
 
 /** Only factory-made values: fault codes with their fixed meaning and the evidence ids; never the run text the model read. */
-function formatModelClassification(result: ModelClassification): string[] {
-  const lines = [`Runs with no known cause (UNCLASSIFIED) sent to the model: ${result.sent} of ${result.unclassified} (IMPROVE_CLASSIFY_MAX_RUNS, the most sent per report, is ${result.maxRuns}). The model's labels are suggestions for a person; they never change factory.json.`];
+function formatModelClassification(result: ModelClassification, counted: boolean): string[] {
+  const use = counted
+    ? `With IMPROVE_CLASSIFY_OPEN_PR on, a label counts towards a proposed change only for a cause the rule table has a change for (${RULE_CODES.join(', ')}) and on ${MIN_REPEATS} or more different tickets; every other label is a suggestion for a person.`
+    : "The model's labels are suggestions for a person; they never change factory.json.";
+  const lines = [`Runs with no known cause (UNCLASSIFIED) sent to the model: ${result.sent} of ${result.unclassified} (IMPROVE_CLASSIFY_MAX_RUNS, the most sent per report, is ${result.maxRuns}). ${use}`];
   for (const group of result.groups) {
     lines.push(`  the model suggests ${group.code} on ${group.tickets} ${group.tickets === 1 ? 'ticket' : 'tickets'}. What it means: ${group.meaning}`);
     lines.push(...group.runs.map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
   }
-  if (result.stoppedAtTimeLimit) lines.push(`  stopped at the time limit for the whole step (${CLASSIFY_TOTAL_MS / 60_000} minutes); runs not yet sent stay unclassified`);
+  if (result.stoppedAtTimeLimit) lines.push(`  stopped at the time limit for the whole step (${CLASSIFY_TOTAL_MS / 60_000} minutes); runs not yet sent stay unclassified${counted ? ', and none of the labels above count towards a change' : ''}`);
+  if (result.reused !== undefined && result.reused > 0) lines.push(`  answers reused from earlier timed runs, not sent again: ${result.reused}`);
   if (result.left > 0) lines.push(`  left unclassified: ${result.left} (the model failed, timed out, or answered with a code not on the list)`);
   return lines;
 }

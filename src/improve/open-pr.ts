@@ -93,7 +93,12 @@ export async function openProposalPr(input: { relativeFile: string; proposal: Pr
     const current = parseDefinition(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
     if (!current.ok) throw new Error(`${input.relativeFile} on the base branch is not a valid definition: ${current.problems.join('; ')}`);
     const next = { ...current.definition };
-    for (const change of input.proposal.changes) setField(next, change.field, change.to);
+    for (const change of input.proposal.changes) {
+      // The value is written as a number, not a step, so a base copy that moved since the report was read must not be overwritten.
+      const base = getField(next, change.field);
+      if (base !== undefined && base !== change.from) throw new Error(`${input.relativeFile} on the base branch has ${change.field} ${String(base)}, not the ${change.from} this proposal started from; run the report again`);
+      setField(next, change.field, change.to);
+    }
     const checked = parseDefinition(JSON.stringify(next));
     if (!checked.ok) throw new Error(`the proposed definition is not valid: ${checked.problems.join('; ')}`);
     fs.writeFileSync(file, `${JSON.stringify(checked.definition, null, 2)}\n`);
@@ -107,6 +112,13 @@ export async function openProposalPr(input: { relativeFile: string; proposal: Pr
     // The branch is on the remote now (or was never pushed); a local copy would only pile up.
     await vcs.deleteLocalBranch(branch).catch(() => undefined);
   }
+}
+
+/** One dotted field's value, such as `agents.timeoutMs`, or undefined when the section or the key is not there. */
+function getField(target: Record<string, unknown>, field: string): unknown {
+  const [section, key] = field.split('.');
+  const current = section === undefined ? undefined : target[section];
+  return typeof current === 'object' && current !== null && key !== undefined ? (current as Record<string, unknown>)[key] : undefined;
 }
 
 /** Sets one dotted field, such as `agents.timeoutMs`, creating the section when the base file has none. */

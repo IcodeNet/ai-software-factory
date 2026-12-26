@@ -54,6 +54,7 @@ import { improveProposeCommand } from '../cli/commands/improve';
 import { resolveEnvFilePath } from '../cli/env-file';
 import { buildNotifyAdapter } from '../adapters/notify';
 import { openLedgerJobs, startImproveTimer } from '../improve/timer';
+import type { LabelCache } from '../improve/classify';
 import { scoringFor } from '../scorers/sink';
 
 /** Builds every dependency from config. Shared by the server and the offline sample run. */
@@ -235,11 +236,19 @@ function main(): void {
   // With the stage off no plan gate exists, so no sweep starts and the timers are as before.
   const stopPlanExpiry = planLedger === undefined ? () => undefined : startPlanExpirySweep(edges.gates, logger);
   scans.start();
+  // Kept across ticks so a run the model already answered is not paid for again; used only with IMPROVE_CLASSIFY_OPEN_PR (ADR 0135, Amendment 4).
+  const improveLabels: LabelCache = new Map();
+  // shuttingDown flips before the queue drains, long before improve.stop(), so the pull request check reads it too.
+  const improveStillIdle = (stillIdle: () => boolean): boolean => {
+    if (!shuttingDown) return stillIdle();
+    logger.info('timed improvement report skipped before the pull request: the gateway is shutting down');
+    return false;
+  };
   const improve = startImproveTimer(
     { hours: config.IMPROVE_PROPOSE_HOURS, openPr: config.IMPROVE_PROPOSE_OPEN_PR },
     {
       // The gateway's own database, as it opened it; its connections keep the WAL side files in place, so no copy is made (ADR 0135, Amendment 1).
-      run: (openPr) => improveProposeCommand({ cwd: process.cwd(), env: settingsWithoutDefinition, envFile: resolveEnvFilePath(undefined, settingsWithoutDefinition, process.cwd()) }, { openPr, database: path.resolve(config.SQLITE_DB_PATH), models, trackCost: (work) => cost.trackRun('factory-improve', work), spendReached: () => cost.spend()?.reached === true, deferModelStep: true }),
+      run: (openPr, stillIdle) => improveProposeCommand({ cwd: process.cwd(), env: settingsWithoutDefinition, envFile: resolveEnvFilePath(undefined, settingsWithoutDefinition, process.cwd()) }, { openPr, database: path.resolve(config.SQLITE_DB_PATH), models, trackCost: (work) => cost.trackRun('factory-improve', work), spendReached: () => cost.spend()?.reached === true, deferModelStep: true, stillIdle: () => improveStillIdle(stillIdle), labelCache: improveLabels }),
       notify: buildNotifyAdapter(config),
       logger,
       // Read only before a run that opens a pull request; a ledger read that throws skips that run (ADR 0135, Amendment 2).

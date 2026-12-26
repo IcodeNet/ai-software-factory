@@ -17,6 +17,8 @@ export interface EvidenceRun {
   state: FailedJob['state'];
   at: string;
   branch?: string;
+  /** Set only on a run the fixed rules left UNCLASSIFIED and the model sorted into this group (ADR 0135, Amendment 4). */
+  labelledBy?: 'model';
 }
 
 export interface FailureGroup {
@@ -64,9 +66,16 @@ export function faultCodeOf(job: FailedJob): string {
   return classifyStop('failed', job.lastError ?? job.result ?? '').code;
 }
 
-function evidenceRun(job: FailedJob): EvidenceRun {
+function evidenceRun(job: FailedJob, byModel: boolean): EvidenceRun {
   const branch = job.result === undefined ? undefined : KEPT_BRANCH.exec(job.result)?.[1];
-  return { jobId: job.id, ticket: ticketSlug(job.key), state: job.state, at: job.createdAt, ...(branch === undefined ? {} : { branch }) };
+  return { jobId: job.id, ticket: ticketSlug(job.key), state: job.state, at: job.createdAt, ...(branch === undefined ? {} : { branch }), ...(byModel ? { labelledBy: 'model' as const } : {}) };
+}
+
+/** A run with the code it is grouped under; `byModel` marks a label the model gave, not the fixed rules. */
+export interface LabelledJob {
+  job: FailedJob;
+  code: string;
+  byModel?: boolean;
 }
 
 /** Deterministic: the same rows always give the same groups, most tickets first, then by code. */
@@ -75,11 +84,12 @@ export function groupFailures(jobs: readonly FailedJob[]): FailureGroup[] {
 }
 
 /** Groups runs that already carry a code, as groupFailures does; the model's labels (`classify.ts`) are grouped the same way. */
-export function groupJobs(labelled: ReadonlyArray<{ job: FailedJob; code: string }>): FailureGroup[] {
+export function groupJobs(labelled: readonly LabelledJob[]): FailureGroup[] {
   const groups = new Map<string, { runs: EvidenceRun[]; keys: Set<string> }>();
-  for (const { job, code } of labelled) {
+  // Tickets are counted by key across both kinds of label, so a ticket under the rules' code and the model's counts once.
+  for (const { job, code, byModel } of labelled) {
     const group = groups.get(code) ?? { runs: [], keys: new Set<string>() };
-    group.runs.push(evidenceRun(job));
+    group.runs.push(evidenceRun(job, byModel === true));
     group.keys.add(job.key);
     groups.set(code, group);
   }
@@ -118,9 +128,17 @@ const RULES: Record<string, Rule> = {
   },
 };
 
-/** Pure: groups the failures, keeps the repeated ones and proposes the changes the rules allow, checked against the schema. */
-export function buildProposal(jobs: readonly FailedJob[], lessons: readonly LessonOutcome[], definition: FactoryDefinition | undefined, local: LocalSettings = {}): Proposal {
-  const groups = groupFailures(jobs);
+/** The fault codes the rule table has a change for; only these can turn a model's label into a proposed change. */
+export const RULE_CODES: readonly string[] = Object.keys(RULES);
+
+/**
+ * Pure: groups the failures, keeps the repeated ones and proposes the changes the rules allow, checked against the
+ * schema. `modelLabels` (ADR 0135, Amendment 4) adds the model's labels for a code with a rule to that code's group,
+ * marked as the model's; a label for any other code is dropped here and stays a suggestion in the report.
+ */
+export function buildProposal(jobs: readonly FailedJob[], lessons: readonly LessonOutcome[], definition: FactoryDefinition | undefined, local: LocalSettings = {}, modelLabels: ReadonlyArray<{ job: FailedJob; code: string }> = []): Proposal {
+  const counted = modelLabels.filter((label) => RULE_CODES.includes(label.code)).map((label) => ({ ...label, byModel: true }));
+  const groups = counted.length === 0 ? groupFailures(jobs) : groupJobs([...jobs.map((job) => ({ job, code: faultCodeOf(job) })), ...counted]);
   const repeated = groups.filter((group) => group.tickets >= MIN_REPEATS);
   const rare = groups.filter((group) => group.tickets < MIN_REPEATS).map(({ code, tickets }) => ({ code, tickets }));
   const changes: DefinitionChange[] = [];
