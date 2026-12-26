@@ -65,14 +65,19 @@ By default the model's labels are only suggestions. You can let them count as ev
 
 Set `IMPROVE_CLASSIFY_OPEN_PR=false` (the default) to turn it off. The report is then exactly as it was before.
 
-## Agents' instructions and workflows (planned, not working yet)
+## Lessons for the agents' instructions (optional)
 
-A later version will let the report also propose two more kinds of change, each as a pull request a person reviews:
+Set `IMPROVE_PROPOSE_TARGETS=personas` and the report can also propose one fixed lesson line for an agent's written instructions (a persona file in `personas/`) when one cause keeps repeating. Every line was written and reviewed in advance, in `src/improve/persona-lessons.ts`; no text from a failed run is ever copied in. Empty (the default) keeps the report exactly as it was. An unknown name, such as `gates`, stops the gateway at start. `factory.json` cannot set the setting, so a file the report may change can never widen what the report may change.
 
-- **`personas`**: one fixed lesson line, written and reviewed in advance, added to an agent's written instructions (a persona file in `personas/`) when one cause keeps repeating. No text from a failed run is ever copied in.
-- **`workflows`**: a field in the `workflows` section of `factory.json`, and only a change that adds care, such as giving a person longer to answer the plan gate.
+1. **Dry run by default.** The report gains a section, "Lessons for the agents' instructions". It lists each lesson the factory would add and why, or why not: for example a cool-down of 14 days after the persona file last changed, a proposal already on the remote, or too few tickets since the file took effect. It writes nothing.
+2. **One pull request with `--open-pr`.** With `--open-pr` (typed) or `IMPROVE_PROPOSE_OPEN_PR=true` (the timer), it opens one pull request for the first lesson it would propose whose wording the owner approved, adding that one line to the persona file. The factory never merges it.
+3. **Unapproved wording gets no pull request.** Such a lesson is marked "draft wording, awaiting approval", and the report says why no pull request was opened.
+4. **Checks before the push.** The file on the base branch must be the one the report read; the lesson must not have been taken out there before; the persona folders must still load; and the golden tickets (`npm run replay:golden`) must give the same outcomes before and after the line, run in place. That last check only proves the folders load; it does not show the line helps. On the timer, the push is also skipped when a ticket or scan has started, or the gateway is stopping; the next run tries again.
+5. **Notices.** The timer sends one notice when such a pull request opens, and tries again at the next run if the notice could not be sent.
 
-You pick them with `IMPROVE_PROPOSE_TARGETS`, for example `IMPROVE_PROPOSE_TARGETS=personas`. Empty (the default) keeps the report exactly as it is today. **Today it opens no pull request**: the gateway checks its value (an unknown name, such as `gates`, stops it at start), and the pull requests come with the later build steps of ADR 0147. `factory.json` cannot set it, so a file the report may change can never widen what the report may change. The fixed lesson lines are already written, in `src/improve/persona-lessons.ts`, but nothing adds them to a persona yet. With a target named, the gateway also notes at each start which persona files and which `factory.json` it loaded (a hash and the lesson ids, never the text, in the `instruction_loads` table), so later versions can count only failures that happened after a change took effect. With `personas` named, the report already shows a dry run: a section "Lessons for the agents' instructions" lists each lesson the factory would add and why, or why not (for example a cool-down of 14 days after the persona file last changed, a proposal already on the remote, or too few tickets since the file took effect). It writes nothing and opens no pull request. A lesson whose wording the owner has not approved yet is marked "draft wording, awaiting approval".
+To count only failures after a change took effect, the gateway notes at each start which persona files and which `factory.json` it loaded (a hash and the lesson ids, never the text, in the `instruction_loads` table), whenever `IMPROVE_PROPOSE_TARGETS` names a target.
+
+**Workflows (planned).** `IMPROVE_PROPOSE_TARGETS=workflows` is accepted but proposes nothing yet. A later build step of ADR 0147 adds changes to the `workflows` section of `factory.json` that only add care, such as giving a person longer to answer the plan gate.
 
 ## What happens, step by step
 
@@ -109,7 +114,7 @@ You pick them with `IMPROVE_PROPOSE_TARGETS`, for example `IMPROVE_PROPOSE_TARGE
 | `IMPROVE_PROPOSE_OPEN_PR` | `false` | With the timer on, open the pull request instead of only sending a notice. Needs `VCS_PROVIDER`. |
 | `IMPROVE_CLASSIFY_MAX_RUNS` | `0` (off) | The most runs with no known cause (`UNCLASSIFIED`) one report sends to the low-tier model to sort, up to 50. Its labels are suggestions unless `IMPROVE_CLASSIFY_OPEN_PR` is on. |
 | `IMPROVE_CLASSIFY_OPEN_PR` | `false` | Let the model's labels count towards a change, only for a cause with a fix (today AGENT_TIMED_OUT) on 3 or more tickets, so a pull request may open. Marked lines show which runs the model sorted. |
-| `IMPROVE_PROPOSE_TARGETS` | (blank, off) | Extra things the report may propose changes to: `personas`, `workflows`, or both, comma-separated. Opens no pull request yet. With a target set, the gateway records which instruction files each start loaded (`instruction_loads`), and with `personas` the report shows a dry run of the lessons it would add (ADR 0147). |
+| `IMPROVE_PROPOSE_TARGETS` | (blank, off) | Extra things the report may propose changes to: `personas`, `workflows`, or both, comma-separated. With a target set, the gateway records which instruction files each start loaded (`instruction_loads`). With `personas`, the report lists the lessons it would add, and `--open-pr` or `IMPROVE_PROPOSE_OPEN_PR` opens one pull request for an approved lesson (never merged). `workflows` proposes nothing yet (ADR 0147). |
 | `NOTIFY_ADAPTER` | `file` | Where the timer's notice goes: `file` (under `NOTIFY_DIR`) or `stdout`. |
 
 Technical record: ADR 0135, linked as [`../decisions/0135-improvement-proposals-against-the-definition.md`](../decisions/0135-improvement-proposals-against-the-definition.md). The planned persona and workflow proposals: ADR 0147, linked as [`../decisions/0147-improvement-proposals-for-personas-and-workflows.md`](../decisions/0147-improvement-proposals-for-personas-and-workflows.md).

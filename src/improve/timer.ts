@@ -103,6 +103,17 @@ function notice(data: ImproveData, key: string): Notification {
   };
 }
 
+/** Only factory-made values: the lesson id and the pull request reference. */
+function personaNotice(opened: { lessonId: string; pullRequest: string }): Notification {
+  return {
+    level: 'action_needed',
+    channel: IMPROVE_CHANNEL,
+    subject: `Factory improvement proposed: lesson ${opened.lessonId} for an agent's instructions`,
+    body: [`The improvement report opened pull request ${opened.pullRequest} for review. It adds one fixed, approved lesson line (${opened.lessonId}) to one persona file and is never merged by the factory.`, `Read the report: ${REPORT_COMMAND}`].join('\n'),
+    correlationId: `factory-improve:persona:${opened.lessonId}`,
+  };
+}
+
 /**
  * One run of the report. With `openPr` it first checks that no ticket or scan is queued or running, and skips the tick
  * when one is (ADR 0135, Amendment 2); a report whose model step runs first checks again after it (Amendment 4). It logs a one-line summary, and sends one notice for each new proposal: a proposal already
@@ -112,6 +123,21 @@ function notice(data: ImproveData, key: string): Notification {
 export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveTimerDeps): { tick: () => Promise<void>; idle: () => Promise<void>; halt: () => void } {
   let running: Promise<void> | undefined;
   let lastAnnounced: string | undefined;
+  /**
+   * Persona notices not delivered yet, by pull request. A later run finds that pull request already proposed and would
+   * not announce it, so a notice is kept until the notify adapter takes it. Kept in the process only (ADR 0147, step 4).
+   */
+  const pendingPersona = new Map<string, Notification>();
+  const sendPending = async (): Promise<void> => {
+    for (const [pullRequest, pending] of pendingPersona) {
+      try {
+        if ((await deps.notify.send(pending)).delivered) pendingPersona.delete(pullRequest);
+        else deps.logger.warn({ pullRequest }, 'timed improvement persona notice not delivered; kept to send again at the next tick');
+      } catch (error) {
+        deps.logger.warn({ pullRequest, reason: error instanceof Error ? error.message : 'unknown' }, 'timed improvement persona notice not sent; kept to send again at the next tick');
+      }
+    }
+  };
   let halted = false;
   // A model step before the pull request can outlast the shutdown wait, so a stopping gateway opens no worktree after it.
   const stillIdle = (): boolean => {
@@ -120,6 +146,7 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
     return false;
   };
   const runOnce = async (): Promise<void> => {
+    await sendPending();
     if (settings.openPr && !queueIsIdle(deps)) return;
     const result = await deps.run(settings.openPr, stillIdle);
     if (result.skipped === 'busy') {
@@ -137,12 +164,15 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
       repeated: data.proposal.repeated.map((group) => group.code),
       changes: data.proposal.changes.map((change) => change.field),
       ...(data.pullRequest === undefined ? {} : { pullRequest: data.pullRequest, alreadyProposed: data.alreadyProposed === true }),
+      ...(data.personaPullRequest === undefined ? {} : { personaPullRequest: data.personaPullRequest }),
     };
+    // Each pull request is announced on its own: a problem on one path never silences a pull request the other opened.
+    if (data.personaPullRequest !== undefined && !data.personaPullRequest.alreadyProposed) pendingPersona.set(data.personaPullRequest.pullRequest, personaNotice(data.personaPullRequest));
+    await sendPending();
     if (result.problems.length > 0) {
       deps.logger.warn({ ...summary, problems: result.problems.map((problem) => problem.message) }, 'timed improvement report found problems');
-      return;
-    }
-    deps.logger.info(summary, 'timed improvement report ran');
+      if (data.pullRequest === undefined || data.alreadyProposed === true) return;
+    } else deps.logger.info(summary, 'timed improvement report ran');
     const key = proposalKey(data);
     if (key === '') lastAnnounced = undefined;
     if (key === '' || key === lastAnnounced || data.alreadyProposed === true) return;

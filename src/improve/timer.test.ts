@@ -413,3 +413,96 @@ describe('startImproveTimer shutdown during a model step that runs first', () =>
     expect({ answers, reads: workInProgress.mock.calls.length, logged: info.mock.calls.map((call) => call[0]) }).toEqual({ answers: [false], reads: 1, logged: ['timed improvement report skipped before the pull request: the gateway is shutting down'] });
   });
 });
+
+describe('createImproveTick persona pull request (ADR 0147, step 4)', () => {
+  const withPersona = (alreadyProposed: boolean): CommandResult<ImproveData> => {
+    const base = report({ changes: false });
+    return { ...base, data: { ...base.data, personaPullRequest: { lessonId: 'review-rejected-1', pullRequest: 'https://example.test/acme/widgets/pull/9', alreadyProposed } } };
+  };
+
+  it('should send one notice naming the lesson and the pull request when a persona pull request opens', async () => {
+    const notify = fakeNotify();
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(withPersona(false)), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+
+    expect(notify.send.mock.calls).toEqual([
+      [
+        {
+          level: 'action_needed',
+          channel: 'factory-improve',
+          subject: "Factory improvement proposed: lesson review-rejected-1 for an agent's instructions",
+          body: 'The improvement report opened pull request https://example.test/acme/widgets/pull/9 for review. It adds one fixed, approved lesson line (review-rejected-1) to one persona file and is never merged by the factory.\nRead the report: npm run factory -- improve propose',
+          correlationId: 'factory-improve:persona:review-rejected-1',
+        },
+      ],
+    ]);
+  });
+
+  it('should send nothing when the persona pull request was already waiting', async () => {
+    const notify = fakeNotify();
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(withPersona(true)), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+
+    expect(notify.send.mock.calls).toEqual([]);
+  });
+});
+
+describe('createImproveTick persona notices that fail', () => {
+  const opened = (problems?: string[]): CommandResult<ImproveData> => {
+    const base = report({ changes: false, ...(problems === undefined ? {} : { problems }) });
+    return { ...base, data: { ...base.data, personaPullRequest: { lessonId: 'review-rejected-1', pullRequest: 'https://example.test/acme/widgets/pull/9', alreadyProposed: false } } };
+  };
+  const waiting = (): CommandResult<ImproveData> => {
+    const base = report({ changes: false });
+    return { ...base, data: { ...base.data, personaPullRequest: { lessonId: 'review-rejected-1', pullRequest: 'https://example.test/acme/widgets/pull/9', alreadyProposed: true } } };
+  };
+
+  it('should keep a notice that failed and send it at the next tick, once, when the pull request is already waiting by then', async () => {
+    const notify = fakeNotify();
+    notify.send.mockRejectedValueOnce(new Error('disk full'));
+    const runs = [opened(), waiting(), waiting()];
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(runs.shift() ?? waiting()), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+    await tick();
+    await tick();
+
+    expect(notify.send.mock.calls.map((call) => (call[0] as { subject: string }).subject)).toEqual([
+      "Factory improvement proposed: lesson review-rejected-1 for an agent's instructions",
+      "Factory improvement proposed: lesson review-rejected-1 for an agent's instructions",
+    ]);
+  });
+
+  it('should keep a notice the adapter did not deliver', async () => {
+    const notify = fakeNotify();
+    notify.send.mockResolvedValueOnce({ provider: 'fake', delivered: false });
+    const runs = [opened(), waiting()];
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(runs.shift() ?? waiting()), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+    await tick();
+
+    expect(notify.send.mock.calls.length).toBe(2);
+  });
+
+  it('should announce a persona pull request that opened when the other path found a problem', async () => {
+    const notify = fakeNotify();
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(opened(['could not open the pull request: push refused'])), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+
+    expect(notify.send.mock.calls.length).toBe(1);
+  });
+
+  it('should announce a definition pull request that opened when the persona path found a problem', async () => {
+    const notify = fakeNotify();
+    const base = report({ pullRequest: 'https://example.test/acme/widgets/pull/7', problems: ['could not open the persona pull request: refused'] });
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(base), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+
+    expect(notify.send.mock.calls.map((call) => (call[0] as { subject: string }).subject)).toEqual(['Factory improvement proposed: agent time limit 15 minutes to 30 minutes']);
+  });
+});
