@@ -553,14 +553,26 @@ async function main(): Promise<void> {
         // React Flow draws edges only once it has measured the nodes, and can hide a node while it measures it again, so text is read with textContent.
         await open.waitFor("!!document.querySelector('.stage-gate .stage-gate-count') && !!document.querySelector('.stage-plan-summary') && [...document.querySelectorAll('.react-flow__edge-text')].some(e=>e.textContent.includes('changes requested'))", 15000);
         // The count comes from the gateway's inbox, read once per visit; a busy gateway can miss one read, so the screen is opened again.
-        for (let visit = 0; visit < 3 && !/^Waiting now: \d+$/.test(await open.eval<string>("document.querySelector('.stage-gate .stage-gate-count').textContent")); visit++) {
-          await open.eval("location.hash='#/dashboard'");
-          await open.waitFor("!!document.querySelector('.dashboard') && !document.querySelector('.pipeline')", 15000);
-          await open.eval("location.hash='#/pipeline'");
-          await open.waitFor("!!document.querySelector('.stage-gate .stage-gate-count') && !!document.querySelector('.stage-plan-summary') && [...document.querySelectorAll('.react-flow__edge-text')].some(e=>e.textContent.includes('changes requested'))", 15000);
-          await sleep(1000);
+        // When the count arrives React Flow measures the nodes again and can drop the edge labels for a moment, so the values are read straight after a wait that sees both.
+        const ready = "/^Waiting now: \\d+$/.test(document.querySelector('.stage-gate .stage-gate-count')?.textContent ?? '') && !!document.querySelector('.stage-plan-summary') && [...document.querySelectorAll('.react-flow__edge-text')].some(e=>e.textContent.includes('changes requested'))";
+        for (let visit = 0; visit < 3; visit++) {
+          try {
+            await open.waitFor(ready, 5000);
+            break;
+          } catch {
+            await open.eval("location.hash='#/dashboard'");
+            await open.waitFor("!!document.querySelector('.dashboard') && !document.querySelector('.pipeline')", 15000);
+            await open.eval("location.hash='#/pipeline'");
+          }
         }
-        const shown = await open.eval<{ summary: string; gate: string; loop: string; snippet: string }>("({summary: document.querySelector('.stage-plan-summary').textContent, gate: document.querySelector('.stage-gate .stage-gate-count').textContent, loop: [...document.querySelectorAll('.react-flow__edge-text')].map(e=>e.textContent).join('|'), snippet: document.querySelector('.stage-plan-snippet').textContent})");
+        // The values are read in the same evaluation that checks the screen is ready, so a re-measure between two calls cannot drop a label.
+        const readShown = `(${ready}) ? ({summary: document.querySelector('.stage-plan-summary').textContent, gate: document.querySelector('.stage-gate .stage-gate-count').textContent, loop: [...document.querySelectorAll('.react-flow__edge-text')].map(e=>e.textContent).join('|'), snippet: document.querySelector('.stage-plan-snippet').textContent}) : null`;
+        let shown: { summary: string; gate: string; loop: string; snippet: string } | null = null;
+        for (let read = 0; read < 5 && shown === null; read++) {
+          await open.waitFor(ready, 15000);
+          shown = await open.eval<{ summary: string; gate: string; loop: string; snippet: string } | null>(readShown);
+        }
+        if (shown === null) return 'FAIL the gate count and the loop label were never shown together';
         // The clipboard is replaced for the click, so the check sees what was copied without needing clipboard permission.
         await open.eval("(()=>{window.__copied=undefined; Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(text)=>{window.__copied=text;}}}); document.querySelector('.stage-plan-copy').click(); return true})()");
         await open.waitFor("window.__copied !== undefined && document.querySelector('.stage-plan [role=status]').textContent === 'Copied to the clipboard.'", 8000);
