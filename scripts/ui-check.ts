@@ -514,8 +514,9 @@ async function main(): Promise<void> {
       await open.setViewport(1280, 900);
       await open.eval("location.hash='#/pipeline'");
       await open.waitFor("document.querySelectorAll('.react-flow__node').length === 11", 15000);
-      await sleep(500);
-      const drawn = await open.eval<{ nodes: number; locked: number; switches: number; selects: number; readonly: number; names: string[] }>("({nodes: document.querySelectorAll('.react-flow__node').length, locked: document.querySelectorAll('p.stage-locked').length, switches: document.querySelectorAll('.stage input[role=switch]').length, selects: document.querySelectorAll('.stage select').length, readonly: document.querySelectorAll('.stage a[href=\"#/setup\"]').length, names: [...document.querySelectorAll('.stage strong')].map(e=>e.innerText)})");
+      // React Flow can hide a node while it measures it, and innerText is empty then, so the text is waited for and read with textContent.
+      await open.waitFor("document.querySelectorAll('.stage strong').length === 11 && [...document.querySelectorAll('.stage strong')].every(e=>e.textContent.trim()!=='') && !!document.querySelector('.stage-plan-summary') && document.querySelector('.stage-plan-summary').textContent.trim()!==''", 15000);
+      const drawn = await open.eval<{ nodes: number; locked: number; switches: number; selects: number; readonly: number; names: string[] }>("({nodes: document.querySelectorAll('.react-flow__node').length, locked: document.querySelectorAll('p.stage-locked').length, switches: document.querySelectorAll('.stage input[role=switch]').length, selects: document.querySelectorAll('.stage select').length, readonly: document.querySelectorAll('.stage a[href=\"#/setup\"]').length, names: [...document.querySelectorAll('.stage strong')].map(e=>e.textContent)})");
       await shoot('pipeline');
       const baselineOn = await open.eval<boolean>("document.querySelector('.stage input[role=switch]').checked");
       await open.eval("document.querySelector('.stage input[role=switch]').click()");
@@ -532,7 +533,8 @@ async function main(): Promise<void> {
       await open.eval(pick('draft'));
       await open.waitFor("!!document.querySelector('.pipeline-status') && document.querySelector('.pipeline-status').innerText.includes('SELF_IMPROVE_MODE set to draft')", 8000);
       const draftSaved = fs.readFileSync(envFile, 'utf8').includes('SELF_IMPROVE_MODE=draft');
-      const planOff = await open.eval<string>("document.querySelector('.stage-plan-summary') ? document.querySelector('.stage-plan-summary').innerText : ''");
+      await open.waitFor("!!document.querySelector('.stage-plan-summary') && document.querySelector('.stage-plan-summary').textContent.trim()!==''", 8000);
+      const planOff = await open.eval<string>("document.querySelector('.stage-plan-summary').textContent");
       return equal([drawn.nodes, drawn.locked, drawn.switches, drawn.selects, drawn.readonly, drawn.names[0], drawn.names[2], planOff, baselineOn, afterOff, switchOff, afterOn, autoSaved, draftSaved], [11, 5, 1, 2, 2, 'Triage', 'Plan', 'off', true, true, true, true, true, true]);
     });
 
@@ -543,20 +545,34 @@ async function main(): Promise<void> {
         fs.writeFileSync(definitionFile, '{"schemaVersion":1,"name":"acme-widgets","workflows":{"ticketToPr":{"plan":{"enabled":true,"maxRevisions":2,"gate":{"expiryHours":48}}}}}');
         fs.writeFileSync(envFile, `${saved.trimEnd()}\nFACTORY_DEFINITION=factory.json\n`, { mode: 0o600 });
         await open.setViewport(1280, 900);
+        // Two hash changes in one tick can leave the old Pipeline screen mounted with the old settings, so the Dashboard must show first.
         await open.eval("location.hash='#/dashboard'");
+        await open.waitFor("!!document.querySelector('.dashboard') && !document.querySelector('.pipeline')", 15000);
         await open.eval("location.hash='#/pipeline'");
         await open.waitFor("document.querySelectorAll('.react-flow__node').length === 12", 15000);
         // React Flow draws edges only once it has measured the nodes, and can hide a node while it measures it again, so text is read with textContent.
-        await open.waitFor("!!document.querySelector('.stage-gate .stage-gate-count') && document.querySelectorAll('.react-flow__edge-text').length > 0", 15000);
+        await open.waitFor("!!document.querySelector('.stage-gate .stage-gate-count') && !!document.querySelector('.stage-plan-summary') && [...document.querySelectorAll('.react-flow__edge-text')].some(e=>e.textContent.includes('changes requested'))", 15000);
         // The count comes from the gateway's inbox, read once per visit; a busy gateway can miss one read, so the screen is opened again.
-        for (let visit = 0; visit < 3 && !/^Waiting now: \d+$/.test(await open.eval<string>("document.querySelector('.stage-gate .stage-gate-count').textContent")); visit++) {
-          await open.eval("location.hash='#/dashboard'");
-          await sleep(500);
-          await open.eval("location.hash='#/pipeline'");
-          await open.waitFor("!!document.querySelector('.stage-gate .stage-gate-count') && document.querySelectorAll('.react-flow__edge-text').length > 0", 15000);
-          await sleep(1000);
+        // When the count arrives React Flow measures the nodes again and can drop the edge labels for a moment, so the values are read straight after a wait that sees both.
+        const ready = "/^Waiting now: \\d+$/.test(document.querySelector('.stage-gate .stage-gate-count')?.textContent ?? '') && !!document.querySelector('.stage-plan-summary') && [...document.querySelectorAll('.react-flow__edge-text')].some(e=>e.textContent.includes('changes requested'))";
+        for (let visit = 0; visit < 3; visit++) {
+          try {
+            await open.waitFor(ready, 5000);
+            break;
+          } catch {
+            await open.eval("location.hash='#/dashboard'");
+            await open.waitFor("!!document.querySelector('.dashboard') && !document.querySelector('.pipeline')", 15000);
+            await open.eval("location.hash='#/pipeline'");
+          }
         }
-        const shown = await open.eval<{ summary: string; gate: string; loop: string; snippet: string }>("({summary: document.querySelector('.stage-plan-summary').textContent, gate: document.querySelector('.stage-gate .stage-gate-count').textContent, loop: [...document.querySelectorAll('.react-flow__edge-text')].map(e=>e.textContent).join('|'), snippet: document.querySelector('.stage-plan-snippet').textContent})");
+        // The values are read in the same evaluation that checks the screen is ready, so a re-measure between two calls cannot drop a label.
+        const readShown = `(${ready}) ? ({summary: document.querySelector('.stage-plan-summary').textContent, gate: document.querySelector('.stage-gate .stage-gate-count').textContent, loop: [...document.querySelectorAll('.react-flow__edge-text')].map(e=>e.textContent).join('|'), snippet: document.querySelector('.stage-plan-snippet').textContent}) : null`;
+        let shown: { summary: string; gate: string; loop: string; snippet: string } | null = null;
+        for (let read = 0; read < 5 && shown === null; read++) {
+          await open.waitFor(ready, 15000);
+          shown = await open.eval<{ summary: string; gate: string; loop: string; snippet: string } | null>(readShown);
+        }
+        if (shown === null) return 'FAIL the gate count and the loop label were never shown together';
         // The clipboard is replaced for the click, so the check sees what was copied without needing clipboard permission.
         await open.eval("(()=>{window.__copied=undefined; Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(text)=>{window.__copied=text;}}}); document.querySelector('.stage-plan-copy').click(); return true})()");
         await open.waitFor("window.__copied !== undefined && document.querySelector('.stage-plan [role=status]').textContent === 'Copied to the clipboard.'", 8000);

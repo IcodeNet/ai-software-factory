@@ -87,10 +87,11 @@ const IGNORED_TEXT: Readonly<Record<IgnoreReason, string>> = {
 
 /** The answer Teams shows under the message. It names only the ticket id, never the message's own words. */
 function replyFor(outcome: InboundOutcome, reason: IgnoreReason | undefined): SourceReply {
-  const message = (text: string, status = 200): SourceReply => ({ status, body: { type: 'message', text } });
+  // Always 200: Teams shows a generic error, not the text, for any other status, and documents no resend; the person resends.
+  const message = (text: string): SourceReply => ({ status: 200, body: { type: 'message', text } });
   if (outcome.status === 'duplicate') return message('This message was already received; it is not queued again.');
-  if (outcome.status === 'conflict') return message('Nothing was queued: this message id was already used with different content.', 409);
-  if (outcome.status === 'closed') return message('Nothing was queued: the factory cannot take this right now. Send the message again in a minute.', 503);
+  if (outcome.status === 'conflict') return message('Nothing was queued: this message id was already used with different content. Write it as a new message.');
+  if (outcome.status === 'closed') return message('Nothing was queued: the factory cannot take this right now. Send the message again in a minute.');
   if (outcome.accepted.length > 0) return message(`Queued as ticket ${outcome.accepted.join(', ')}. The result is not posted back in this channel yet; see the factory's monitor page.`);
   if (outcome.alreadyQueued.length > 0) return message(`Already queued as ticket ${outcome.alreadyQueued.join(', ')}.`);
   return message(IGNORED_TEXT[reason ?? 'not a message']);
