@@ -24,7 +24,7 @@ import type { EventSink } from '../ports/run-event';
 import { fanOutSink } from '../events/sink';
 import { otelSinkFromConfig } from '../events/otel-sink';
 import { wireIntakeExtras } from '../events/wire';
-import { jobRebuilder, wireIntakeDurability, workItemRecord } from '../ledger/wire';
+import { alreadyRecordedFor, jobRebuilder, wireIntakeDurability, workItemRecord } from '../ledger/wire';
 import { Reflector } from '../memory/reflector';
 import { PersonaLoadError } from '../personas';
 import { PricingLoadError } from '../cost/pricing';
@@ -53,6 +53,7 @@ import path from 'node:path';
 import { improveProposeCommand } from '../cli/commands/improve';
 import { resolveEnvFilePath } from '../cli/env-file';
 import { buildNotifyAdapter } from '../adapters/notify';
+import { chatStartupWarnings } from '../adapters/source';
 import { openLedgerJobs, startImproveTimer } from '../improve/timer';
 import type { LabelCache } from '../improve/classify';
 import { scoringFor } from '../scorers/sink';
@@ -134,6 +135,7 @@ function main(): void {
   const logger = createLogger(config.LOG_LEVEL);
   if (definition.state === 'loaded') logger.info({ name: definition.name, applied: definition.applied.length, overridden: definition.overridden.length }, 'factory definition loaded');
   if (loaded.retired !== undefined) logger.warn({ file: loaded.retired.path, fix: loaded.retired.fix }, 'factory.env is no longer read: its settings belong in .env');
+  for (const warning of chatStartupWarnings(config)) logger.warn({ fix: warning.fix }, warning.message);
   if (config.scansDisabled.length > 0) logger.warn({ problems: config.scansDisabled, fix: 'npm run factory -- doctor' }, 'scans are off: SCAN_ENABLED=true but the scan setup is not finished');
   let wired: ReturnType<typeof wire>;
   try {
@@ -202,7 +204,7 @@ function main(): void {
     isReady: () => !shuttingDown && repoReady && memory.isHealthy(),
     templates: intake.templates,
     events: intake.events === undefined ? undefined : { ...intake.events, jobs: durability.ledger, scans: config.SCAN_ENABLED ? scans.store : undefined, queuePausedBy: () => queue.paused, liveProgress: () => registry.lastProgress(), metrics: { jobs: durability.ledger, steers: durability.ledger, runEvents: intake.eventLog, gates: edges.gates, costs: config.COST_PRICING_PATH === undefined ? undefined : cost, retention: { jobsDays: config.JOB_LEDGER_ENABLED ? config.JOB_LEDGER_RETENTION_DAYS : undefined, eventsDays: config.EVENTS_RETENTION_DAYS } } },
-    inbound: { sources: edges.sources, submit: edges.submitEvent },
+    inbound: { sources: edges.sources, submit: edges.submitEvent, ...withAlreadyRecorded(alreadyRecordedFor(durability.ledger, config.DELIVERY_ID_TTL_MINUTES)) },
     extraRouters: [edges.gateRouter, edges.scanRouter, edges.stopRouter, ...costRouters(cost, intake.events?.readToken), ...inboxRouters({ gates: edges.gates, jobs: durability.ledger }, intake.events?.readToken), ...prTemplatesRouters(config.PR_TEMPLATES_DIR, intake.events?.readToken), ...aeepInboundRouters(aeep)],
     intake: durability.intake,
     submit: planLedger === undefined
@@ -305,6 +307,10 @@ export function webhookPlanOptions(plan: PlanStageSettings | undefined, parts: {
 }
 
 /** Unset (the default) keeps the gateway always on, as before. Set SCALE_QUEUE_ACCOUNT to let a host scale it to zero between tickets; see docs/decisions/0100-running-cost.md. */
+function withAlreadyRecorded(check: ((eventId: string) => boolean) | undefined): { alreadyRecorded?: (eventId: string) => boolean } {
+  return check === undefined ? {} : { alreadyRecorded: check };
+}
+
 export function scaleSignalFor(config: Pick<Config, 'SCALE_QUEUE_ACCOUNT' | 'SCALE_QUEUE_NAME'>): QueuePort | undefined {
   if (!config.SCALE_QUEUE_ACCOUNT) return undefined;
   return new AzureStorageQueueAdapter(runCommand, { accountName: config.SCALE_QUEUE_ACCOUNT, queueName: config.SCALE_QUEUE_NAME, authMode: 'login', timeoutMs: 15_000 });

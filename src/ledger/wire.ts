@@ -8,7 +8,7 @@ import { workEventSchema } from '../ports/work-event';
 import type { WorkItem } from '../ports/work-item';
 import type { Job, JobRebuilder } from '../gateway/job-queue';
 import { SqliteDeliveryIdStore, type DeliveryIdStore } from './delivery-ids';
-import { SqliteJobLedger, type JobRecordInput } from './job-ledger';
+import { SqliteJobLedger, type JobLedgerPort, type JobRecordInput } from './job-ledger';
 
 export const LEGACY_WEBHOOK_SOURCE = 'jira-or-ado';
 
@@ -123,4 +123,10 @@ export function wireIntakeDurability(settings: IntakeDurabilitySettings, logger:
       deliveryIds?.close();
     },
   };
+}
+
+/** Undefined unless both the ledger and the delivery-id store are on; looks back over the same window as the receipts. */
+export function alreadyRecordedFor(ledger: Pick<JobLedgerPort, 'hasKeySince'> | undefined, ttlMinutes: number, now: () => Date = () => new Date()): ((eventId: string) => boolean) | undefined {
+  if (ledger === undefined || ttlMinutes <= 0) return undefined;
+  return (eventId) => ledger.hasKeySince(eventId, new Date(now().getTime() - ttlMinutes * 60_000).toISOString());
 }

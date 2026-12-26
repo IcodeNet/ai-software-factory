@@ -7,6 +7,7 @@ import { createGithubIssuesSource, GITHUB_ISSUES_ID } from './github-issues';
 import { createIncidentIoSource, INCIDENT_IO_ID } from './incident-io';
 import { createSentrySource, SENTRY_ID } from './sentry';
 import { createSlackSource, createSlackThreadReply, SLACK_ID, slackThreadRefOf } from './slack';
+import { createTeamsSource, TEAMS_ID } from './teams';
 import type { FetchLike } from '../../lib/http';
 import type { TicketPort } from '../../ports/ticket';
 import type { WorkEvent } from '../../ports/work-event';
@@ -22,16 +23,22 @@ export interface SourceSettings {
   SOURCE_DROP_DIR: string;
   SOURCE_PROJECTS: string[];
   CHAT_ALLOWED_WORKSPACES: string[];
+  CHAT_ALLOWED_TENANTS: string[];
 }
 
-/** Chat sources reply in their own thread, so the tracker write-back never takes their tickets. */
-export const CHAT_SOURCE_IDS: readonly string[] = [SLACK_ID];
+/** Chat sources answer in the chat (teams only in its webhook response), so the tracker write-back never takes their tickets. */
+export const CHAT_SOURCE_IDS: readonly string[] = [SLACK_ID, TEAMS_ID];
 
 export function buildSource(id: SourceId, settings: SourceSettings, logger: Logger): SourcePort {
   if (id === SLACK_ID) {
     const own = settings.SOURCE_SECRETS[SLACK_ID];
     if (own === undefined) throw new Error('the slack source needs its own SOURCE_SECRETS entry');
     return createSlackSource({ secret: own, workspaces: settings.CHAT_ALLOWED_WORKSPACES, logger });
+  }
+  if (id === TEAMS_ID) {
+    const own = settings.SOURCE_SECRETS[TEAMS_ID];
+    if (own === undefined) throw new Error('the teams source needs its own SOURCE_SECRETS entry');
+    return createTeamsSource({ secret: own, tenants: settings.CHAT_ALLOWED_TENANTS, logger });
   }
   const secret = settings.SOURCE_SECRETS[id] ?? settings.WEBHOOK_SECRET;
   if (id === GENERIC_JSON_ID) return createGenericJsonSource({ secret });
@@ -47,6 +54,12 @@ export function buildSource(id: SourceId, settings: SourceSettings, logger: Logg
 /** Keyed by id, so the gateway can mount `/sources/:id` and look the adapter up by path. */
 export function buildSources(settings: SourceSettings, logger: Logger): Map<SourceId, SourcePort> {
   return new Map(settings.SOURCE_ADAPTERS.map((id) => [id, buildSource(id, settings, logger)]));
+}
+
+/** Set-up that starts but leaves people without a way to see their result; logged once at start-up. */
+export function chatStartupWarnings(settings: { SOURCE_ADAPTERS: readonly SourceId[]; EVENTS_READ_TOKEN?: string | undefined }): Array<{ message: string; fix: string }> {
+  if (!settings.SOURCE_ADAPTERS.includes(TEAMS_ID) || settings.EVENTS_READ_TOKEN !== undefined) return [];
+  return [{ message: 'the teams source answers only "queued" in the channel, and EVENTS_READ_TOKEN is not set, so the monitor pages cannot show the result', fix: 'set EVENTS_READ_TOKEN in the shells of the gateway and the console, as in docs/guide/start-the-factory.md' }];
 }
 
 /** Where a chat source's result is posted: the thread the ticket came from. */
