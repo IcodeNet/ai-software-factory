@@ -150,8 +150,8 @@ export async function personaDryRun(input: PersonaDryRunInput, git: PersonaGit):
     if (onRemote.length > 0) {
       const open = onRemote.includes(branch) ? await git.openPullRequest(definitionRepo, branch) : 'unknown';
       if (open !== 'none' && open !== 'unknown') results.push(result('already-proposed', `already waiting for review in pull request ${open}`, { file: relative }));
-      else if (open === 'none') results.push(result('declined', `branch ${branch} is on the remote with no open pull request, so a person closed the proposal; to allow it again, delete the branch: git push origin --delete ${branch}`, { file: relative }));
-      else results.push(result('on-remote', `a proposal branch for ${lesson.persona} is on the remote (${onRemote.join(', ')}); it is waiting for review or was declined, and only one proposal per persona file is open at a time`, { file: relative }));
+      else if (open === 'none') results.push(result('declined', `branch ${branch} is on the remote with no open pull request: a person closed it, or opening the pull request failed after the push; to allow it again, delete the branch: git push origin --delete ${branch}`, { file: relative }));
+      else results.push(result('on-remote', `a proposal branch for ${lesson.persona} is on the remote (${onRemote.join(', ')}); it is waiting for review, was closed, or its pull request failed to open after the push, and only one proposal per persona file is open at a time`, { file: relative }));
       continue;
     }
     const landed = await git.landedAt(definitionRepo, relative);
@@ -195,7 +195,7 @@ export async function publishHistoryProblem(git: Pick<PersonaGit, 'landedAt' | '
 /**
  * The dry run's git questions, asked with plain read commands against `baseRef` (such as `origin/main`, as last
  * fetched; the dry run never fetches). `findOpen` asks the code host, when one is set, whether a branch has an open
- * pull request; without it a branch on the remote is reported as waiting or declined.
+ * pull request; without it a branch on the remote is reported as waiting, closed or failed to open.
  */
 export function gitPersonaQuestions(runner: CommandRunner, baseRef: string, findOpen?: (repo: string, branch: string) => Promise<string | undefined>): PersonaGit {
   const git = async (args: string[], cwd: string) => (await runOrThrow(runner, 'git', args, { cwd, timeoutMs: 30_000 })).stdout;

@@ -9,7 +9,7 @@ import { buildModels } from '../../adapters/registry';
 import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type LabelCache, type ModelClassification } from '../../improve/classify';
 import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
 import { gitProposalVcs, LeftoverBranchError, openProposalPr, ProposalStoppedError, type CodeHost, type PersonaFolders, type ProposalVcs } from '../../improve/open-pr';
-import { goldenOutcomes } from '../../improve/persona-golden';
+import { goldenOutcomes, goldenSummary } from '../../improve/persona-golden';
 import { PERSONA_LESSONS } from '../../improve/persona-lessons';
 import { gitPersonaQuestions, personaBranch, personaDryRun, publishHistoryProblem, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
 import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
@@ -363,22 +363,25 @@ async function openPersonaPr(context: CliContext, result: CommandResult<ImproveD
         historyProblem: (worktree) => publishHistoryProblem(git, worktree, chosen.file ?? '', lesson.id, deps.now()),
         beforePush: () => options.stillIdle?.() !== false,
         title: `Factory improvement: lesson ${lesson.id} for the ${lesson.persona} persona`,
-        body: personaPrBody(result.data, chosen),
+        body: (golden) => personaPrBody(result.data, chosen, golden),
       },
       deps.vcsFor(config, provider, repoPath),
     );
     return { ...result, data: { ...withNotes(result.data), personaPullRequest: { lessonId: lesson.id, pullRequest: outcome.pullRequest, alreadyProposed: outcome.status === 'already_proposed' } } };
   } catch (error) {
     if (error instanceof ProposalStoppedError) return { ...result, data: withNotes(result.data, [`no pull request for lesson ${chosen.lessonId}: ${error.message}; nothing was pushed, and the next run tries again`]) };
-    if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}, so the proposal was declined. Delete it to propose the lesson again; first check it holds nothing you want to keep`, fix: `git -C ${shellQuote(repoPath)} push origin --delete ${error.branch}` });
+    if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}. Delete it to propose the lesson again; first check it holds nothing you want to keep`, fix: `git -C ${shellQuote(repoPath)} push origin --delete ${error.branch}` });
     return failed({ message: `could not open the persona pull request: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}`, fix: `${CLI} improve propose   # read the dry-run report, fix the cause, then add --open-pr again` });
   }
 }
 
 /** Only factory-made values: the lesson id and the table's line, the fault code with its fixed meaning, counts, dates and evidence ids (ADR 0147). */
-export function personaPrBody(data: ImproveData, item: PersonaProposal): string {
+export function personaPrBody(data: ImproveData, item: PersonaProposal, golden: readonly string[]): string {
+  const replay = goldenSummary(golden);
+  const why = replay.policyStops === replay.stopped ? ' (a persona refused a file outside its policy: with the shipped personas the coder may not write the file those tickets change)' : '';
+  const stoppedPart = replay.stopped === 0 ? '' : ` and ${replay.stopped} stopped with the same error both times${why}`;
   return [
-    `The factory read its failed and held runs from ${data.window.from} to ${data.window.to}. ${item.code} repeated on ${item.tickets ?? 0} different tickets after ${item.countsFrom ?? ''}, when the gateway was first running with \`${item.file ?? ''}\` as it is on the base branch. This pull request adds one line to that file and changes nothing else. Nothing merges by itself: a person reviews it.`,
+    `The factory read its failed and held runs from ${data.window.from} to ${data.window.to}. ${item.code} repeated on ${item.tickets ?? 0} different tickets after ${item.countsFrom ?? ''}. That time is the later of two: when the gateway first ran with \`${item.file ?? ''}\` as it is now, and when that file last landed on the base branch. This pull request adds one line to that file and changes nothing else. Nothing merges by itself: a person reviews it.`,
     '',
     '## The line',
     '',
@@ -402,7 +405,7 @@ export function personaPrBody(data: ImproveData, item: PersonaProposal): string 
     '',
     '## Golden replay',
     '',
-    'Before the push, the golden tickets (`npm run replay:golden`) ran in process against the persona folders before and after the change and gave the same outcomes. The replay\'s scripted agent does not read a persona\'s words, so this only proves the folders load and nothing the replay sees changed; it does not show that the line helps.',
+    `Before the push, the ${replay.total} golden ${replay.total === 1 ? 'ticket' : 'tickets'} (\`npm run replay:golden\`) ran in process twice: against the persona folders without the line, and with it. ${replay.completed} ran to the end${stoppedPart}. Each ticket's outcome was the same both times. The replay's scripted agent does not read a persona's words, so this only proves the folders still load and nothing the replay sees changed; it does not show that the line helps.`,
     '',
     `Opened by \`${CLI} improve propose --open-pr\`. See ADR 0147 in the factory's docs/decisions.`,
   ].join('\n');

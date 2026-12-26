@@ -101,7 +101,7 @@ describe('openProposalPr for a persona lesson (ADR 0147, step 4)', () => {
     foldersIn: (worktree) => ({ defaultsDir: path.join(worktree, 'personas') }),
     goldenOutcomes: () => Promise.resolve(['gold-1: same']),
     title: 'Factory improvement: lesson review-rejected-1 for the coder persona',
-    body: 'body',
+    body: (golden) => `body after ${golden.length} golden tickets`,
     ...overrides,
   });
 

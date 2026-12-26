@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { defaultPersonasDir } from '../personas/loader';
 import { addLesson } from './persona-lessons';
-import { goldenOutcomes } from './persona-golden';
+import { goldenOutcomes, goldenSummary } from './persona-golden';
 
 const temp: string[] = [];
 const copyOfShipped = () => {
@@ -44,4 +44,11 @@ describe('goldenOutcomes', () => {
 
     expect(stdout).toBe('');
   }, 120_000);
+
+});
+
+describe('goldenSummary', () => {
+  it('should count the tickets that ran to the end and the ones that stopped with an error', () => {
+    expect(goldenSummary(['gold-1.json: {"status":"pr_opened"}', 'gold-2.json: threw persona coder changed files outside its policy: greet.js', 'gold-3.json: invalid file'])).toEqual({ total: 3, completed: 1, stopped: 2, policyStops: 1 });
+  });
 });
