@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { ConfigError, FACTORY_CHECKOUT_PATH, loadConfig, type Config } from '../../config/env';
+import { ConfigError, FACTORY_CHECKOUT_PATH, IMPROVE_PROPOSE_TARGET_IDS, loadConfig, type Config } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
 import { buildModels } from '../../adapters/registry';
 import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type LabelCache, type ModelClassification } from '../../improve/classify';
 import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
 import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, type ProposalVcs } from '../../improve/open-pr';
+import { gitPersonaQuestions, personaDryRun, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
 import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
 import { createLogger } from '../../logging/logger';
@@ -36,6 +37,8 @@ export interface ImproveData {
   modelClassification?: ModelClassification;
   /** Present only with IMPROVE_CLASSIFY_OPEN_PR=true and a model step that ran: labels for a code with a rule counted towards the proposal. */
   modelLabelsCounted?: true;
+  /** Present only with `personas` in IMPROVE_PROPOSE_TARGETS: the lessons the factory would add to a persona, and why not where it would not (ADR 0147, step 3b). A dry run: nothing is written. */
+  personaProposals?: PersonaProposal[];
 }
 
 export interface ImproveDeps {
@@ -44,6 +47,8 @@ export interface ImproveDeps {
   vcsFor: (config: Config, provider: CodeHost, repoPath: string) => ProposalVcs;
   /** The model for the optional classification step, when the caller passes none. */
   modelsFor: (config: Config) => TieredModels;
+  /** The persona dry run's git questions; by default plain git reads through `runner` (ADR 0147, step 3b). */
+  personaGit?: PersonaGit;
 }
 
 const DEFAULT_DEPS: ImproveDeps = {
@@ -126,6 +131,36 @@ async function modelStep(env: Record<string, string | undefined>, jobs: readonly
   return { classification: await classifyUnclassified(jobs, chosen, config.IMPROVE_CLASSIFY_MAX_RUNS, {}, counting ? options.labelCache : undefined) };
 }
 
+/** Whether IMPROVE_PROPOSE_TARGETS names `personas`; a list with an unknown name turns the step off with a note, as the gateway would refuse to start. */
+function personaTargetOf(env: Record<string, string | undefined>): { on: boolean; note?: string } {
+  const names = (env.IMPROVE_PROPOSE_TARGETS ?? '').split(',').map((name) => name.trim()).filter((name) => name !== '');
+  const unknown = names.filter((name) => !(IMPROVE_PROPOSE_TARGET_IDS as readonly string[]).includes(name));
+  if (unknown.length > 0) return { on: false, note: `IMPROVE_PROPOSE_TARGETS names ${unknown.join(', ')}, which is not personas or workflows, so the persona dry run was skipped` };
+  return { on: names.includes('personas') };
+}
+
+/** The code host's open pull request finder, when the settings name one; the dry run asks it only whether a proposal branch is still open. */
+function openFinder(env: Record<string, string | undefined>, deps: ImproveDeps): ((repo: string, branch: string) => Promise<string | undefined>) | undefined {
+  try {
+    const config = loadConfig({ ...env, IMPROVE_CLASSIFY_MAX_RUNS: undefined, IMPROVE_CLASSIFY_OPEN_PR: undefined });
+    const provider = config.VCS_PROVIDER;
+    return provider === 'none' ? undefined : (repo, branch) => deps.vcsFor(config, provider, repo).findOpenPullRequest(branch);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The persona section of the report; a git failure gives a note, never a failed report. */
+async function personaSection(context: CliContext, env: Record<string, string | undefined>, evidence: Evidence, definitionFile: string | undefined, now: Date, deps: ImproveDeps): Promise<{ proposals?: PersonaProposal[]; note?: string }> {
+  const resolve = (value: string | undefined) => (value === undefined || value.trim() === '' ? undefined : path.resolve(context.cwd, value.trim()));
+  const git = deps.personaGit ?? gitPersonaQuestions(deps.runner, `origin/${env.BASE_BRANCH?.trim() || 'main'}`, openFinder(env, deps));
+  try {
+    return { proposals: await personaDryRun({ jobs: evidence.jobs, loads: evidence.instructionLoads, now, personasDir: resolve(env.PERSONAS_DIR), projectDir: resolve(env.PERSONAS_PROJECT_DIR), definitionFile }, git) };
+  } catch (error) {
+    return { note: `the persona dry run (IMPROVE_PROPOSE_TARGETS=personas) stopped: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}` };
+  }
+}
+
 function parseDays(value: string | undefined): number {
   if (value === undefined) return DEFAULT_IMPROVE_DAYS;
   const days = Number(value);
@@ -152,10 +187,11 @@ export async function improveProposeCommand(context: CliContext, options: Improv
   const from = new Date(to.getTime() - days * DAY_MS);
   // The gateway's timer passes the file it has open; typed, a relative path resolves from the package folder, where `npm start` runs the gateway.
   const database = options.database ?? path.resolve(FACTORY_CHECKOUT_PATH, env.SQLITE_DB_PATH ?? './data/factory-memory.db');
+  const personaTarget = personaTargetOf(env);
   let evidence: Evidence = { jobs: [], lessons: [], notes: [] };
   let fileProblem: Problem | undefined;
   try {
-    evidence = readEvidence(database, from.toISOString(), to.toISOString());
+    evidence = readEvidence(database, from.toISOString(), to.toISOString(), personaTarget.on ? { instructionLoads: true } : {});
   } catch (error) {
     if (!(error instanceof EvidenceFileError)) throw error;
     fileProblem = { message: `${error.message}, so no runs were read`, fix: `${CLI} config set SQLITE_DB_PATH=./data/factory-memory.db   # or the path of your gateway's database file` };
@@ -171,7 +207,10 @@ export async function improveProposeCommand(context: CliContext, options: Improv
   // With IMPROVE_CLASSIFY_OPEN_PR the labels can shape the proposal, so the step runs first; a throw counts as a failed step, never as labels.
   const early = counting ? await runStep().catch((): ModelStepResult => ({ note: STEP_FAILED_NOTE })) : undefined;
   const proposal = buildProposal(evidence.jobs, evidence.lessons, definition, { AGENT_TIMEOUT_MS: local.AGENT_TIMEOUT_MS }, labelsForProposal(early?.classification, evidence.jobs));
-  const report: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes: evidence.notes, proposal };
+  // Off (the default) adds nothing and asks git nothing, so the report, its JSON and the timer's notice are as before.
+  const personas = personaTarget.on ? await personaSection(context, env, evidence, definitionFile, to, deps) : {};
+  const notes = [...evidence.notes, ...(personaTarget.note === undefined ? [] : [personaTarget.note]), ...(personas.note === undefined ? [] : [personas.note])];
+  const report: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes, proposal, ...(personas.proposals === undefined ? {} : { personaProposals: personas.proposals }) };
   const data = early === undefined ? report : withStep(report, early, true);
   const validateFix = `${CLI} definition validate --file ${shellQuote(definitionFile ?? DEFAULT_DEFINITION_FILE)}`;
   const problems: Problem[] = [
@@ -299,10 +338,28 @@ export function formatImprove(data: ImproveData): string {
     lines.push('Lessons whose runs were held more often than helped (lessons are not in factory.json; read or reset them in the lesson store):');
     lines.push(...proposal.lessons.map((lesson) => `  lesson ${lesson.id} (${lesson.category}): ${lesson.status}, helped ${lesson.helped}, missed ${lesson.missed}`));
   }
+  if (data.personaProposals !== undefined) lines.push(...formatPersonaProposals(data.personaProposals));
   if (data.modelClassification !== undefined) lines.push(...formatModelClassification(data.modelClassification, data.modelLabelsCounted === true));
   if (data.pullRequest !== undefined) lines.push(data.alreadyProposed === true ? `Already proposed: this change is waiting for review in ${pullRequestName(data.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.pullRequest)}`);
   else if (proposal.changes.length > 0 && data.dryRun) lines.push(data.definitionFile === undefined ? 'No factory.json was found, so the change cannot be written; set FACTORY_DEFINITION to the definition file.' : `To open this as a pull request against ${data.definitionFile}: ${CLI} improve propose --open-pr`);
   return lines.join('\n');
+}
+
+/** What the dry run says about a lesson the owner has not approved yet. */
+export const DRAFT_WORDING = 'draft wording, awaiting approval';
+
+/** Only factory-made values: lesson ids and the table's fixed line, fault codes with their fixed meaning, paths, dates, counts and evidence ids; never run text. */
+function formatPersonaProposals(proposals: readonly PersonaProposal[]): string[] {
+  const lines = ['Lessons for the agents\' instructions (IMPROVE_PROPOSE_TARGETS=personas; a dry run: no file is written and no pull request is opened):'];
+  if (proposals.length === 0) lines.push(`  none: no cause with a lesson in the fixed table repeated on ${MIN_REPEATS} or more tickets`);
+  for (const item of proposals) {
+    lines.push(`  ${item.lessonId} for the ${item.persona} persona, for ${item.code}. What it means: ${item.meaning}`);
+    lines.push(`    line: ${item.line}${item.approved ? '' : ` (${DRAFT_WORDING})`}`);
+    lines.push(`    ${item.status === 'would-propose' ? 'would propose' : `not proposed (${item.status})`}: ${item.detail}`);
+    if (item.countsFrom !== undefined) lines.push(`    runs count from ${item.countsFrom} (the later of when the gateway first loaded the file as it is now and when it last landed on the base branch): ${item.tickets ?? 0} tickets`);
+    lines.push(...(item.runs ?? []).map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
+  }
+  return lines;
 }
 
 /** Only factory-made values: fault codes with their fixed meaning and the evidence ids; never the run text the model read. */

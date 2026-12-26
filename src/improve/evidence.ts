@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readInstructionLoads, type InstructionLoad } from './instruction-loads';
 
 /** A job that ended failed or held, as the job ledger stored it (summary and payload are not read). */
 export interface FailedJob {
@@ -27,6 +28,8 @@ export interface Evidence {
   lessons: LessonOutcome[];
   /** Why a source gave nothing: no file, no table, or a file from before the columns existed. */
   notes: string[];
+  /** Only when asked for and the table exists: the gateway's record of the instruction files each start loaded (ADR 0147). */
+  instructionLoads?: InstructionLoad[];
 }
 
 const MAX_JOBS = 2000;
@@ -82,7 +85,7 @@ export function copyIfWalWouldAddFiles(dbPath: string, head: Buffer): string | u
 }
 
 /** Opened read-only, so a report never adds a table or a column; see copyIfWalWouldAddFiles for the side files. */
-export function readEvidence(dbPath: string, fromIso: string, toIso: string): Evidence {
+export function readEvidence(dbPath: string, fromIso: string, toIso: string, options: { instructionLoads?: boolean } = {}): Evidence {
   if (!fs.existsSync(dbPath)) return { jobs: [], lessons: [], notes: [`no database file at ${dbPath}; the gateway has not stored any runs there yet`] };
   const head = header(dbPath);
   if (head.length > 0 && (head.length < SQLITE_MAGIC.length || head.toString('latin1', 0, SQLITE_MAGIC.length) !== SQLITE_MAGIC)) throw new EvidenceFileError(dbPath, 'it does not start with the SQLite header');
@@ -112,7 +115,8 @@ export function readEvidence(dbPath: string, fromIso: string, toIso: string): Ev
       lessons = db
         .prepare<[number], LessonOutcome>(`SELECT id, category, status, helped_count AS helped, missed_count AS missed FROM episodes WHERE missed_count > 0 AND (status = 'retired' OR missed_count > helped_count) ORDER BY missed_count DESC, id LIMIT ?`)
         .all(MAX_LESSONS);
-    return { jobs, lessons, notes };
+    const loads = options.instructionLoads === true ? readInstructionLoads(db) : undefined;
+    return { jobs, lessons, notes, ...(loads === undefined ? {} : { instructionLoads: loads }) };
   } catch (error) {
     if (error instanceof Database.SqliteError) throw new EvidenceFileError(dbPath, error.code);
     throw error;

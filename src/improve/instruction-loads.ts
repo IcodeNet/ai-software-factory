@@ -96,7 +96,7 @@ export class SqliteInstructionLoadStore {
       target === undefined
         ? this.db.prepare<[], LoadRow>(`SELECT ${columns} FROM instruction_loads ORDER BY id`).all()
         : this.db.prepare<[string], LoadRow>(`SELECT ${columns} FROM instruction_loads WHERE target = ? ORDER BY id`).all(target);
-    return rows.map((row) => ({ startId: row.start_id, loadedAt: row.loaded_at, target: row.target, present: row.present === 1, sha256: row.sha256, markers: parseMarkers(row.markers) }));
+    return rows.map(toLoad);
   }
 
   /** Rows older than the retention go, but the newest row per target stays, so a long-standing change keeps its activation. */
@@ -108,6 +108,15 @@ export class SqliteInstructionLoadStore {
   close(): void {
     this.db.close();
   }
+}
+
+const toLoad = (row: LoadRow): InstructionLoad => ({ startId: row.start_id, loadedAt: row.loaded_at, target: row.target, present: row.present === 1, sha256: row.sha256, markers: parseMarkers(row.markers) });
+
+/** Every row, oldest first, from a connection the caller opened (the report opens it read-only); undefined when the table is not there. */
+export function readInstructionLoads(db: Database.Database): InstructionLoad[] | undefined {
+  const exists = db.prepare<[], { name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'instruction_loads'").get();
+  if (exists === undefined) return undefined;
+  return db.prepare<[], LoadRow>('SELECT start_id, loaded_at, target, present, sha256, markers FROM instruction_loads ORDER BY id').all().map(toLoad);
 }
 
 function parseMarkers(text: string): string[] {
