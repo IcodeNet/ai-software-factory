@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { ConfigError, FACTORY_CHECKOUT_PATH, loadConfig, type Config } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
 import { buildModels } from '../../adapters/registry';
-import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type ModelClassification } from '../../improve/classify';
+import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type LabelCache, type ModelClassification } from '../../improve/classify';
 import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
 import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, type ProposalVcs } from '../../improve/open-pr';
 import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
@@ -76,6 +76,8 @@ export interface ImproveOptions {
   deferModelStep?: boolean;
   /** Asked after a model step that ran before the proposal, just before the pull request; false skips the pull request (ADR 0135, Amendment 4). */
   stillIdle?: () => boolean;
+  /** The timer's answers from earlier runs, by job id; used only with IMPROVE_CLASSIFY_OPEN_PR, so a run is not paid for on every tick. */
+  labelCache?: LabelCache;
 }
 
 /**
@@ -103,7 +105,7 @@ function withStep(data: ImproveData, step: ModelStepResult, counted: boolean): I
  * The optional model step (ADR 0135, part 2b). Unset or 0 does nothing at all, so the report is exactly as before. It
  * never blocks the report: settings it cannot use give one note, and a model failure leaves runs unclassified.
  */
-async function modelStep(env: Record<string, string | undefined>, jobs: readonly FailedJob[], options: ImproveOptions, deps: ImproveDeps): Promise<ModelStepResult> {
+async function modelStep(env: Record<string, string | undefined>, jobs: readonly FailedJob[], options: ImproveOptions, deps: ImproveDeps, counting: boolean): Promise<ModelStepResult> {
   const raw = env.IMPROVE_CLASSIFY_MAX_RUNS?.trim();
   if (raw === undefined || raw === '' || raw === '0') return {};
   let config: Config;
@@ -121,7 +123,7 @@ async function modelStep(env: Record<string, string | undefined>, jobs: readonly
   } catch (error) {
     return { note: `the model step (IMPROVE_CLASSIFY_MAX_RUNS) was skipped because the model could not be set up: ${error instanceof Error ? error.message : 'unknown error'}` };
   }
-  return { classification: await classifyUnclassified(jobs, chosen, config.IMPROVE_CLASSIFY_MAX_RUNS) };
+  return { classification: await classifyUnclassified(jobs, chosen, config.IMPROVE_CLASSIFY_MAX_RUNS, {}, counting ? options.labelCache : undefined) };
 }
 
 function parseDays(value: string | undefined): number {
@@ -164,8 +166,8 @@ export async function improveProposeCommand(context: CliContext, options: Improv
   // The shell and the settings file without the definition: a value set there wins, so factory.json is not the place to change it.
   const local = effectiveEnv(readEnvFile(context.envFile), context.env);
   const track = options.trackCost ?? ((work) => work());
-  const runStep = () => track(() => modelStep(env, evidence.jobs, options, deps));
   const counting = countsModelLabels(env);
+  const runStep = () => track(() => modelStep(env, evidence.jobs, options, deps, counting));
   // With IMPROVE_CLASSIFY_OPEN_PR the labels can shape the proposal, so the step runs first; a throw counts as a failed step, never as labels.
   const early = counting ? await runStep().catch((): ModelStepResult => ({ note: STEP_FAILED_NOTE })) : undefined;
   const proposal = buildProposal(evidence.jobs, evidence.lessons, definition, { AGENT_TIMEOUT_MS: local.AGENT_TIMEOUT_MS }, labelsForProposal(early?.classification, evidence.jobs));
@@ -314,6 +316,7 @@ function formatModelClassification(result: ModelClassification, counted: boolean
     lines.push(...group.runs.map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
   }
   if (result.stoppedAtTimeLimit) lines.push(`  stopped at the time limit for the whole step (${CLASSIFY_TOTAL_MS / 60_000} minutes); runs not yet sent stay unclassified${counted ? ', and none of the labels above count towards a change' : ''}`);
+  if (result.reused !== undefined && result.reused > 0) lines.push(`  answers reused from earlier timed runs, not sent again: ${result.reused}`);
   if (result.left > 0) lines.push(`  left unclassified: ${result.left} (the model failed, timed out, or answered with a code not on the list)`);
   return lines;
 }

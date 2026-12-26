@@ -9,6 +9,17 @@ const BRANCH = proposalBranch(proposal);
 const input = (relativeFile: string) => ({ relativeFile, proposal, title: 'Factory improvement', body: 'body' });
 
 describe('openProposalPr', () => {
+  it('should refuse before any push and remove the worktree when the base copy holds another value than the proposal started from', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: '{"schemaVersion":1,"name":"acme-widgets","agents":{"timeoutMs":3600000}}' });
+
+    const outcome = await openProposalPr(input('factory.json'), fake.vcs).catch((error: unknown) => (error instanceof Error ? error.message : 'not an error'));
+
+    expect({ outcome, calls: fake.calls }).toEqual({
+      outcome: 'factory.json on the base branch has agents.timeoutMs 3600000, not the 900000 this proposal started from; run the report again',
+      calls: [`find ${BRANCH}`, `create ${BRANCH}`, 'remove', `delete ${BRANCH}`],
+    });
+  });
+
   it('should write only the changed field, push and open a pull request when the base file is valid', async () => {
     const fake = makeMockProposalVcs({ relativeFile: 'config/factory.json', baseFile: BASE });
 

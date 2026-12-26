@@ -327,6 +327,24 @@ describe('improveProposeCommand with IMPROVE_CLASSIFY_OPEN_PR (ADR 0135, Amendme
     expect({ changes: result.data.proposal.changes, field: 'modelClassification' in result.data, note: result.data.notes.at(-1) }).toEqual({ changes: [], field: false, note: 'the model step (IMPROVE_CLASSIFY_MAX_RUNS) failed, so none of its labels count towards a change (IMPROVE_CLASSIFY_OPEN_PR)' });
   });
 
+  it('should reuse the timer answer and call no model when the cache holds the run', async () => {
+    const context = contextWithRows([timedOutRow('ACME-1'), timedOutRow('ACME-2'), unknownRow('ACME-3')], COUNTING);
+    const mock = makeMockModels([]);
+
+    const result = await improveProposeCommand(context, { openPr: false, models: mock.models, labelCache: new Map([['job-3', 'AGENT_TIMED_OUT']]) }, deps());
+
+    expect({ calls: mock.prompts.length, reused: result.data.modelClassification?.reused, changes: result.data.proposal.changes.map((change) => change.field) }).toEqual({ calls: 0, reused: 1, changes: ['agents.timeoutMs'] });
+  });
+
+  it('should ignore the cache and add no reused count when IMPROVE_CLASSIFY_OPEN_PR is off', async () => {
+    const context = contextWithRows([unknownRow('ACME-1')], { IMPROVE_CLASSIFY_MAX_RUNS: '5' });
+    const mock = makeMockModels(['{"code":"AGENT_FAILED"}']);
+
+    const result = await improveProposeCommand(context, { openPr: false, models: mock.models, labelCache: new Map([['job-1', 'AGENT_TIMED_OUT']]) }, deps());
+
+    expect({ calls: mock.prompts.length, field: result.data.modelClassification !== undefined && 'reused' in result.data.modelClassification }).toEqual({ calls: 1, field: false });
+  });
+
   it('should ask whether the factory is still idle after the model step and open nothing when it is busy', async () => {
     const context = contextWithRows([timedOutRow('ACME-1'), timedOutRow('ACME-2'), unknownRow('ACME-3')], COUNTING);
     const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: DEFINITION });

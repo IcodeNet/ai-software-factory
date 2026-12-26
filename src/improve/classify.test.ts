@@ -152,6 +152,52 @@ describe('classifyUnclassified', () => {
 
     expect({ calls: mock.prompts.length, sent: result.sent, left: result.left, stopped: result.stoppedAtTimeLimit, aborted: mock.options[0]?.signal?.aborted }).toEqual({ calls: 1, sent: 1, left: 1, stopped: true, aborted: true });
   });
+
+  it('should count the step as stopped at its time limit and give no label to the proposal when a valid reply lands past the deadline', async () => {
+    vi.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(25);
+    const mock = makeMockModels(['{"code":"AGENT_TIMED_OUT"}']);
+
+    const result = await classifyUnclassified([odd(1)], mock.models, 5, { callMs: 1000, totalMs: 20 });
+
+    expect({ stopped: result.stoppedAtTimeLimit, forProposal: labelsForProposal(result, [odd(1)]) }).toEqual({ stopped: true, forProposal: [] });
+  });
+});
+
+describe('classifyUnclassified with a label cache', () => {
+  it('should send no run again and reuse its answer when the cache holds it from an earlier run', async () => {
+    const cache = new Map<string, string | null>();
+    await classifyUnclassified([odd(1), odd(2)], makeMockModels(['{"code":"AGENT_TIMED_OUT"}', '{"code":"NOT_A_CODE"}']).models, 5, {}, cache);
+    const second = makeMockModels([]);
+
+    const result = await classifyUnclassified([odd(1), odd(2)], second.models, 5, {}, cache);
+
+    expect({ calls: second.prompts.length, sent: result.sent, reused: result.reused, left: result.left, codes: result.groups.map((group) => group.code) }).toEqual({ calls: 0, sent: 0, reused: 2, left: 1, codes: ['AGENT_TIMED_OUT'] });
+  });
+
+  it('should keep no answer when the call fails, so the run is sent again next time', async () => {
+    const cache = new Map<string, string | null>();
+
+    await classifyUnclassified([odd(1)], makeMockModels([new Error('connection refused')]).models, 5, {}, cache);
+
+    expect([...cache.entries()]).toEqual([]);
+  });
+
+  it('should drop answers for runs no longer in the window when it runs again', async () => {
+    const cache = new Map<string, string | null>([['job-9', 'AGENT_TIMED_OUT']]);
+
+    await classifyUnclassified([odd(1)], makeMockModels(['{"code":"AGENT_FAILED"}']).models, 5, {}, cache);
+
+    expect([...cache.entries()]).toEqual([['job-1', 'AGENT_FAILED']]);
+  });
+
+  it('should leave the cap for runs not answered before when some are in the cache', async () => {
+    const cache = new Map<string, string | null>([['job-1', 'AGENT_FAILED']]);
+    const mock = makeMockModels(['{"code":"AGENT_FAILED"}']);
+
+    const result = await classifyUnclassified([odd(1), odd(2), odd(3)], mock.models, 1, {}, cache);
+
+    expect({ calls: mock.prompts.length, sent: result.sent, reused: result.reused }).toEqual({ calls: 1, sent: 1, reused: 1 });
+  });
 });
 
 const LABELLED: ModelClassification = {
