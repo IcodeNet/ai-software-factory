@@ -506,3 +506,16 @@ describe('createImproveTick persona notices that fail', () => {
     expect(notify.send.mock.calls.map((call) => (call[0] as { subject: string }).subject)).toEqual(['Factory improvement proposed: agent time limit 15 minutes to 30 minutes']);
   });
 });
+
+describe('createImproveTick workflow pull request (ADR 0147, step 5)', () => {
+  it('should send one notice naming the rule and the pull request when a workflow pull request opens', async () => {
+    const notify = fakeNotify();
+    const base = report({ changes: false });
+    const opened = { ...base, data: { ...base.data, workflowPullRequest: { rule: 'W2', pullRequest: 'https://example.test/acme/widgets/pull/11', alreadyProposed: false } } };
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(opened), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+
+    expect(notify.send.mock.calls.map((call) => (call[0] as { subject: string; correlationId: string })).map(({ subject, correlationId }) => ({ subject, correlationId }))).toEqual([{ subject: 'Factory improvement proposed: workflow rule W2 in factory.json', correlationId: 'factory-improve:workflow:W2' }]);
+  });
+});

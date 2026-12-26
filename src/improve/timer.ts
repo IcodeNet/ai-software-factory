@@ -114,6 +114,17 @@ function personaNotice(opened: { lessonId: string; pullRequest: string }): Notif
   };
 }
 
+/** Only factory-made values: the rule id and the pull request reference. */
+function workflowNotice(opened: { rule: string; pullRequest: string }): Notification {
+  return {
+    level: 'action_needed',
+    channel: IMPROVE_CHANNEL,
+    subject: `Factory improvement proposed: workflow rule ${opened.rule} in factory.json`,
+    body: [`The improvement report opened pull request ${opened.pullRequest} for review. It changes one workflows field in factory.json, by a fixed rule that only adds care, and is never merged by the factory.`, `Read the report: ${REPORT_COMMAND}`].join('\n'),
+    correlationId: `factory-improve:workflow:${opened.rule}`,
+  };
+}
+
 /**
  * One run of the report. With `openPr` it first checks that no ticket or scan is queued or running, and skips the tick
  * when one is (ADR 0135, Amendment 2); a report whose model step runs first checks again after it (Amendment 4). It logs a one-line summary, and sends one notice for each new proposal: a proposal already
@@ -124,7 +135,7 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
   let running: Promise<void> | undefined;
   let lastAnnounced: string | undefined;
   /**
-   * Persona notices not delivered yet, by pull request. A later run finds that pull request already proposed and would
+   * Persona and workflow notices not delivered yet, by pull request. A later run finds that pull request already proposed and would
    * not announce it, so a notice is kept until the notify adapter takes it. Kept in the process only (ADR 0147, step 4).
    */
   const pendingPersona = new Map<string, Notification>();
@@ -132,9 +143,9 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
     for (const [pullRequest, pending] of pendingPersona) {
       try {
         if ((await deps.notify.send(pending)).delivered) pendingPersona.delete(pullRequest);
-        else deps.logger.warn({ pullRequest }, 'timed improvement persona notice not delivered; kept to send again at the next tick');
+        else deps.logger.warn({ pullRequest }, 'timed improvement notice not delivered; kept to send again at the next tick');
       } catch (error) {
-        deps.logger.warn({ pullRequest, reason: error instanceof Error ? error.message : 'unknown' }, 'timed improvement persona notice not sent; kept to send again at the next tick');
+        deps.logger.warn({ pullRequest, reason: error instanceof Error ? error.message : 'unknown' }, 'timed improvement notice not sent; kept to send again at the next tick');
       }
     }
   };
@@ -165,9 +176,11 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
       changes: data.proposal.changes.map((change) => change.field),
       ...(data.pullRequest === undefined ? {} : { pullRequest: data.pullRequest, alreadyProposed: data.alreadyProposed === true }),
       ...(data.personaPullRequest === undefined ? {} : { personaPullRequest: data.personaPullRequest }),
+      ...(data.workflowPullRequest === undefined ? {} : { workflowPullRequest: data.workflowPullRequest }),
     };
     // Each pull request is announced on its own: a problem on one path never silences a pull request the other opened.
     if (data.personaPullRequest !== undefined && !data.personaPullRequest.alreadyProposed) pendingPersona.set(data.personaPullRequest.pullRequest, personaNotice(data.personaPullRequest));
+    if (data.workflowPullRequest !== undefined && !data.workflowPullRequest.alreadyProposed) pendingPersona.set(data.workflowPullRequest.pullRequest, workflowNotice(data.workflowPullRequest));
     await sendPending();
     if (result.problems.length > 0) {
       deps.logger.warn({ ...summary, problems: result.problems.map((problem) => problem.message) }, 'timed improvement report found problems');
