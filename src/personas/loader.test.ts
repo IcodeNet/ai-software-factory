@@ -37,6 +37,10 @@ describe('loadPersonas', () => {
     expect(registry.originOf('tester')).toBe('default');
   });
 
+  it('should give the hash of the project copy when the override won', () => {
+    expect(loadPersonas({ defaultsDir: DEFAULTS, projectDir: path.join(FIXTURES, 'narrow') }).fileSha256Of('coder')).toBe('8b178fe5e253ae0487f484a48754d00c4eadb11b3cffa027cdcb20f217021ec4');
+  });
+
   it('should refuse a path outside the narrowed globs when an override is active', () => {
     const registry = loadPersonas({ defaultsDir: DEFAULTS, projectDir: path.join(FIXTURES, 'narrow') });
 

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { personaSchema, type Persona, type PersonaRegistry } from '../ports/persona';
@@ -69,7 +70,13 @@ export function parsePersona(source: string, file: string): Persona {
   return result.data;
 }
 
-function readPersonaDir(dir: string): Persona[] {
+/** A persona with the SHA-256 of the exact bytes it was parsed from, so a record of this load never reads the file again. */
+interface ReadPersona {
+  persona: Persona;
+  sha256: string;
+}
+
+function readPersonaDir(dir: string): ReadPersona[] {
   const files = fs
     .readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.md') && entry.name.toLowerCase() !== 'readme.md')
@@ -78,7 +85,8 @@ function readPersonaDir(dir: string): Persona[] {
   return files.map((file) => {
     const size = fs.statSync(file).size;
     if (size > MAX_PERSONA_FILE_BYTES) throw new PersonaLoadError(file, [`file is ${size} bytes; the limit is ${MAX_PERSONA_FILE_BYTES}`]);
-    return parsePersona(fs.readFileSync(file, 'utf8'), file);
+    const bytes = fs.readFileSync(file);
+    return { persona: parsePersona(bytes.toString('utf8'), file), sha256: createHash('sha256').update(bytes).digest('hex') };
   });
 }
 
@@ -91,6 +99,8 @@ export interface LoadPersonasOptions {
 export interface EnforcedPersonaRegistry extends PersonaRegistry {
   /** Checks a path against the default and project policies together. */
   checkFile(personaId: string, filePath: string): PolicyDecision;
+  /** SHA-256 of the bytes the active persona was parsed from (the project copy when it won), or undefined for an unknown id. */
+  fileSha256Of(personaId: string): string | undefined;
 }
 
 /**
@@ -98,7 +108,9 @@ export interface EnforcedPersonaRegistry extends PersonaRegistry {
  * that widens anything, or names a new id, stops startup.
  */
 export function loadPersonas(options: LoadPersonasOptions): EnforcedPersonaRegistry {
-  const defaults = new Map(readPersonaDir(options.defaultsDir).map((persona) => [persona.id, persona]));
+  const defaultReads = readPersonaDir(options.defaultsDir);
+  const defaults = new Map(defaultReads.map(({ persona }) => [persona.id, persona]));
+  const hashes = new Map(defaultReads.map(({ persona, sha256 }) => [persona.id, sha256]));
   const missing = DEFAULT_PERSONA_IDS.filter((id) => !defaults.has(id));
   if (missing.length > 0) throw new PersonaLoadError(options.defaultsDir, [`missing default personas ${missing.join(', ')}`]);
 
@@ -108,7 +120,7 @@ export function loadPersonas(options: LoadPersonasOptions): EnforcedPersonaRegis
   const origins = new Map<string, 'default' | 'project'>([...defaults.keys()].map((id) => [id, 'default']));
   const policies = new Map([...defaults.values()].map((persona) => [persona.id, effectivePolicy(persona.filePolicy, persona.filePolicy)]));
 
-  for (const override of overrides) {
+  for (const { persona: override, sha256 } of overrides) {
     const file = path.join(options.projectDir as string, `${override.id}.md`);
     const base = defaults.get(override.id);
     if (!base) throw new PersonaLoadError(file, [`project files may only narrow a default persona; ${override.id} is not one`]);
@@ -118,6 +130,7 @@ export function loadPersonas(options: LoadPersonasOptions): EnforcedPersonaRegis
     active.set(override.id, { ...override, filePolicy: { allow: policy.allow, deny: policy.deny } });
     policies.set(override.id, policy);
     origins.set(override.id, 'project');
+    hashes.set(override.id, sha256);
   }
 
   return {
@@ -129,6 +142,7 @@ export function loadPersonas(options: LoadPersonasOptions): EnforcedPersonaRegis
       if (!policy) return { allowed: false, reason: `unknown persona ${personaId}` };
       return policy.check(filePath);
     },
+    fileSha256Of: (id) => hashes.get(id),
   };
 }
 
