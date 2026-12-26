@@ -27,9 +27,9 @@ afterEach(() => {
 describe('PERSONA_LESSONS', () => {
   it('should hold exactly the reviewed lines when the table is read', () => {
     expect(PERSONA_LESSONS).toEqual([
-      { code: 'REVIEW_REJECTED', persona: 'coder', id: 'review-rejected-1', text: 'Before you finish, compare your change with each acceptance criterion, and name in your summary the part of the change that meets it.' },
-      { code: 'VERIFY_FAILING', persona: 'coder', id: 'verify-failing-1', text: 'Before you finish, run the checks with the run-verify tool. If a check fails, fix the cause in your change, or say in your summary which check fails and why.' },
-      { code: 'NO_PROGRESS', persona: 'fixer', id: 'no-progress-1', text: 'If the same failure comes back after your fix, look for a different cause instead of repeating the same edit.' },
+      { code: 'REVIEW_REJECTED', persona: 'coder', id: 'review-rejected-1', text: 'Before you finish, compare your change with each acceptance criterion, and name in your summary the part of the change that meets it.', approved: true },
+      { code: 'VERIFY_FAILING', persona: 'coder', id: 'verify-failing-1', text: 'Before you finish, run the checks with the run-verify tool. If a check fails, fix the cause in your change, or say in your summary which check fails and why.', approved: false },
+      { code: 'NO_PROGRESS', persona: 'fixer', id: 'no-progress-1', text: 'If the same failure comes back after your fix, look for a different cause instead of repeating the same edit.', approved: false },
     ]);
   });
 
@@ -39,8 +39,8 @@ describe('PERSONA_LESSONS', () => {
 
   it('should name each problem when a table has a long line, an unknown code and a repeated id', () => {
     const problems = lessonTableProblems([
-      { code: 'NOT_A_CODE', persona: 'coder', id: 'a-1', text: 'Fine.' },
-      { code: 'NO_PROGRESS', persona: 'fixer', id: 'a-1', text: 'x'.repeat(301) },
+      { code: 'NOT_A_CODE', persona: 'coder', id: 'a-1', text: 'Fine.', approved: false },
+      { code: 'NO_PROGRESS', persona: 'fixer', id: 'a-1', text: 'x'.repeat(301), approved: false },
     ]);
 
     expect(problems).toEqual(['a-1: unknown fault code NOT_A_CODE', 'a-1: id used twice', 'a-1: 301 characters; the limit is 300']);
