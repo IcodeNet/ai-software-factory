@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-26
 
-This record was written as the design only (pull request #156). Built so far: step 1 (the setting, pull request #157) step 2 (the lesson table and the line builder, pull request #158) and step 3a (the `instruction_loads` table and the activation rule, pull request #159). Nothing reads them yet; the build plan below lists what is still to come.
+This record was written as the design only (pull request #156). Built so far: step 1 (the setting, pull request #157), step 2 (the lesson table and the line builder, pull request #158), and step 3a (the `instruction_loads` table and the activation rule, pull request #159). No proposal uses them yet (with a target set, the gateway already records `instruction_loads`); the build plan below lists what is still to come.
 
 ## Context
 
