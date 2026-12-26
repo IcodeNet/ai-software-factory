@@ -69,6 +69,13 @@ describe('openProposalPr', () => {
     expect(fake.calls).toEqual([`find ${BRANCH}`, `create ${BRANCH}`, 'remove', `delete ${BRANCH}`]);
   });
 
+  it('should keep the opened definition pull request when the worktree cannot be removed', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: BASE });
+    const result = await openProposalPr(input('factory.json'), { ...fake.vcs, remove: () => Promise.reject(new Error('worktree is locked')) });
+
+    expect({ status: result.status, warned: 'cleanupWarning' in result }).toEqual({ status: 'opened', warned: true });
+  });
+
   it('should still remove the worktree when making it fails partway', async () => {
     const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: BASE, createFails: true });
 
@@ -258,6 +265,30 @@ describe('openProposalPr for a workflow field (ADR 0147, step 5)', () => {
 
     await expect(openProposalPr(workflowInput({ historyProblem: () => Promise.resolve('factory.json last changed on the base branch at 2026-12-10T00:00:00.000Z') }), fake.vcs)).rejects.toThrow('refused: factory.json last changed on the base branch at 2026-12-10T00:00:00.000Z');
     expect(fake.calls.some((call) => call.startsWith('push'))).toBe(false);
+  });
+
+  it('should refuse a value no longer than the one in effect through the fallbacks, and accept a longer one', async () => {
+    const tooShort = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+    const longer = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+    const fallback = () => 120;
+
+    await expect(openProposalPr(workflowInput({ to: 48, branch: 'factory-improve/workflow-w2-48', effectiveBefore: fallback }), tooShort.vcs)).rejects.toThrow('refused: workflows.ticketToPr.plan.gate.expiryHours is 120 on the base branch with its fallbacks, and 48 would not be longer');
+    expect({ shortPushed: tooShort.calls.some((call) => call.startsWith('push')), longer: (await openProposalPr(workflowInput({ to: 168, branch: 'factory-improve/workflow-w2-168', effectiveBefore: fallback }), longer.vcs)).status }).toEqual({ shortPushed: false, longer: 'opened' });
+  });
+
+  it('should refuse before the push when another factory.json proposal reached the remote since the dry run', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+
+    await expect(openProposalPr(workflowInput({ beforePushProblem: () => Promise.resolve('a factory.json proposal branch is on the remote (factory-improve/1a2b3c4d)') }), fake.vcs)).rejects.toThrow('refused: a factory.json proposal branch is on the remote (factory-improve/1a2b3c4d)');
+    expect(fake.calls.some((call) => call.startsWith('push'))).toBe(false);
+  });
+
+  it('should keep the opened pull request and give a warning when the worktree cannot be removed', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+    const vcs = { ...fake.vcs, remove: () => Promise.reject(new Error('worktree is locked')) };
+    const result = await openProposalPr(workflowInput(), vcs);
+
+    expect({ status: result.status, pullRequest: result.pullRequest, warned: 'cleanupWarning' in result && (result.cleanupWarning ?? '').endsWith('could not be removed (worktree is locked); remove it by hand') }).toEqual({ status: 'opened', pullRequest: 'https://example.test/acme/widgets/pull/7', warned: true });
   });
 
   it('should stop before the push when the last check says a ticket started', async () => {

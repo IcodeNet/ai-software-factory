@@ -22,7 +22,7 @@ const setup = (options: { definition?: string; jobs?: WorkflowDryRunInput['jobs'
   repos.push(fixture.repo);
   const loads: InstructionLoad[] = options.recorded === false ? [] : [{ startId: 's1', loadedAt: options.loadedAt ?? '2026-12-01T00:00:00.000Z', target: 'factory.json', present: true, sha256: makeMockFileSha256(fixture.definitionFile), markers: [] }];
   const definition = JSON.parse(fs.readFileSync(fixture.definitionFile, 'utf8')) as FactoryDefinition;
-  const input: WorkflowDryRunInput = { jobs: options.jobs ?? makeMockExpiredJobs(3), loads, now: NOW, definitionFile: fixture.definitionFile, definition, ...(options.gateExpiryHours === undefined ? {} : { gateExpiryHours: options.gateExpiryHours }) };
+  const input: WorkflowDryRunInput = { jobs: options.jobs ?? makeMockExpiredJobs(3), loads, now: NOW, definitionFile: fixture.definitionFile, definition, definitionSha256: makeMockFileSha256(fixture.definitionFile), ...(options.gateExpiryHours === undefined ? {} : { gateExpiryHours: options.gateExpiryHours }) };
   return { ...fixture, input };
 };
 
@@ -97,6 +97,15 @@ describe('workflowDryRun', () => {
         sha256,
       },
     ]);
+  });
+
+  it('should keep the hash of the read the values came from when the file changes afterwards', async () => {
+    const { repo, definitionFile, input } = setup();
+    const sha256 = makeMockFileSha256(definitionFile);
+    fs.writeFileSync(definitionFile, '{"schemaVersion":1,"name":"acme-widgets","workflows":{"ticketToPr":{"plan":{"enabled":true,"gate":{"expiryHours":24}}}}}\n');
+    const [result] = await workflowDryRun(input, makeMockPersonaGit({ repo, landedAt: '2026-11-01T00:00:00.000Z' }));
+
+    expect({ from: result?.from, to: result?.to, sha256: result?.sha256 }).toEqual({ from: 72, to: 144, sha256 });
   });
 
   it('should stop at a week when doubling would pass it', async () => {

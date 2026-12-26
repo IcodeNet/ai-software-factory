@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FactoryDefinition } from '../definition/schema';
@@ -100,6 +99,8 @@ export interface WorkflowDryRunInput {
   now: Date;
   definitionFile?: string | undefined;
   definition?: FactoryDefinition | undefined;
+  /** The SHA-256 of the bytes `definition` was parsed from (loadDefinition), so the hash and the values come from one read. */
+  definitionSha256?: string | undefined;
   /** GATE_EXPIRY_HOURS as the shell or `.env` set it, raw; it wins over `limits.gateExpiryHours` in the definition. */
   gateExpiryHours?: string | undefined;
 }
@@ -130,7 +131,7 @@ export async function workflowDryRun(input: WorkflowDryRunInput, git: PersonaGit
   for (const rule of WORKFLOW_RULES.filter((candidate) => repeated.some((group) => group.code === candidate.code))) {
     const base = { rule: rule.id, code: rule.code, meaning: faultForCode(rule.code)?.action ?? '', field: rule.field };
     const result = (status: WorkflowProposalStatus, detail: string, extra: Partial<WorkflowProposal> = {}): WorkflowProposal => ({ ...base, status, detail, ...extra });
-    if (input.definitionFile === undefined || input.definition === undefined || !fs.existsSync(input.definitionFile)) {
+    if (input.definitionFile === undefined || input.definition === undefined || input.definitionSha256 === undefined || !fs.existsSync(input.definitionFile)) {
       results.push(result('no-definition', 'no valid factory.json was found, so there is no workflows section to change; set FACTORY_DEFINITION'));
       continue;
     }
@@ -169,8 +170,7 @@ export async function workflowDryRun(input: WorkflowDryRunInput, git: PersonaGit
       results.push(result('cooling-down', `${relative} last changed on the base branch at ${landed}; no new workflow proposal until ${PROPOSAL_COOLDOWN_DAYS} days after that`, { file: relative, from, to }));
       continue;
     }
-    const bytes = fs.readFileSync(input.definitionFile);
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const sha256 = input.definitionSha256;
     const activation = activationOf(input.loads ?? [], DEFINITION_TARGET, holdsHash(sha256));
     if (!activation.active) {
       results.push(result('not-active', `the gateway has not recorded loading ${relative} as it is now (instruction_loads, written at start when IMPROVE_PROPOSE_TARGETS is set), so no run counts yet`, { file: relative, from, to }));

@@ -177,7 +177,10 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
       ...(data.pullRequest === undefined ? {} : { pullRequest: data.pullRequest, alreadyProposed: data.alreadyProposed === true }),
       ...(data.personaPullRequest === undefined ? {} : { personaPullRequest: data.personaPullRequest }),
       ...(data.workflowPullRequest === undefined ? {} : { workflowPullRequest: data.workflowPullRequest }),
+      // A dry run's workflow changes, as `changes` reports the rule table's: the rule and its outcome only.
+      ...(data.workflowProposals === undefined ? {} : { workflowChanges: data.workflowProposals.map((item) => `${item.rule} ${item.status}`) }),
     };
+    if (data.cleanupWarnings !== undefined) deps.logger.warn({ warnings: data.cleanupWarnings }, 'timed improvement report: a pull request opened but its worktree was left behind');
     // Each pull request is announced on its own: a problem on one path never silences a pull request the other opened.
     if (data.personaPullRequest !== undefined && !data.personaPullRequest.alreadyProposed) pendingPersona.set(data.personaPullRequest.pullRequest, personaNotice(data.personaPullRequest));
     if (data.workflowPullRequest !== undefined && !data.workflowPullRequest.alreadyProposed) pendingPersona.set(data.workflowPullRequest.pullRequest, workflowNotice(data.workflowPullRequest));

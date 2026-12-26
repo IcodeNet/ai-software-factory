@@ -8,11 +8,11 @@ import { definitionToSettings } from '../../definition/to-settings';
 import { buildModels } from '../../adapters/registry';
 import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type LabelCache, type ModelClassification } from '../../improve/classify';
 import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
-import { gitProposalVcs, LeftoverBranchError, openProposalPr, ProposalStoppedError, type CodeHost, type PersonaFolders, type ProposalVcs } from '../../improve/open-pr';
+import { gitProposalVcs, LeftoverBranchError, openProposalPr, ProposalStoppedError, type CodeHost, type PersonaFolders, type ProposalPrResult, type ProposalVcs } from '../../improve/open-pr';
 import { goldenOutcomes, goldenSummary } from '../../improve/persona-golden';
 import { PERSONA_LESSONS } from '../../improve/persona-lessons';
 import { gitPersonaQuestions, personaBranch, personaDryRun, PROPOSAL_COOLDOWN_DAYS, publishHistoryProblem, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
-import { MAX_GATE_EXPIRY_HOURS, WORKFLOW_RULES, workflowBranch, workflowDryRun, type WorkflowProposal } from '../../improve/workflow-proposals';
+import { currentGateExpiry, MAX_GATE_EXPIRY_HOURS, WORKFLOW_RULES, workflowBranch, workflowDryRun, type WorkflowProposal } from '../../improve/workflow-proposals';
 import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
 import { createLogger } from '../../logging/logger';
@@ -50,6 +50,8 @@ export interface ImproveData {
   workflowProposals?: WorkflowProposal[];
   /** Present only when a workflow pull request was opened, or one was already waiting (ADR 0147, step 5). */
   workflowPullRequest?: { rule: string; pullRequest: string; alreadyProposed: boolean };
+  /** Present only when a pull request opened but its temporary worktree could not be removed. */
+  cleanupWarnings?: string[];
 }
 
 export interface ImproveDeps {
@@ -190,10 +192,10 @@ async function personaSection(env: Record<string, string | undefined>, evidence:
 }
 
 /** The workflow section of the report; a git failure gives a note, never a failed report. */
-async function workflowSection(env: Record<string, string | undefined>, local: Record<string, string | undefined>, evidence: Evidence, definitionFile: string | undefined, definition: FactoryDefinition | undefined, now: Date, deps: ImproveDeps): Promise<{ proposals?: WorkflowProposal[]; note?: string }> {
+async function workflowSection(env: Record<string, string | undefined>, local: Record<string, string | undefined>, evidence: Evidence, definitionFile: string | undefined, snapshot: { definition: FactoryDefinition; sha256: string } | undefined, now: Date, deps: ImproveDeps): Promise<{ proposals?: WorkflowProposal[]; note?: string }> {
   const git = deps.personaGit ?? gitPersonaQuestions(deps.runner, `origin/${env.BASE_BRANCH?.trim() || 'main'}`, openFinder(env, deps));
   try {
-    return { proposals: await workflowDryRun({ jobs: evidence.jobs, loads: evidence.instructionLoads, now, definitionFile, definition, gateExpiryHours: local.GATE_EXPIRY_HOURS }, git) };
+    return { proposals: await workflowDryRun({ jobs: evidence.jobs, loads: evidence.instructionLoads, now, definitionFile, ...(snapshot === undefined ? {} : { definition: snapshot.definition, definitionSha256: snapshot.sha256 }), gateExpiryHours: local.GATE_EXPIRY_HOURS }, git) };
   } catch (error) {
     return { note: `the workflow dry run (IMPROVE_PROPOSE_TARGETS=workflows) stopped: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}` };
   }
@@ -248,7 +250,8 @@ export async function improveProposeCommand(context: CliContext, options: Improv
   // Off (the default) adds nothing and asks git nothing, so the report, its JSON and the timer's notice are as before.
   const personaDirs = gatewayPersonaDirs(context, env, definition);
   const personas = targets.personas ? await personaSection(env, evidence, definitionFile, personaDirs, to, deps) : {};
-  const workflows = targets.workflows ? await workflowSection(env, local, evidence, definitionFile, definition, to, deps) : {};
+  // The values and the hash come from one read of the file, so a file changed in between cannot get another file's hash.
+  const workflows = targets.workflows ? await workflowSection(env, local, evidence, definitionFile, loaded?.ok === true ? { definition: loaded.definition, sha256: loaded.sha256 } : undefined, to, deps) : {};
   const notes = [...evidence.notes, ...(targets.note === undefined ? [] : [targets.note]), ...(personas.note === undefined ? [] : [personas.note]), ...(workflows.note === undefined ? [] : [workflows.note])];
   const report: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes, proposal, ...(personas.proposals === undefined ? {} : { personaProposals: personas.proposals }), ...(workflows.proposals === undefined ? {} : { workflowProposals: workflows.proposals }) };
   const data = early === undefined ? report : withStep(report, early, true);
@@ -266,7 +269,7 @@ export async function improveProposeCommand(context: CliContext, options: Improv
     // With persona or workflow targets the definition's "nothing to propose" is about its rule table only, so it says so.
     const scoped = { ...result, ...(result.notes === undefined ? {} : { notes: result.notes.map((note) => (note.message === NO_DEFINITION_CHANGE ? { ...note, message: 'no change to factory.json to propose, so no pull request was opened for it' } : note)) }) };
     const afterPersona = targets.personas ? await openPersonaPr(context, scoped, personaDirs, options, deps) : scoped;
-    return targets.workflows ? openWorkflowPr(context, afterPersona, options, deps) : afterPersona;
+    return targets.workflows ? openWorkflowPr(context, afterPersona, local.GATE_EXPIRY_HOURS, options, deps) : afterPersona;
   };
   if (early !== undefined) {
     const done = () => Promise.resolve(early);
@@ -282,6 +285,9 @@ export async function improveProposeCommand(context: CliContext, options: Improv
 }
 
 const NO_DEFINITION_CHANGE = 'no change to propose, so no pull request was opened';
+
+/** A pull request that opened, with the clean-up warning (a worktree left behind) kept beside it, never in its place. */
+const withCleanup = (data: ImproveData, outcome: ProposalPrResult): ImproveData => ('cleanupWarning' in outcome && outcome.cleanupWarning !== undefined ? { ...data, cleanupWarnings: [...(data.cleanupWarnings ?? []), outcome.cleanupWarning] } : data);
 
 async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
   const failed = (problem: Problem): CommandResult<ImproveData> => ({ command: 'improve propose', exitCode: 1, data, problems: [problem] });
@@ -315,7 +321,7 @@ async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps)
   }
   try {
     const opened = await openProposalPr({ relativeFile, proposal: data.proposal, title: prTitle(data.proposal), body: prBody(data, relativeFile) }, deps.vcsFor(config, provider, repoPath));
-    return { command: 'improve propose', exitCode: 0, data: { ...data, pullRequest: opened.pullRequest, alreadyProposed: opened.status === 'already_proposed' }, problems: [] };
+    return { command: 'improve propose', exitCode: 0, data: withCleanup({ ...data, pullRequest: opened.pullRequest, alreadyProposed: opened.status === 'already_proposed' }, opened), problems: [] };
   } catch (error) {
     if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}. Delete it to propose the change again; first check it holds nothing you want to keep`, fix: `git -C ${shellQuote(repoPath)} push origin --delete ${error.branch}` });
     return failed({ message: `could not open the pull request: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}`, fix: `${CLI} improve propose   # read the dry-run report, fix the cause, then add --open-pr again` });
@@ -355,12 +361,14 @@ async function publishPlace(context: CliContext, file: string | undefined, kind:
  * Opens one pull request for the first workflow change the dry run would propose (ADR 0147, step 5), through
  * openProposalPr: base bytes checked, the cool-down asked again of the fetched base, the allow-list, no merge.
  */
-async function openWorkflowPr(context: CliContext, result: CommandResult<ImproveData>, options: ImproveOptions, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
+async function openWorkflowPr(context: CliContext, result: CommandResult<ImproveData>, gateExpiryHours: string | undefined, options: ImproveOptions, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
   const chosen = (result.data.workflowProposals ?? []).find((item) => item.status === 'would-propose');
   const rule = chosen === undefined ? undefined : WORKFLOW_RULES.find((candidate) => candidate.id === chosen.rule);
   if (chosen === undefined || rule === undefined || chosen.file === undefined || chosen.sha256 === undefined || chosen.to === undefined) return result;
   const withNote = (note: string): CommandResult<ImproveData> => ({ ...result, data: { ...result.data, notes: [...result.data.notes, note] } });
   const failed = (problem: Problem): CommandResult<ImproveData> => ({ ...result, exitCode: 1, problems: [...result.problems, problem] });
+  // One factory.json proposal at a time: the rule table's pull request opened in this run comes first.
+  if (result.data.pullRequest !== undefined && result.data.alreadyProposed !== true) return withNote(`no pull request for workflow rule ${rule.id}: this run opened another factory.json proposal, and only one is open at a time; the next run looks again`);
   if (options.stillIdle?.() === false) return withNote(`no pull request for workflow rule ${rule.id}: a ticket or scan started; the next run tries again`);
   const place = await publishPlace(context, result.data.definitionFile, 'workflow', deps);
   if ('problem' in place) return failed(place.problem);
@@ -382,12 +390,18 @@ async function openWorkflowPr(context: CliContext, result: CommandResult<Improve
           return landed !== undefined && now.getTime() - Date.parse(landed) < PROPOSAL_COOLDOWN_DAYS * DAY_MS ? `${chosen.file ?? ''} last changed on the base branch at ${landed}; no new workflow proposal until ${PROPOSAL_COOLDOWN_DAYS} days after that` : undefined;
         },
         beforePush: () => options.stillIdle?.() !== false,
+        // Another run (typed or timed) may have opened a factory.json proposal since the dry run looked.
+        beforePushProblem: async () => {
+          const others = (await git.remoteBranches(repoPath, 'factory-improve/')).filter((name) => !name.startsWith('factory-improve/persona-'));
+          return others.length > 0 ? `a factory.json proposal branch is on the remote (${others.join(', ')}), and only one factory.json proposal is open at a time` : undefined;
+        },
+        effectiveBefore: (base) => currentGateExpiry(base, gateExpiryHours),
         title: `Factory improvement: plan gate waits ${chosen.to} hours instead of ${chosen.from ?? ''} (rule ${rule.id})`,
         body: workflowPrBody(result.data, chosen),
       },
       deps.vcsFor(config, provider, repoPath),
     );
-    return { ...result, data: { ...result.data, workflowPullRequest: { rule: rule.id, pullRequest: outcome.pullRequest, alreadyProposed: outcome.status === 'already_proposed' } } };
+    return { ...result, data: withCleanup({ ...result.data, workflowPullRequest: { rule: rule.id, pullRequest: outcome.pullRequest, alreadyProposed: outcome.status === 'already_proposed' } }, outcome) };
   } catch (error) {
     if (error instanceof ProposalStoppedError) return withNote(`no pull request for workflow rule ${rule.id}: ${error.message}; nothing was pushed, and the next run tries again`);
     if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}. Delete it to propose the change again; first check it holds nothing you want to keep`, fix: `git -C ${shellQuote(repoPath)} push origin --delete ${error.branch}` });
@@ -460,7 +474,7 @@ async function openPersonaPr(context: CliContext, result: CommandResult<ImproveD
       },
       deps.vcsFor(config, provider, repoPath),
     );
-    return { ...result, data: { ...withNotes(result.data), personaPullRequest: { lessonId: lesson.id, pullRequest: outcome.pullRequest, alreadyProposed: outcome.status === 'already_proposed' } } };
+    return { ...result, data: withCleanup({ ...withNotes(result.data), personaPullRequest: { lessonId: lesson.id, pullRequest: outcome.pullRequest, alreadyProposed: outcome.status === 'already_proposed' } }, outcome) };
   } catch (error) {
     if (error instanceof ProposalStoppedError) return { ...result, data: withNotes(result.data, [`no pull request for lesson ${chosen.lessonId}: ${error.message}; nothing was pushed, and the next run tries again`]) };
     if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}. Delete it to propose the lesson again; first check it holds nothing you want to keep`, fix: `git -C ${shellQuote(repoPath)} push origin --delete ${error.branch}` });
@@ -574,6 +588,7 @@ export function formatImprove(data: ImproveData): string {
   if (data.personaProposals !== undefined) lines.push(...formatPersonaProposals(data.personaProposals, data.personaPullRequest !== undefined));
   if (data.workflowProposals !== undefined) lines.push(...formatWorkflowProposals(data.workflowProposals, data.workflowPullRequest !== undefined));
   if (data.modelClassification !== undefined) lines.push(...formatModelClassification(data.modelClassification, data.modelLabelsCounted === true));
+  lines.push(...(data.cleanupWarnings ?? []).map((warning) => `Warning: ${warning}`));
   if (data.workflowPullRequest !== undefined) lines.push(data.workflowPullRequest.alreadyProposed ? `Already proposed: workflow rule ${data.workflowPullRequest.rule} is waiting for review in ${pullRequestName(data.workflowPullRequest.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.workflowPullRequest.pullRequest)} for workflow rule ${data.workflowPullRequest.rule}`);
   if (data.personaPullRequest !== undefined) lines.push(data.personaPullRequest.alreadyProposed ? `Already proposed: lesson ${data.personaPullRequest.lessonId} is waiting for review in ${pullRequestName(data.personaPullRequest.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.personaPullRequest.pullRequest)} for lesson ${data.personaPullRequest.lessonId}`);
   if (data.pullRequest !== undefined) lines.push(data.alreadyProposed === true ? `Already proposed: this change is waiting for review in ${pullRequestName(data.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.pullRequest)}`);
