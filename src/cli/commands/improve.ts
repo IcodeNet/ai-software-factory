@@ -8,8 +8,9 @@ import type { FactoryDefinition } from '../../definition/schema';
 import { definitionToSettings } from '../../definition/to-settings';
 import { buildModels } from '../../adapters/registry';
 import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type LabelCache, type ModelClassification } from '../../improve/classify';
-import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
+import { EvidenceFileError, MAX_JOBS, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
 import { gitProposalVcs, LeftoverBranchError, openProposalPr, ProposalStoppedError, type CodeHost, type PersonaFolders, type ProposalPrResult, type ProposalVcs } from '../../improve/open-pr';
+import { describeEarlierChange, EARLIER_CHANGE_MAX_DAYS, earlierChanges, type EarlierChange, type SpanCount } from '../../improve/earlier-changes';
 import { goldenOutcomes, goldenSummary } from '../../improve/persona-golden';
 import { lessonIdsIn, PERSONA_LESSONS } from '../../improve/persona-lessons';
 import { gitPersonaQuestions, personaBranch, personaDryRun, PROPOSAL_COOLDOWN_DAYS, publishHistoryProblem, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
@@ -53,6 +54,8 @@ export interface ImproveData {
   workflowPullRequest?: { rule: string; pullRequest: string; alreadyProposed: boolean };
   /** Present only when a pull request opened but its temporary worktree could not be removed. */
   cleanupWarnings?: string[];
+  /** Present only with a target in IMPROVE_PROPOSE_TARGETS: each factory change in effect, with its causes before and after it (ADR 0147, step 6). */
+  earlierChanges?: EarlierChange[];
 }
 
 export interface ImproveDeps {
@@ -204,6 +207,21 @@ async function workflowSection(env: Record<string, string | undefined>, local: R
   }
 }
 
+/**
+ * The "Earlier changes" section: the changes in effect by the newest gateway start, each with its causes counted in
+ * its own 30 days before and the time since, every span read on its own so one busy span cannot crowd out another.
+ */
+function earlierSection(database: string, evidence: Evidence, now: Date): EarlierChange[] | undefined {
+  const loads = evidence.instructionLoads;
+  if (loads === undefined) return undefined;
+  try {
+    return earlierChanges(loads, now, (fromIso, toIso) => readEvidence(database, fromIso, toIso).jobs);
+  } catch (error) {
+    if (error instanceof EvidenceFileError) return undefined;
+    throw error;
+  }
+}
+
 function parseDays(value: string | undefined): number {
   if (value === undefined) return DEFAULT_IMPROVE_DAYS;
   const days = Number(value);
@@ -255,8 +273,9 @@ export async function improveProposeCommand(context: CliContext, options: Improv
   const personas = targets.personas ? await personaSection(env, evidence, definitionFile, personaDirs, to, deps) : {};
   // The values and the hash come from one read of the file, so a file changed in between cannot get another file's hash.
   const workflows = targets.workflows ? await workflowSection(env, local, evidence, definitionFile, loaded?.ok === true ? { definition: loaded.definition, sha256: loaded.sha256 } : undefined, personaDirs, to, deps) : {};
+  const earlier = targets.personas || targets.workflows ? earlierSection(database, evidence, to) : undefined;
   const notes = [...evidence.notes, ...(targets.note === undefined ? [] : [targets.note]), ...(personas.note === undefined ? [] : [personas.note]), ...(workflows.note === undefined ? [] : [workflows.note])];
-  const report: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes, proposal, ...(personas.proposals === undefined ? {} : { personaProposals: personas.proposals }), ...(workflows.proposals === undefined ? {} : { workflowProposals: workflows.proposals }) };
+  const report: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes, proposal, ...(personas.proposals === undefined ? {} : { personaProposals: personas.proposals }), ...(workflows.proposals === undefined ? {} : { workflowProposals: workflows.proposals }), ...(earlier === undefined ? {} : { earlierChanges: earlier }) };
   const data = early === undefined ? report : withStep(report, early, true);
   const validateFix = `${CLI} definition validate --file ${shellQuote(definitionFile ?? DEFAULT_DEFINITION_FILE)}`;
   const problems: Problem[] = [
@@ -433,7 +452,7 @@ export function workflowPrBody(data: ImproveData, item: WorkflowProposal): strin
     ? [
         `Rule W1, a fixed rule in \`src/improve/workflow-proposals.ts\`: set \`${item.field}\` to true. Before: the plan stage is off (the field is unset or false).`,
         '',
-        'What it means for each ticket: before any code is written, a planner agent writes a plan and a person approves it, edits it or asks for changes at the plan gate. **Every new ticket from the webhook will wait for a person to approve its plan.** Scan tickets, defect fixes and resumed runs do not plan (ADR 0130). This adds a human check and removes none.',
+        "What it means for each ticket: before any code is written, a planner agent writes a plan and a person approves it, edits it or asks for changes at the plan gate. **Every new ticket sent to the gateway's ticket webhook (the `/webhooks/jira-or-ado` route) will wait for a person to approve its plan.** Tickets from chat intake and other routed sources (`POST /sources/:id`), scan tickets, defect fixes, pull-request feedback runs and resumed runs do not plan (ADR 0130). This adds a human check and removes none.",
         '',
         `The cheaper fix came first: lesson \`${item.lesson?.id ?? ''}\` is in the agent's instructions, and the failure kept repeating after it took effect.`,
         '',
@@ -618,6 +637,7 @@ export function formatImprove(data: ImproveData): string {
   }
   if (data.personaProposals !== undefined) lines.push(...formatPersonaProposals(data.personaProposals, data.personaPullRequest !== undefined));
   if (data.workflowProposals !== undefined) lines.push(...formatWorkflowProposals(data.workflowProposals, data.workflowPullRequest !== undefined));
+  if (data.earlierChanges !== undefined) lines.push(...formatEarlierChanges(data.earlierChanges));
   if (data.modelClassification !== undefined) lines.push(...formatModelClassification(data.modelClassification, data.modelLabelsCounted === true));
   lines.push(...(data.cleanupWarnings ?? []).map((warning) => `Warning: ${warning}`));
   if (data.workflowPullRequest !== undefined) lines.push(data.workflowPullRequest.alreadyProposed ? `Already proposed: workflow rule ${data.workflowPullRequest.rule} is waiting for review in ${pullRequestName(data.workflowPullRequest.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.workflowPullRequest.pullRequest)} for workflow rule ${data.workflowPullRequest.rule}`);
@@ -639,6 +659,23 @@ function formatWorkflowProposals(proposals: readonly WorkflowProposal[], prOpene
       : `the latest of four: when the gateway first loaded ${item.file ?? 'factory.json'} as it is now, when it last landed on the base branch, when the gateway first loaded lesson ${item.lesson.id}, and when ${item.lesson.file} last landed`;
     if (item.countsFrom !== undefined) lines.push(`    runs count from ${item.countsFrom} (${window}): ${item.tickets ?? 0} tickets`);
     lines.push(...(item.runs ?? []).map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
+  }
+  return lines;
+}
+
+/** Only factory-made values: lesson ids, fields and values, fault codes with their fixed meaning, dates and counts. */
+function formatEarlierChanges(changes: readonly EarlierChange[]): string[] {
+  const lines = ['Earlier changes in effect (how often their causes came back before and after each took effect; small counts prove little, and other changes land too, so a drop is not proof that a change helped):'];
+  if (changes.length === 0) lines.push('  none: no factory lesson is in a persona file, and the plan stage is off with no plan gate expiry set, by the newest gateway start');
+  const days = (count: SpanCount) => `${count.days} ${count.days === 1 ? 'day' : 'days'}`;
+  const span = (count: SpanCount, when: string) => {
+    if (count.incomplete === 'row-limit') return `not known exactly for the ${days(count)} ${when}: the ledger read stopped at its limit of ${MAX_JOBS} runs, so at least ${count.tickets} ${count.tickets === 1 ? 'ticket' : 'tickets'}`;
+    if (count.incomplete === 'too-old') return `not known exactly for the ${days(count)} ${when}: that span starts more than ${EARLIER_CHANGE_MAX_DAYS} days ago, further back than the report reads, so at least ${count.tickets} ${count.tickets === 1 ? 'ticket' : 'tickets'}`;
+    return `${count.tickets} ${count.tickets === 1 ? 'ticket' : 'tickets'} in the ${days(count)} ${when}`;
+  };
+  for (const change of changes) {
+    lines.push(`  ${describeEarlierChange(change)}, for ${change.codes.map((item) => item.code).join(' or ')}: in effect since ${change.activeSince}. Before: ${span(change.before, 'before')}. After: ${span(change.after, 'since')}.`);
+    lines.push(...change.codes.map((item) => `    ${item.code} means: ${item.meaning}`));
   }
   return lines;
 }
