@@ -72,7 +72,7 @@ A later version will let the report also propose two more kinds of change, each 
 - **`personas`**: one fixed lesson line, written and reviewed in advance, added to an agent's written instructions (a persona file in `personas/`) when one cause keeps repeating. No text from a failed run is ever copied in.
 - **`workflows`**: a field in the `workflows` section of `factory.json`, and only a change that adds care, such as giving a person longer to answer the plan gate.
 
-You pick them with `IMPROVE_PROPOSE_TARGETS`, for example `IMPROVE_PROPOSE_TARGETS=personas`. Empty (the default) keeps the report exactly as it is today. **Today the setting does nothing**: the gateway checks its value (an unknown name, such as `gates`, stops it at start), but nothing reads it until the later build steps of ADR 0147 land. `factory.json` cannot set it, so a file the report may change can never widen what the report may change.
+You pick them with `IMPROVE_PROPOSE_TARGETS`, for example `IMPROVE_PROPOSE_TARGETS=personas`. Empty (the default) keeps the report exactly as it is today. **Today the setting does nothing**: the gateway checks its value (an unknown name, such as `gates`, stops it at start), but nothing reads it until the later build steps of ADR 0147 land. `factory.json` cannot set it, so a file the report may change can never widen what the report may change. The fixed lesson lines are already written, in `src/improve/persona-lessons.ts`, but nothing adds them to a persona yet.
 
 ## What happens, step by step
 
