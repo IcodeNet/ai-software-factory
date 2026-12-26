@@ -8,9 +8,9 @@ import type { FactoryDefinition } from '../../definition/schema';
 import { definitionToSettings } from '../../definition/to-settings';
 import { buildModels } from '../../adapters/registry';
 import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type LabelCache, type ModelClassification } from '../../improve/classify';
-import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
+import { EvidenceFileError, MAX_JOBS, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
 import { gitProposalVcs, LeftoverBranchError, openProposalPr, ProposalStoppedError, type CodeHost, type PersonaFolders, type ProposalPrResult, type ProposalVcs } from '../../improve/open-pr';
-import { earlierChanges, earliestNeeded, type EarlierChange } from '../../improve/earlier-changes';
+import { describeEarlierChange, EARLIER_CHANGE_MAX_DAYS, earlierChanges, type EarlierChange, type SpanCount } from '../../improve/earlier-changes';
 import { goldenOutcomes, goldenSummary } from '../../improve/persona-golden';
 import { lessonIdsIn, PERSONA_LESSONS } from '../../improve/persona-lessons';
 import { gitPersonaQuestions, personaBranch, personaDryRun, PROPOSAL_COOLDOWN_DAYS, publishHistoryProblem, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
@@ -208,17 +208,14 @@ async function workflowSection(env: Record<string, string | undefined>, local: R
 }
 
 /**
- * The "Earlier changes" section: the changes in effect by the newest gateway start, with their causes counted in the
- * 30 days before each became active and the time since. The ledger is read again over that span (at most a year back).
+ * The "Earlier changes" section: the changes in effect by the newest gateway start, each with its causes counted in
+ * its own 30 days before and the time since, every span read on its own so one busy span cannot crowd out another.
  */
 function earlierSection(database: string, evidence: Evidence, now: Date): EarlierChange[] | undefined {
   const loads = evidence.instructionLoads;
   if (loads === undefined) return undefined;
-  const needed = earliestNeeded(loads, now);
-  if (needed === undefined) return [];
-  const from = new Date(Math.max(needed.getTime(), now.getTime() - MAX_IMPROVE_DAYS * DAY_MS));
   try {
-    return earlierChanges(loads, readEvidence(database, from.toISOString(), now.toISOString()).jobs, now);
+    return earlierChanges(loads, now, (fromIso, toIso) => readEvidence(database, fromIso, toIso).jobs);
   } catch (error) {
     if (error instanceof EvidenceFileError) return undefined;
     throw error;
@@ -666,14 +663,19 @@ function formatWorkflowProposals(proposals: readonly WorkflowProposal[], prOpene
   return lines;
 }
 
-/** Only factory-made values: lesson ids, fields and values, fault codes, dates and counts. */
+/** Only factory-made values: lesson ids, fields and values, fault codes with their fixed meaning, dates and counts. */
 function formatEarlierChanges(changes: readonly EarlierChange[]): string[] {
-  const lines = [`Earlier changes in effect (how often their causes came back before and after each took effect; small counts prove little, and other changes land too, so a drop is not proof that a change helped):`];
-  if (changes.length === 0) lines.push('  none: no factory lesson or workflow change is in effect by the newest gateway start');
-  const count = (tickets: number) => `${tickets} ${tickets === 1 ? 'ticket' : 'tickets'}`;
+  const lines = ['Earlier changes in effect (how often their causes came back before and after each took effect; small counts prove little, and other changes land too, so a drop is not proof that a change helped):'];
+  if (changes.length === 0) lines.push('  none: no factory lesson is in a persona file, and the plan stage is off with no plan gate expiry set, by the newest gateway start');
+  const days = (count: SpanCount) => `${count.days} ${count.days === 1 ? 'day' : 'days'}`;
+  const span = (count: SpanCount, when: string) => {
+    if (count.incomplete === 'row-limit') return `not known exactly for the ${days(count)} ${when}: the ledger read stopped at its limit of ${MAX_JOBS} runs, so at least ${count.tickets} ${count.tickets === 1 ? 'ticket' : 'tickets'}`;
+    if (count.incomplete === 'too-old') return `not known exactly for the ${days(count)} ${when}: that span starts more than ${EARLIER_CHANGE_MAX_DAYS} days ago, further back than the report reads, so at least ${count.tickets} ${count.tickets === 1 ? 'ticket' : 'tickets'}`;
+    return `${count.tickets} ${count.tickets === 1 ? 'ticket' : 'tickets'} in the ${days(count)} ${when}`;
+  };
   for (const change of changes) {
-    const what = change.kind === 'lesson' ? `lesson ${change.id} in the ${change.target.replace(/^persona:/, '')} persona` : `${change.id} in factory.json`;
-    lines.push(`  ${what}, for ${change.codes.join(' or ')}: in effect since ${change.activeSince}. Before: ${count(change.before.tickets)} in the ${change.before.days} days before. After: ${count(change.after.tickets)} in the ${change.after.days} ${change.after.days === 1 ? 'day' : 'days'} since.`);
+    lines.push(`  ${describeEarlierChange(change)}, for ${change.codes.map((item) => item.code).join(' or ')}: in effect since ${change.activeSince}. Before: ${span(change.before, 'before')}. After: ${span(change.after, 'since')}.`);
+    lines.push(...change.codes.map((item) => `    ${item.code} means: ${item.meaning}`));
   }
   return lines;
 }

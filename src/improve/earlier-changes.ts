@@ -1,63 +1,86 @@
-import type { FailedJob } from './evidence';
+import { faultForCode } from '../fault/taxonomy';
+import { MAX_JOBS, type FailedJob } from './evidence';
 import { activationOf, DEFINITION_TARGET, holdsMarker, personaTarget, type InstructionLoad } from './instruction-loads';
 import { PERSONA_LESSONS } from './persona-lessons';
 import { groupFailures } from './propose';
-import { WORKFLOW_RULES } from './workflow-proposals';
+import { EXPIRY_FIELD, PLAN_ENABLED_FIELD, WORKFLOW_RULES } from './workflow-proposals';
 
 const DAY_MS = 86_400_000;
 /** The length of the "before" and the most of the "after" span, so the two counts are comparable. */
 export const EARLIER_CHANGE_DAYS = 30;
+/** The report never reads further back than this, as `--days` cannot. */
+export const EARLIER_CHANGE_MAX_DAYS = 365;
 
-/** One factory change now in effect, with how often its causes came back before and after it took effect (ADR 0147, item 6). */
-export interface EarlierChange {
-  kind: 'lesson' | 'workflow';
-  /** A lesson id, or `field=value` for a workflow field a rule may set. */
-  id: string;
-  /** `persona:<id>` or `factory.json`. */
-  target: string;
-  /** The fault codes the change is meant to bring down. */
-  codes: string[];
-  /** When the gateway first ran with it, from instruction_loads. */
-  activeSince: string;
-  before: { from: string; tickets: number; days: number };
-  after: { to: string; tickets: number; days: number };
-}
-
-/** The markers the newest present row of a target holds: what is in effect now. */
-function markersNow(loads: readonly InstructionLoad[], target: string): string[] {
-  const rows = loads.filter((load) => load.target === target);
-  const newest = rows.at(-1);
-  return newest === undefined || !newest.present ? [] : newest.markers;
-}
-
-/** Different tickets with any of the codes, by the fixed rules only, created after `from` and up to `to`. */
-function ticketsIn(jobs: readonly FailedJob[], codes: readonly string[], from: number, to: number): number {
-  const inSpan = jobs.filter((job) => Date.parse(job.createdAt) > from && Date.parse(job.createdAt) <= to);
-  const keys = new Set(groupFailures(inSpan).filter((group) => codes.includes(group.code)).flatMap((group) => group.runs.map((run) => run.ticket)));
-  return keys.size;
+/** A count of different tickets over a span, or why it is not known exactly. */
+export interface SpanCount {
+  from: string;
+  to: string;
+  days: number;
+  tickets: number;
+  /** Set when the count may be too low: the read reached its row limit, or the span starts before the report reads. */
+  incomplete?: 'row-limit' | 'too-old';
 }
 
 /**
- * Pure: every factory lesson and workflow value in effect now, by the newest gateway start, with the tickets its causes
- * hit in the 30 days before it became active and in the time since (at most 30 days). Only factory-made values; a
- * small count proves little, and other changes land too, so this is for a reviewer to read, not a verdict.
+ * One change in effect by the newest gateway start, with how often its causes came back before and after it took
+ * effect (ADR 0147, item 6): a factory lesson, the plan stage switched on, or the plan gate expiry in effect, whoever set them.
  */
-export function earlierChanges(loads: readonly InstructionLoad[], jobs: readonly FailedJob[], now: Date): EarlierChange[] {
+export interface EarlierChange {
+  kind: 'lesson' | 'workflow';
+  /** A lesson id, or `field=value` for the plan stage or the plan gate expiry. */
+  id: string;
+  /** `persona:<id>` or `factory.json`. */
+  target: string;
+  /** The fault codes the change is meant to bring down, each with its fixed meaning. */
+  codes: Array<{ code: string; meaning: string }>;
+  /** When the gateway first ran with it, from instruction_loads. */
+  activeSince: string;
+  before: SpanCount;
+  after: SpanCount;
+}
+
+/** Reads the failed and held runs created in a span; the report passes the ledger read. */
+export type ReadRuns = (fromIso: string, toIso: string) => readonly FailedJob[];
+
+/** The markers the newest present row of a target holds: what is in effect now. */
+function markersNow(loads: readonly InstructionLoad[], target: string): string[] {
+  const newest = loads.filter((load) => load.target === target).at(-1);
+  return newest === undefined || !newest.present ? [] : newest.markers;
+}
+
+/**
+ * Different tickets with any of the codes, by the fixed rules only, in one span read on its own. A span that starts
+ * before the report's one-year limit is read from the limit and marked; so is a read that returned MAX_JOBS rows.
+ */
+function countSpan(read: ReadRuns, codes: readonly string[], from: number, to: number, now: Date): SpanCount {
+  const limit = now.getTime() - EARLIER_CHANGE_MAX_DAYS * DAY_MS;
+  const start = Math.max(from, limit);
+  const jobs = start < to ? read(new Date(start).toISOString(), new Date(to).toISOString()) : [];
+  const inSpan = jobs.filter((job) => Date.parse(job.createdAt) > start && Date.parse(job.createdAt) <= to);
+  const tickets = new Set(groupFailures(inSpan).filter((group) => codes.includes(group.code)).flatMap((group) => group.runs.map((run) => run.ticket))).size;
+  const incomplete = jobs.length >= MAX_JOBS ? 'row-limit' : from < limit ? 'too-old' : undefined;
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), days: Math.max(0, Math.floor((to - from) / DAY_MS)), tickets, ...(incomplete === undefined ? {} : { incomplete }) };
+}
+
+/**
+ * Every factory lesson in a persona file, the plan stage switched on, and the plan gate expiry in effect (whoever set
+ * them), by the newest gateway start, with the tickets their causes hit in the 30 days before each became active and in
+ * the time since (at most 30 days). Only factory-made values; a small count proves little, and other changes land too.
+ */
+export function earlierChanges(loads: readonly InstructionLoad[], now: Date, read: ReadRuns): EarlierChange[] {
   const changes: EarlierChange[] = [];
-  const add = (kind: EarlierChange['kind'], id: string, target: string, codes: string[], marker: string) => {
+  const add = (kind: EarlierChange['kind'], id: string, target: string, codes: readonly string[], marker: string) => {
     const activation = activationOf(loads, target, holdsMarker(marker));
     if (!activation.active) return;
     const since = Date.parse(activation.since);
-    const beforeFrom = since - EARLIER_CHANGE_DAYS * DAY_MS;
-    const afterTo = Math.min(now.getTime(), since + EARLIER_CHANGE_DAYS * DAY_MS);
     changes.push({
       kind,
       id,
       target,
-      codes,
+      codes: codes.map((code) => ({ code, meaning: faultForCode(code)?.action ?? '' })),
       activeSince: activation.since,
-      before: { from: new Date(beforeFrom).toISOString(), tickets: ticketsIn(jobs, codes, beforeFrom, since), days: EARLIER_CHANGE_DAYS },
-      after: { to: new Date(afterTo).toISOString(), tickets: ticketsIn(jobs, codes, since, afterTo), days: Math.max(0, Math.floor((afterTo - since) / DAY_MS)) },
+      before: countSpan(read, codes, since - EARLIER_CHANGE_DAYS * DAY_MS, since, now),
+      after: countSpan(read, codes, since, Math.min(now.getTime(), since + EARLIER_CHANGE_DAYS * DAY_MS), now),
     });
   };
   for (const lesson of PERSONA_LESSONS) {
@@ -66,15 +89,17 @@ export function earlierChanges(loads: readonly InstructionLoad[], jobs: readonly
   const definitionMarkers = markersNow(loads, DEFINITION_TARGET);
   for (const rule of WORKFLOW_RULES) {
     const marker = definitionMarkers.find((candidate) => candidate.startsWith(`${rule.field}=`));
-    // W1 counts only when it switched the stage on; a plan stage written as off is not a change of the loop's.
-    if (marker === undefined || (rule.id === 'W1' && marker !== `${rule.field}=true`)) continue;
-    add('workflow', marker, DEFINITION_TARGET, [...rule.codes], marker);
+    // A plan stage written as off is no change towards care, so only `true` is listed.
+    if (marker === undefined || (rule.field === PLAN_ENABLED_FIELD && marker !== `${rule.field}=true`)) continue;
+    add('workflow', marker, DEFINITION_TARGET, rule.codes, marker);
   }
   return changes;
 }
 
-/** The earliest start any change needs evidence from: 30 days before the oldest activation, for the wider ledger read. */
-export function earliestNeeded(loads: readonly InstructionLoad[], now: Date): Date | undefined {
-  const starts = earlierChanges(loads, [], now).map((change) => Date.parse(change.before.from));
-  return starts.length === 0 ? undefined : new Date(Math.min(...starts));
+/** The change in plain words, with the field named in brackets for a reader who wants to find it. */
+export function describeEarlierChange(change: Pick<EarlierChange, 'kind' | 'id' | 'target'>): string {
+  if (change.kind === 'lesson') return `lesson ${change.id} in the ${change.target.replace(/^persona:/, '')} persona`;
+  if (change.id === `${PLAN_ENABLED_FIELD}=true`) return `the plan stage is on (${PLAN_ENABLED_FIELD}) in factory.json`;
+  if (change.id.startsWith(`${EXPIRY_FIELD}=`)) return `the plan gate waits ${change.id.slice(EXPIRY_FIELD.length + 1)} hours (${EXPIRY_FIELD}) in factory.json`;
+  return `${change.id} in factory.json`;
 }

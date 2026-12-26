@@ -32,7 +32,8 @@ export interface Evidence {
   instructionLoads?: InstructionLoad[];
 }
 
-const MAX_JOBS = 2000;
+/** The most failed or held runs one read returns; a read that returns this many may have stopped early. */
+export const MAX_JOBS = 2000;
 const MAX_LESSONS = 50;
 
 interface JobRow {
