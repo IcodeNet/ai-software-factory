@@ -3,6 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { ConfigError, FACTORY_CHECKOUT_PATH, IMPROVE_PROPOSE_TARGET_IDS, loadConfig, withDefaultScanner, type Config } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
+import { planStageStartupProblems } from '../../definition/plan-section';
 import type { FactoryDefinition } from '../../definition/schema';
 import { definitionToSettings } from '../../definition/to-settings';
 import { buildModels } from '../../adapters/registry';
@@ -10,9 +11,9 @@ import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type LabelC
 import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
 import { gitProposalVcs, LeftoverBranchError, openProposalPr, ProposalStoppedError, type CodeHost, type PersonaFolders, type ProposalPrResult, type ProposalVcs } from '../../improve/open-pr';
 import { goldenOutcomes, goldenSummary } from '../../improve/persona-golden';
-import { PERSONA_LESSONS } from '../../improve/persona-lessons';
+import { lessonIdsIn, PERSONA_LESSONS } from '../../improve/persona-lessons';
 import { gitPersonaQuestions, personaBranch, personaDryRun, PROPOSAL_COOLDOWN_DAYS, publishHistoryProblem, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
-import { currentGateExpiry, describeGateExpirySource, MAX_GATE_EXPIRY_HOURS, WORKFLOW_RULES, workflowBranch, workflowDryRun, type WorkflowProposal } from '../../improve/workflow-proposals';
+import { currentGateExpiry, describeGateExpirySource, describeWorkflowChange, MAX_GATE_EXPIRY_HOURS, windowProblem, WORKFLOW_RULES, workflowBranch, workflowDryRun, type WorkflowProposal } from '../../improve/workflow-proposals';
 import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
 import { createLogger } from '../../logging/logger';
@@ -194,10 +195,10 @@ async function personaSection(env: Record<string, string | undefined>, evidence:
 }
 
 /** The workflow section of the report; a git failure gives a note, never a failed report. */
-async function workflowSection(env: Record<string, string | undefined>, local: Record<string, string | undefined>, evidence: Evidence, definitionFile: string | undefined, snapshot: { definition: FactoryDefinition; sha256: string } | undefined, now: Date, deps: ImproveDeps): Promise<{ proposals?: WorkflowProposal[]; note?: string }> {
+async function workflowSection(env: Record<string, string | undefined>, local: Record<string, string | undefined>, evidence: Evidence, definitionFile: string | undefined, snapshot: { definition: FactoryDefinition; sha256: string } | undefined, dirs: { personasDir?: string; projectDir?: string }, now: Date, deps: ImproveDeps): Promise<{ proposals?: WorkflowProposal[]; note?: string }> {
   const git = deps.personaGit ?? gitPersonaQuestions(deps.runner, `origin/${env.BASE_BRANCH?.trim() || 'main'}`, openFinder(env, deps));
   try {
-    return { proposals: await workflowDryRun({ jobs: evidence.jobs, loads: evidence.instructionLoads, now, definitionFile, ...(snapshot === undefined ? {} : { definition: snapshot.definition, definitionSha256: snapshot.sha256 }), gateExpiryHours: local.GATE_EXPIRY_HOURS }, git) };
+    return { proposals: await workflowDryRun({ jobs: evidence.jobs, loads: evidence.instructionLoads, now, definitionFile, ...(snapshot === undefined ? {} : { definition: snapshot.definition, definitionSha256: snapshot.sha256 }), gateExpiryHours: local.GATE_EXPIRY_HOURS, personasDir: dirs.personasDir, projectDir: dirs.projectDir }, git) };
   } catch (error) {
     return { note: `the workflow dry run (IMPROVE_PROPOSE_TARGETS=workflows) stopped: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}` };
   }
@@ -253,7 +254,7 @@ export async function improveProposeCommand(context: CliContext, options: Improv
   const personaDirs = gatewayPersonaDirs(context, env, definition);
   const personas = targets.personas ? await personaSection(env, evidence, definitionFile, personaDirs, to, deps) : {};
   // The values and the hash come from one read of the file, so a file changed in between cannot get another file's hash.
-  const workflows = targets.workflows ? await workflowSection(env, local, evidence, definitionFile, loaded?.ok === true ? { definition: loaded.definition, sha256: loaded.sha256 } : undefined, to, deps) : {};
+  const workflows = targets.workflows ? await workflowSection(env, local, evidence, definitionFile, loaded?.ok === true ? { definition: loaded.definition, sha256: loaded.sha256 } : undefined, personaDirs, to, deps) : {};
   const notes = [...evidence.notes, ...(targets.note === undefined ? [] : [targets.note]), ...(personas.note === undefined ? [] : [personas.note]), ...(workflows.note === undefined ? [] : [workflows.note])];
   const report: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes, proposal, ...(personas.proposals === undefined ? {} : { personaProposals: personas.proposals }), ...(workflows.proposals === undefined ? {} : { workflowProposals: workflows.proposals }) };
   const data = early === undefined ? report : withStep(report, early, true);
@@ -271,7 +272,7 @@ export async function improveProposeCommand(context: CliContext, options: Improv
     // With persona or workflow targets the definition's "nothing to propose" is about its rule table only, so it says so.
     const scoped = { ...result, ...(result.notes === undefined ? {} : { notes: result.notes.map((note) => (note.message === NO_DEFINITION_CHANGE ? { ...note, message: 'no change to factory.json to propose, so no pull request was opened for it' } : note)) }) };
     const afterPersona = targets.personas ? await openPersonaPr(context, scoped, personaDirs, options, deps) : scoped;
-    return targets.workflows ? openWorkflowPr(context, afterPersona, local.GATE_EXPIRY_HOURS, options, deps) : afterPersona;
+    return targets.workflows ? openWorkflowPr(context, afterPersona, local.GATE_EXPIRY_HOURS, evidence.jobs, options, deps) : afterPersona;
   };
   if (early !== undefined) {
     const done = () => Promise.resolve(early);
@@ -363,22 +364,27 @@ async function publishPlace(context: CliContext, file: string | undefined, kind:
  * Opens one pull request for the first workflow change the dry run would propose (ADR 0147, step 5), through
  * openProposalPr: base bytes checked, the cool-down asked again of the fetched base, the allow-list, no merge.
  */
-async function openWorkflowPr(context: CliContext, result: CommandResult<ImproveData>, gateExpiryHours: string | undefined, options: ImproveOptions, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
+async function openWorkflowPr(context: CliContext, result: CommandResult<ImproveData>, gateExpiryHours: string | undefined, jobs: readonly FailedJob[], options: ImproveOptions, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
   const chosen = (result.data.workflowProposals ?? []).find((item) => item.status === 'would-propose');
   const rule = chosen === undefined ? undefined : WORKFLOW_RULES.find((candidate) => candidate.id === chosen.rule);
   if (chosen === undefined || rule === undefined || chosen.file === undefined || chosen.sha256 === undefined || chosen.to === undefined) return result;
   const withNote = (note: string): CommandResult<ImproveData> => ({ ...result, data: { ...result.data, notes: [...result.data.notes, note] } });
   const failed = (problem: Problem): CommandResult<ImproveData> => ({ ...result, exitCode: 1, problems: [...result.problems, problem] });
   // A typed run reads its own shell and `.env`, which the gateway may not share; only a value written in the plan section is read alike by both.
-  if (options.fromGateway !== true && chosen.fromSource !== 'section') return withNote(`no pull request for workflow rule ${rule.id}: the plan gate's expiry is ${describeGateExpirySource(chosen.from ?? 0, chosen.fromSource ?? 'default')}, and this command may not share the gateway's settings, so it cannot be sure ${chosen.to} hours is longer than what the gateway uses. The gateway's own timer (IMPROVE_PROPOSE_OPEN_PR=true) can open this, or set workflows.ticketToPr.plan.gate.expiryHours in factory.json`);
+  if (rule.id === 'W1' && options.fromGateway !== true) return withNote(`no pull request for workflow rule W1: switching the plan stage on needs GATE_APPROVE_TOKEN set and the job ledger on (JOB_LEDGER_ENABLED) where the gateway runs, or the gateway will not start, and this command may not share the gateway's settings. The gateway's own timer (IMPROVE_PROPOSE_OPEN_PR=true) can open this, after checking its own settings`);
+  if (rule.id === 'W2' && options.fromGateway !== true && chosen.fromSource !== 'section') return withNote(`no pull request for workflow rule ${rule.id}: the plan gate's expiry is ${describeGateExpirySource(chosen.from ?? 0, chosen.fromSource ?? 'default')}, and this command may not share the gateway's settings, so it cannot be sure ${chosen.to} hours is longer than what the gateway uses. The gateway's own timer (IMPROVE_PROPOSE_OPEN_PR=true) can open this, or set workflows.ticketToPr.plan.gate.expiryHours in factory.json`);
   // One factory.json proposal at a time: the rule table's pull request opened in this run comes first.
   if (result.data.pullRequest !== undefined && result.data.alreadyProposed !== true) return withNote(`no pull request for workflow rule ${rule.id}: this run opened another factory.json proposal, and only one is open at a time; the next run looks again`);
   if (options.stillIdle?.() === false) return withNote(`no pull request for workflow rule ${rule.id}: a ticket or scan started; the next run tries again`);
   const place = await publishPlace(context, result.data.definitionFile, 'workflow', deps);
   if ('problem' in place) return failed(place.problem);
   const { config, provider, repoPath } = place;
+  // The plan stage refuses to start without these (ADR 0130), so W1 is never opened for a gateway that could not start with it; only whether the token is set is read.
+  const startup = rule.id === 'W1' ? planStageStartupProblems(config, { maxAttempts: 1, maxRevisions: 1 }) : [];
+  if (startup.length > 0) return withNote(`no pull request for workflow rule W1: the gateway could not start with the plan stage on: ${startup.join('; ')}`);
   const git = deps.personaGit ?? gitPersonaQuestions(deps.runner, 'HEAD');
   const now = deps.now();
+  const lesson = chosen.lesson;
   try {
     const outcome = await openProposalPr(
       {
@@ -391,7 +397,12 @@ async function openWorkflowPr(context: CliContext, result: CommandResult<Improve
         // The worktree holds the base as just fetched; the dry run's cached ref may be older.
         historyProblem: async (worktree) => {
           const landed = await git.landedAt(worktree, chosen.file ?? '');
-          return landed !== undefined && now.getTime() - Date.parse(landed) < PROPOSAL_COOLDOWN_DAYS * DAY_MS ? `${chosen.file ?? ''} last changed on the base branch at ${landed}; no new workflow proposal until ${PROPOSAL_COOLDOWN_DAYS} days after that` : undefined;
+          if (landed !== undefined && now.getTime() - Date.parse(landed) < PROPOSAL_COOLDOWN_DAYS * DAY_MS) return `${chosen.file ?? ''} last changed on the base branch at ${landed}; no new workflow proposal until ${PROPOSAL_COOLDOWN_DAYS} days after that`;
+          // W1 is lesson first: the lesson's exact line must be on the base branch as just fetched, not only in a local copy.
+          const lessonCopy = lesson === undefined ? undefined : path.join(worktree, lesson.file);
+          if (lesson !== undefined && (lessonCopy === undefined || !fs.existsSync(lessonCopy) || !lessonIdsIn(fs.readFileSync(lessonCopy, 'utf8')).includes(lesson.id))) return `lesson ${lesson.id} is not in ${lesson.file} on the base branch, and the plan stage is proposed only after the lesson was tried`;
+          // The landing dates on the fetched base can be later than the cached ones, so the window and the count are checked again.
+          return windowProblem(git, worktree, chosen, jobs);
         },
         beforePush: () => options.stillIdle?.() !== false,
         // Another run (typed or timed) may have opened a factory.json proposal since the dry run looked.
@@ -400,7 +411,7 @@ async function openWorkflowPr(context: CliContext, result: CommandResult<Improve
           return others.length > 0 ? `a factory.json proposal branch is on the remote (${others.join(', ')}), and only one factory.json proposal is open at a time` : undefined;
         },
         effectiveBefore: (base) => currentGateExpiry(base, gateExpiryHours),
-        title: `Factory improvement: plan gate waits ${chosen.to} hours instead of ${chosen.from ?? ''} (rule ${rule.id})`,
+        title: rule.id === 'W1' ? 'Factory improvement: a person approves each plan before coding starts (rule W1)' : `Factory improvement: plan gate waits ${String(chosen.to)} hours instead of ${chosen.from ?? ''} (rule ${rule.id})`,
         body: workflowPrBody(result.data, chosen),
       },
       deps.vcsFor(config, provider, repoPath),
@@ -415,12 +426,28 @@ async function openWorkflowPr(context: CliContext, result: CommandResult<Improve
 
 /** Only factory-made values: the rule id, the field and its two values, the fault code with its fixed meaning, counts, dates and evidence ids (ADR 0147). */
 export function workflowPrBody(data: ImproveData, item: WorkflowProposal): string {
+  const since = item.lesson === undefined
+    ? `That time is the later of two: when the gateway first ran with \`${item.file ?? ''}\` as it is now, and when that file last landed on the base branch.`
+    : `That time is the latest of four: when the gateway first ran with \`${item.file ?? ''}\` as it is now, when that file last landed on the base branch, when the gateway first ran with lesson \`${item.lesson.id}\` in \`${item.lesson.file}\`, and when that file last landed. So every one of these runs had the lesson, and it did not stop the failure.`;
+  const change = item.rule === 'W1'
+    ? [
+        `Rule W1, a fixed rule in \`src/improve/workflow-proposals.ts\`: set \`${item.field}\` to true. Before: the plan stage is off (the field is unset or false).`,
+        '',
+        'What it means for each ticket: before any code is written, a planner agent writes a plan and a person approves it, edits it or asks for changes at the plan gate. **Every new ticket from the webhook will wait for a person to approve its plan.** Scan tickets, defect fixes and resumed runs do not plan (ADR 0130). This adds a human check and removes none.',
+        '',
+        `The cheaper fix came first: lesson \`${item.lesson?.id ?? ''}\` is in the agent's instructions, and the failure kept repeating after it took effect.`,
+        '',
+        'The plan stage needs `GATE_APPROVE_TOKEN` set and the job ledger on (`JOB_LEDGER_ENABLED`); the gateway checked both before opening this. If either is removed later, the gateway refuses to start with a Fix line.',
+        '',
+        'Before the commit, the factory checked that every changed field is on its allow-list and moves only towards more care. No text from any run was used.',
+      ].join('\n')
+    : `Rule ${item.rule}, a fixed rule in \`src/improve/workflow-proposals.ts\`: set \`${item.field}\` to ${String(item.to ?? '')} hours. Before: ${describeGateExpirySource(item.from ?? 0, item.fromSource ?? 'default')}. A person gets longer to answer the plan gate before it expires; no check is skipped or weakened. The value is doubled and never goes above ${MAX_GATE_EXPIRY_HOURS} hours (a week). Before the commit, the factory checked that every changed field is on its allow-list and moves only towards more care. No text from any run was used.`;
   return [
-    `The factory read its failed and held runs from ${data.window.from} to ${data.window.to}. ${item.code} repeated on ${item.tickets ?? 0} different tickets after ${item.countsFrom ?? ''}. That time is the later of two: when the gateway first ran with \`${item.file ?? ''}\` as it is now, and when that file last landed on the base branch. This pull request changes one field in that file and nothing else. Nothing merges by itself: a person reviews it.`,
+    `The factory read its failed and held runs from ${data.window.from} to ${data.window.to}. ${item.code} repeated on ${item.tickets ?? 0} different tickets after ${item.countsFrom ?? ''}. ${since} This pull request changes one field in that file and nothing else. Nothing merges by itself: a person reviews it.`,
     '',
     '## The change',
     '',
-    `Rule ${item.rule}, a fixed rule in \`src/improve/workflow-proposals.ts\`: set \`${item.field}\` to ${item.to ?? ''} hours. Before: ${describeGateExpirySource(item.from ?? 0, item.fromSource ?? 'default')}. A person gets longer to answer the plan gate before it expires; no check is skipped or weakened. The value is doubled and never goes above ${MAX_GATE_EXPIRY_HOURS} hours (a week). Before the commit, the factory checked that every changed field is on its allow-list and moves only towards more care. No text from any run was used.`,
+    change,
     '',
     '## Evidence: the runs that motivated it',
     '',
@@ -605,9 +632,12 @@ function formatWorkflowProposals(proposals: readonly WorkflowProposal[], prOpene
   const lines = [`Workflow changes in factory.json (IMPROVE_PROPOSE_TARGETS=workflows; ${prOpened ? 'one pull request was asked for, named below; no other file is written' : 'a dry run: no file is written and no pull request is opened'}):`];
   if (proposals.length === 0) lines.push(`  none: no cause with a workflow rule repeated on ${MIN_REPEATS} or more tickets`);
   for (const item of proposals) {
-    lines.push(`  rule ${item.rule} for ${item.code}: ${item.field}${item.from === undefined || item.to === undefined ? '' : ` from ${item.from} to ${item.to} hours`}. What it means: ${item.meaning}`);
+    lines.push(`  rule ${item.rule} for ${item.code}: ${item.to === undefined ? item.field : describeWorkflowChange(item)}. What it means: ${item.meaning}`);
     lines.push(`    ${item.status === 'would-propose' ? 'would propose' : `not proposed (${item.status})`}: ${item.detail}`);
-    if (item.countsFrom !== undefined) lines.push(`    runs count from ${item.countsFrom} (the later of when the gateway first loaded the file as it is now and when it last landed on the base branch): ${item.tickets ?? 0} tickets`);
+    const window = item.lesson === undefined
+      ? 'the later of when the gateway first loaded the file as it is now and when it last landed on the base branch'
+      : `the latest of four: when the gateway first loaded ${item.file ?? 'factory.json'} as it is now, when it last landed on the base branch, when the gateway first loaded lesson ${item.lesson.id}, and when ${item.lesson.file} last landed`;
+    if (item.countsFrom !== undefined) lines.push(`    runs count from ${item.countsFrom} (${window}): ${item.tickets ?? 0} tickets`);
     lines.push(...(item.runs ?? []).map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
   }
   return lines;

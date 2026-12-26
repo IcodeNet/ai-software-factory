@@ -76,10 +76,26 @@ interface ReadPersona {
   sha256: string;
 }
 
+/** The loader reads only regular files: a link in a persona folder is skipped, not followed. */
+const isPersonaEntry = (entry: fs.Dirent) => entry.isFile() && entry.name.endsWith('.md') && entry.name.toLowerCase() !== 'readme.md';
+
+/**
+ * The file `loadPersonas` takes a persona from: the project copy when it is a regular file, else the default when it
+ * is one; undefined when neither is. So a report that names "the file the gateway loads" picks the same one.
+ */
+export function loadedPersonaFile(personaId: string, dirs: { defaultsDir?: string | undefined; projectDir?: string | undefined }): string | undefined {
+  const regular = (dir: string | undefined) => {
+    if (dir === undefined || !fs.existsSync(dir)) return undefined;
+    const entry = fs.readdirSync(dir, { withFileTypes: true }).find((candidate) => candidate.name === `${personaId}.md`);
+    return entry !== undefined && isPersonaEntry(entry) ? path.join(dir, entry.name) : undefined;
+  };
+  return regular(dirs.projectDir) ?? regular(dirs.defaultsDir);
+}
+
 function readPersonaDir(dir: string): ReadPersona[] {
   const files = fs
     .readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.md') && entry.name.toLowerCase() !== 'readme.md')
+    .filter(isPersonaEntry)
     .map((entry) => path.join(dir, entry.name))
     .sort();
   return files.map((file) => {
