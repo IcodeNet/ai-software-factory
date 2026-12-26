@@ -33,7 +33,8 @@ const setup = (options: { loadedAt?: string; jobs?: PersonaDryRunInput['jobs']; 
 
 describe('personaDryRun', () => {
   it('should say it would propose the table line when three tickets were rejected after the file became active', async () => {
-    const { repo, input } = setup();
+    const { repo, file, input } = setup();
+    const sha256 = makeMockFileSha256(file);
 
     expect(await personaDryRun(input, makeMockPersonaGit({ repo, landedAt: '2026-11-01T00:00:00+00:00' }))).toEqual([
       {
@@ -53,6 +54,7 @@ describe('personaDryRun', () => {
           { jobId: 'job-2', ticket: 'acme-2', state: 'quarantined', at: '2026-12-10T10:00:00.000Z' },
           { jobId: 'job-3', ticket: 'acme-3', state: 'quarantined', at: '2026-12-10T10:00:00.000Z' },
         ],
+        sha256,
       },
     ]);
   });
@@ -207,6 +209,27 @@ describe('gitPersonaQuestions with real git', () => {
     git(['fetch', 'origin'], work);
     return work;
   };
+
+  it('should find a lesson that came and went only through merge commits', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'persona-merge-')));
+    repos.push(root);
+    const env = { ...process.env, GIT_AUTHOR_NAME: 'Acme Bot', GIT_AUTHOR_EMAIL: 'bot@example.com', GIT_COMMITTER_NAME: 'Acme Bot', GIT_COMMITTER_EMAIL: 'bot@example.com' };
+    const git = (args: string[]) => execFileSync('git', args, { cwd: root, env, stdio: 'pipe' });
+    git(['init', '-b', 'main']);
+    fs.mkdirSync(path.join(root, 'personas'));
+    fs.writeFileSync(path.join(root, 'personas', 'coder.md'), 'one\n');
+    git(['add', '.']);
+    git(['commit', '-m', 'add coder']);
+    for (const [branch, text] of [['add-lesson', 'one\n- [no-progress-1] x\n'], ['drop-lesson', 'one\n']] as const) {
+      git(['checkout', '-b', branch]);
+      fs.writeFileSync(path.join(root, 'personas', 'coder.md'), text);
+      git(['commit', '-am', branch]);
+      git(['checkout', 'main']);
+      git(['merge', '--no-ff', '-m', `merge ${branch}`, branch]);
+    }
+
+    expect(await gitPersonaQuestions(runCommand, 'main').triedBefore(root, 'personas/coder.md', 'no-progress-1')).toBe(true);
+  });
 
   it('should read the first-parent date, a lesson tried before, and the proposal branches on the remote', async () => {
     const work = realRepo();

@@ -1,13 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { ConfigError, FACTORY_CHECKOUT_PATH, IMPROVE_PROPOSE_TARGET_IDS, loadConfig, type Config } from '../../config/env';
+import { ConfigError, FACTORY_CHECKOUT_PATH, IMPROVE_PROPOSE_TARGET_IDS, loadConfig, withDefaultScanner, type Config } from '../../config/env';
 import { loadDefinition } from '../../definition/load';
+import type { FactoryDefinition } from '../../definition/schema';
+import { definitionToSettings } from '../../definition/to-settings';
 import { buildModels } from '../../adapters/registry';
 import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type LabelCache, type ModelClassification } from '../../improve/classify';
 import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
-import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, type ProposalVcs } from '../../improve/open-pr';
-import { gitPersonaQuestions, personaDryRun, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
+import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, type PersonaFolders, type ProposalVcs } from '../../improve/open-pr';
+import { goldenOutcomes } from '../../improve/persona-golden';
+import { PERSONA_LESSONS } from '../../improve/persona-lessons';
+import { gitPersonaQuestions, personaBranch, personaDryRun, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
 import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
 import { createLogger } from '../../logging/logger';
@@ -39,6 +43,8 @@ export interface ImproveData {
   modelLabelsCounted?: true;
   /** Present only with `personas` in IMPROVE_PROPOSE_TARGETS: the lessons the factory would add to a persona, and why not where it would not (ADR 0147, step 3b). A dry run: nothing is written. */
   personaProposals?: PersonaProposal[];
+  /** Present only when a persona pull request was opened, or one was already waiting (ADR 0147, step 4). */
+  personaPullRequest?: { lessonId: string; pullRequest: string; alreadyProposed: boolean };
 }
 
 export interface ImproveDeps {
@@ -49,6 +55,8 @@ export interface ImproveDeps {
   modelsFor: (config: Config) => TieredModels;
   /** The persona dry run's git questions; by default plain git reads through `runner` (ADR 0147, step 3b). */
   personaGit?: PersonaGit;
+  /** The golden replay's outcomes against given persona folders; by default the in-process replay (ADR 0147, step 4). */
+  personaGolden?: (folders: PersonaFolders) => Promise<string[]>;
 }
 
 const DEFAULT_DEPS: ImproveDeps = {
@@ -150,12 +158,27 @@ function openFinder(env: Record<string, string | undefined>, deps: ImproveDeps):
   }
 }
 
+const isSet = (value: string | undefined): value is string => value !== undefined && value.trim() !== '';
+
+/**
+ * The persona folders as the gateway would load them: the shell and `.env` first, then `agents.personasDir` from the
+ * definition, then the shipped folder when scans are on with no adapter named (withDefaultScanner in env.ts).
+ */
+export function gatewayPersonaDirs(context: CliContext, env: Record<string, string | undefined>, definition: FactoryDefinition | undefined): { personasDir?: string; projectDir?: string } {
+  const fromDefinition = definition === undefined ? {} : definitionToSettings(definition);
+  const pick = (key: 'PERSONAS_DIR' | 'PERSONAS_PROJECT_DIR' | 'SCAN_ENABLED' | 'SCAN_ADAPTERS') => (isSet(env[key]) ? env[key].trim() : fromDefinition[key]?.trim());
+  const scansOn = z.stringbool().safeParse(pick('SCAN_ENABLED') ?? '');
+  const adapters = (pick('SCAN_ADAPTERS') ?? '').split(',').map((item) => item.trim()).filter((item) => item !== '');
+  const personasDir = withDefaultScanner({ SCAN_ENABLED: scansOn.success && scansOn.data, SCAN_ADAPTERS: adapters, PERSONAS_DIR: pick('PERSONAS_DIR') }).PERSONAS_DIR;
+  const projectDir = pick('PERSONAS_PROJECT_DIR');
+  return { ...(personasDir === undefined ? {} : { personasDir: path.resolve(context.cwd, personasDir) }), ...(projectDir === undefined ? {} : { projectDir: path.resolve(context.cwd, projectDir) }) };
+}
+
 /** The persona section of the report; a git failure gives a note, never a failed report. */
-async function personaSection(context: CliContext, env: Record<string, string | undefined>, evidence: Evidence, definitionFile: string | undefined, now: Date, deps: ImproveDeps): Promise<{ proposals?: PersonaProposal[]; note?: string }> {
-  const resolve = (value: string | undefined) => (value === undefined || value.trim() === '' ? undefined : path.resolve(context.cwd, value.trim()));
+async function personaSection(env: Record<string, string | undefined>, evidence: Evidence, definitionFile: string | undefined, dirs: { personasDir?: string; projectDir?: string }, now: Date, deps: ImproveDeps): Promise<{ proposals?: PersonaProposal[]; note?: string }> {
   const git = deps.personaGit ?? gitPersonaQuestions(deps.runner, `origin/${env.BASE_BRANCH?.trim() || 'main'}`, openFinder(env, deps));
   try {
-    return { proposals: await personaDryRun({ jobs: evidence.jobs, loads: evidence.instructionLoads, now, personasDir: resolve(env.PERSONAS_DIR), projectDir: resolve(env.PERSONAS_PROJECT_DIR), definitionFile }, git) };
+    return { proposals: await personaDryRun({ jobs: evidence.jobs, loads: evidence.instructionLoads, now, personasDir: dirs.personasDir, projectDir: dirs.projectDir, definitionFile }, git) };
   } catch (error) {
     return { note: `the persona dry run (IMPROVE_PROPOSE_TARGETS=personas) stopped: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}` };
   }
@@ -208,7 +231,8 @@ export async function improveProposeCommand(context: CliContext, options: Improv
   const early = counting ? await runStep().catch((): ModelStepResult => ({ note: STEP_FAILED_NOTE })) : undefined;
   const proposal = buildProposal(evidence.jobs, evidence.lessons, definition, { AGENT_TIMEOUT_MS: local.AGENT_TIMEOUT_MS }, labelsForProposal(early?.classification, evidence.jobs));
   // Off (the default) adds nothing and asks git nothing, so the report, its JSON and the timer's notice are as before.
-  const personas = personaTarget.on ? await personaSection(context, env, evidence, definitionFile, to, deps) : {};
+  const personaDirs = gatewayPersonaDirs(context, env, definition);
+  const personas = personaTarget.on ? await personaSection(env, evidence, definitionFile, personaDirs, to, deps) : {};
   const notes = [...evidence.notes, ...(personaTarget.note === undefined ? [] : [personaTarget.note]), ...(personas.note === undefined ? [] : [personas.note])];
   const report: ImproveData = { window: { from: from.toISOString(), to: to.toISOString(), days }, dryRun: !options.openPr, database, ...(definitionFile === undefined ? {} : { definitionFile }), runsRead: evidence.jobs.length, notes, proposal, ...(personas.proposals === undefined ? {} : { personaProposals: personas.proposals }) };
   const data = early === undefined ? report : withStep(report, early, true);
@@ -219,14 +243,19 @@ export async function improveProposeCommand(context: CliContext, options: Improv
     ...proposal.problems.map((message) => ({ message: `the proposed definition would not be valid: ${message}`, fix: validateFix })),
   ];
   const asked = problems.length === 0 && options.openPr;
+  // The persona pull request comes after the definition's, and only when `personas` is a target: off, this is the same as before.
+  const opened = async (ask: boolean, current: ImproveData, found: Problem[]): Promise<CommandResult<ImproveData>> => {
+    const result: CommandResult<ImproveData> = ask ? await openPr(context, current, deps) : { command: 'improve propose', exitCode: found.length > 0 ? 1 : 0, data: current, problems: found };
+    return ask && personaTarget.on ? openPersonaPr(context, result, personaDirs, options, deps) : result;
+  };
   if (early !== undefined) {
     const done = () => Promise.resolve(early);
     // The step took up to CLASSIFY_TOTAL_MS, so the timer's idle check from before it is stale; it is asked again here.
     if (asked && proposal.changes.length > 0 && options.stillIdle?.() === false) return { command: 'improve propose', exitCode: 0, data, problems: [], skipped: 'busy', ...(options.deferModelStep === true ? { modelStep: done } : {}) };
-    const result: CommandResult<ImproveData> = asked ? await openPr(context, data, deps) : { command: 'improve propose', exitCode: problems.length > 0 ? 1 : 0, data, problems };
+    const result = await opened(asked, data, problems);
     return options.deferModelStep === true ? { ...result, modelStep: done } : result;
   }
-  const result: CommandResult<ImproveData> = asked ? await openPr(context, data, deps) : { command: 'improve propose', exitCode: problems.length > 0 ? 1 : 0, data, problems };
+  const result = await opened(asked, data, problems);
   // After the pull request, never before: the step can take minutes, which would make the timer's idle check stale, and its labels are never in the pull request.
   if (options.deferModelStep === true) return { ...result, modelStep: runStep };
   return { ...result, data: withStep(result.data, await runStep(), false) };
@@ -269,6 +298,101 @@ async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps)
     if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}. Delete it to propose the change again; first check it holds nothing you want to keep`, fix: `git -C ${shellQuote(repoPath)} push origin --delete ${error.branch}` });
     return failed({ message: `could not open the pull request: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}`, fix: `${CLI} improve propose   # read the dry-run report, fix the cause, then add --open-pr again` });
   }
+}
+
+/** What the report says about a lesson it would propose but cannot open yet, because the owner has not approved the words. */
+const unapprovedNote = (item: PersonaProposal) => `no pull request for lesson ${item.lessonId}: its wording is not approved yet (approved: false in src/improve/persona-lessons.ts), so the factory will not put it in front of a reviewer`;
+
+/**
+ * Opens one pull request for the first approved lesson the dry run would propose (ADR 0147, step 4), through the same
+ * openProposalPr as the definition: base bytes checked, folders loaded again, golden replay before and after, no merge.
+ */
+async function openPersonaPr(context: CliContext, result: CommandResult<ImproveData>, dirs: { personasDir?: string; projectDir?: string }, options: ImproveOptions, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
+  const ready = (result.data.personaProposals ?? []).filter((item) => item.status === 'would-propose');
+  if (ready.length === 0) return result;
+  const notes = ready.filter((item) => !item.approved).map(unapprovedNote);
+  const withNotes = (data: ImproveData, extra: string[] = []): ImproveData => ({ ...data, notes: [...data.notes, ...notes, ...extra] });
+  const chosen = ready.find((item) => item.approved);
+  const lesson = chosen === undefined ? undefined : PERSONA_LESSONS.find((candidate) => candidate.id === chosen.lessonId);
+  if (chosen === undefined || lesson === undefined || chosen.file === undefined || chosen.sha256 === undefined || dirs.personasDir === undefined) return { ...result, data: withNotes(result.data) };
+  const failed = (problem: Problem): CommandResult<ImproveData> => ({ ...result, exitCode: 1, data: withNotes(result.data), problems: [...result.problems, problem] });
+  // Ask again: the dry run and the definition's pull request took time, and a ticket may have started since.
+  if (options.stillIdle?.() === false) return { ...result, data: withNotes(result.data, [`no pull request for lesson ${chosen.lessonId}: a ticket or scan started; the next run tries again`]) };
+  const file = result.data.definitionFile;
+  if (file === undefined) return failed({ message: 'a persona pull request needs a factory.json in the same git repository; none was found', fix: `${CLI} config set FACTORY_DEFINITION=/path/to/repo/factory.json` });
+  let config: Config;
+  try {
+    config = loadConfig({ ...contextEnv(context), IMPROVE_CLASSIFY_MAX_RUNS: undefined, IMPROVE_CLASSIFY_OPEN_PR: undefined });
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    return failed({ message: error.issues.join('; '), fix: `${CLI} config check` });
+  }
+  const provider = config.VCS_PROVIDER;
+  if (provider === 'none') return failed({ message: 'a persona pull request needs a code host; VCS_PROVIDER is none', fix: `${CLI} config set VCS_PROVIDER=github` });
+  let repoPath: string;
+  try {
+    repoPath = fs.realpathSync((await runOrThrow(deps.runner, 'git', ['rev-parse', '--show-toplevel'], { cwd: path.dirname(file), timeoutMs: 30_000 })).stdout.trim());
+  } catch {
+    return failed({ message: `${file} is not inside a git repository, so there is nothing to open a pull request on`, fix: `git -C ${shellQuote(path.dirname(file))} status` });
+  }
+  const inWorktree = (dir: string, worktree: string) => {
+    const relative = path.relative(repoPath, fs.realpathSync(dir));
+    return relative.startsWith('..') || path.isAbsolute(relative) ? dir : path.join(worktree, relative);
+  };
+  const { personasDir, projectDir } = dirs;
+  try {
+    const outcome = await openProposalPr(
+      {
+        kind: 'persona',
+        relativeFile: chosen.file,
+        branch: personaBranch(lesson),
+        lessonId: lesson.id,
+        baseSha256: chosen.sha256,
+        foldersIn: (worktree) => ({ defaultsDir: inWorktree(personasDir, worktree), ...(projectDir === undefined || !fs.existsSync(projectDir) ? {} : { projectDir: inWorktree(projectDir, worktree) }) }),
+        goldenOutcomes: deps.personaGolden ?? goldenOutcomes,
+        title: `Factory improvement: lesson ${lesson.id} for the ${lesson.persona} persona`,
+        body: personaPrBody(result.data, chosen),
+      },
+      deps.vcsFor(config, provider, repoPath),
+    );
+    return { ...result, data: { ...withNotes(result.data), personaPullRequest: { lessonId: lesson.id, pullRequest: outcome.pullRequest, alreadyProposed: outcome.status === 'already_proposed' } } };
+  } catch (error) {
+    if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}, so the proposal was declined. Delete it to propose the lesson again; first check it holds nothing you want to keep`, fix: `git -C ${shellQuote(repoPath)} push origin --delete ${error.branch}` });
+    return failed({ message: `could not open the persona pull request: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}`, fix: `${CLI} improve propose   # read the dry-run report, fix the cause, then add --open-pr again` });
+  }
+}
+
+/** Only factory-made values: the lesson id and the table's line, the fault code with its fixed meaning, counts, dates and evidence ids (ADR 0147). */
+export function personaPrBody(data: ImproveData, item: PersonaProposal): string {
+  return [
+    `The factory read its failed and held runs from ${data.window.from} to ${data.window.to}. ${item.code} repeated on ${item.tickets ?? 0} different tickets after ${item.countsFrom ?? ''}, when the gateway was first running with \`${item.file ?? ''}\` as it is on the base branch. This pull request adds one line to that file and changes nothing else. Nothing merges by itself: a person reviews it.`,
+    '',
+    '## The line',
+    '',
+    `Lesson \`${item.lessonId}\` for the ${item.persona} persona, taken from the fixed table in \`src/improve/persona-lessons.ts\`, where a person wrote and approved it. No text from any run was used.`,
+    '',
+    '```',
+    item.line,
+    '```',
+    '',
+    `It goes at the end of the \`## Lessons from failures\` section. The front matter (tools, file policy, tier, output shape) is unchanged, and the persona folders still load as the gateway loads them.`,
+    '',
+    '## Evidence: the runs that motivated it',
+    '',
+    `### ${item.code} on ${item.tickets ?? 0} tickets`,
+    '',
+    `What it means: ${item.meaning}`,
+    '',
+    'A job id is the job ledger row (see the Dashboard or `GET /jobs`); a ticket id is shown in its branch-safe form.',
+    '',
+    ...(item.runs ?? []).map((run) => `- job \`${run.jobId}\`, ticket \`${run.ticket}\`, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, work kept on \`${run.branch}\``}`),
+    '',
+    '## Golden replay',
+    '',
+    'Before the push, the golden tickets (`npm run replay:golden`) ran in process against the persona folders before and after the change and gave the same outcomes. The replay\'s scripted agent does not read a persona\'s words, so this only proves the folders load and nothing the replay sees changed; it does not show that the line helps.',
+    '',
+    `Opened by \`${CLI} improve propose --open-pr\`. See ADR 0147 in the factory's docs/decisions.`,
+  ].join('\n');
 }
 
 /** The nearest folder at or above `dir` holding `.git`, walking the path as written; a folder that is itself a link is skipped, since its `.git` belongs to where the link leads. */
@@ -340,6 +464,7 @@ export function formatImprove(data: ImproveData): string {
   }
   if (data.personaProposals !== undefined) lines.push(...formatPersonaProposals(data.personaProposals));
   if (data.modelClassification !== undefined) lines.push(...formatModelClassification(data.modelClassification, data.modelLabelsCounted === true));
+  if (data.personaPullRequest !== undefined) lines.push(data.personaPullRequest.alreadyProposed ? `Already proposed: lesson ${data.personaPullRequest.lessonId} is waiting for review in ${pullRequestName(data.personaPullRequest.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.personaPullRequest.pullRequest)} for lesson ${data.personaPullRequest.lessonId}`);
   if (data.pullRequest !== undefined) lines.push(data.alreadyProposed === true ? `Already proposed: this change is waiting for review in ${pullRequestName(data.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.pullRequest)}`);
   else if (proposal.changes.length > 0 && data.dryRun) lines.push(data.definitionFile === undefined ? 'No factory.json was found, so the change cannot be written; set FACTORY_DEFINITION to the definition file.' : `To open this as a pull request against ${data.definitionFile}: ${CLI} improve propose --open-pr`);
   return lines.join('\n');

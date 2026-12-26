@@ -64,6 +64,8 @@ export interface PersonaProposal {
   countsFrom?: string;
   tickets?: number;
   runs?: EvidenceRun[];
+  /** On `would-propose` only: the SHA-256 of the bytes the proposal was built on, so step 4 can refuse a base copy that moved. */
+  sha256?: string;
 }
 
 export interface PersonaDryRunInput {
@@ -174,7 +176,7 @@ export async function personaDryRun(input: PersonaDryRunInput, git: PersonaGit):
       results.push(result('refused', built.advice, { file: relative, countsFrom, tickets }));
       continue;
     }
-    results.push(result('would-propose', `would add the line to ${relative} on branch ${branch}`, { file: relative, countsFrom, tickets, runs: group?.runs ?? [] }));
+    results.push(result('would-propose', `would add the line to ${relative} on branch ${branch}`, { file: relative, countsFrom, tickets, runs: group?.runs ?? [], sha256: sha256Of(bytes) }));
   }
   return results;
 }
@@ -199,7 +201,8 @@ export function gitPersonaQuestions(runner: CommandRunner, baseRef: string, find
       const date = (await git(['log', '--first-parent', '-1', '--format=%cI', baseRef, '--', file], repo)).trim();
       return date === '' ? undefined : new Date(date).toISOString();
     },
-    triedBefore: async (repo, file, lessonId) => (await git(['log', '--first-parent', '--format=%H', '-S', `[${lessonId}]`, baseRef, '--', file], repo)).trim() !== '',
+    // `-m` with --first-parent diffs a merge against its first parent, so a lesson that landed in a merge is found; it is the spelling of --diff-merges=first-parent that git before 2.31 also knows.
+    triedBefore: async (repo, file, lessonId) => (await git(['log', '--first-parent', '-m', '--format=%H', '-S', `[${lessonId}]`, baseRef, '--', file], repo)).trim() !== '',
     remoteBranches: async (repo, prefix) =>
       (await git(['ls-remote', '--heads', 'origin', `refs/heads/${prefix}*`], repo))
         .split('\n')

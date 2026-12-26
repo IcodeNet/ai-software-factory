@@ -103,6 +103,17 @@ function notice(data: ImproveData, key: string): Notification {
   };
 }
 
+/** Only factory-made values: the lesson id and the pull request reference. */
+function personaNotice(opened: { lessonId: string; pullRequest: string }): Notification {
+  return {
+    level: 'action_needed',
+    channel: IMPROVE_CHANNEL,
+    subject: `Factory improvement proposed: lesson ${opened.lessonId} for an agent's instructions`,
+    body: [`The improvement report opened pull request ${opened.pullRequest} for review. It adds one fixed, approved lesson line (${opened.lessonId}) to one persona file and is never merged by the factory.`, `Read the report: ${REPORT_COMMAND}`].join('\n'),
+    correlationId: `factory-improve:persona:${opened.lessonId}`,
+  };
+}
+
 /**
  * One run of the report. With `openPr` it first checks that no ticket or scan is queued or running, and skips the tick
  * when one is (ADR 0135, Amendment 2); a report whose model step runs first checks again after it (Amendment 4). It logs a one-line summary, and sends one notice for each new proposal: a proposal already
@@ -137,12 +148,15 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
       repeated: data.proposal.repeated.map((group) => group.code),
       changes: data.proposal.changes.map((change) => change.field),
       ...(data.pullRequest === undefined ? {} : { pullRequest: data.pullRequest, alreadyProposed: data.alreadyProposed === true }),
+      ...(data.personaPullRequest === undefined ? {} : { personaPullRequest: data.personaPullRequest }),
     };
     if (result.problems.length > 0) {
       deps.logger.warn({ ...summary, problems: result.problems.map((problem) => problem.message) }, 'timed improvement report found problems');
       return;
     }
     deps.logger.info(summary, 'timed improvement report ran');
+    // A persona pull request is announced once, when it opens; the next run finds it already proposed (ADR 0147, step 4).
+    if (data.personaPullRequest !== undefined && !data.personaPullRequest.alreadyProposed) await deps.notify.send(personaNotice(data.personaPullRequest));
     const key = proposalKey(data);
     if (key === '') lastAnnounced = undefined;
     if (key === '' || key === lastAnnounced || data.alreadyProposed === true) return;

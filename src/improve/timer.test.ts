@@ -413,3 +413,38 @@ describe('startImproveTimer shutdown during a model step that runs first', () =>
     expect({ answers, reads: workInProgress.mock.calls.length, logged: info.mock.calls.map((call) => call[0]) }).toEqual({ answers: [false], reads: 1, logged: ['timed improvement report skipped before the pull request: the gateway is shutting down'] });
   });
 });
+
+describe('createImproveTick persona pull request (ADR 0147, step 4)', () => {
+  const withPersona = (alreadyProposed: boolean): CommandResult<ImproveData> => {
+    const base = report({ changes: false });
+    return { ...base, data: { ...base.data, personaPullRequest: { lessonId: 'review-rejected-1', pullRequest: 'https://example.test/acme/widgets/pull/9', alreadyProposed } } };
+  };
+
+  it('should send one notice naming the lesson and the pull request when a persona pull request opens', async () => {
+    const notify = fakeNotify();
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(withPersona(false)), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+
+    expect(notify.send.mock.calls).toEqual([
+      [
+        {
+          level: 'action_needed',
+          channel: 'factory-improve',
+          subject: "Factory improvement proposed: lesson review-rejected-1 for an agent's instructions",
+          body: 'The improvement report opened pull request https://example.test/acme/widgets/pull/9 for review. It adds one fixed, approved lesson line (review-rejected-1) to one persona file and is never merged by the factory.\nRead the report: npm run factory -- improve propose',
+          correlationId: 'factory-improve:persona:review-rejected-1',
+        },
+      ],
+    ]);
+  });
+
+  it('should send nothing when the persona pull request was already waiting', async () => {
+    const notify = fakeNotify();
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(withPersona(true)), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+
+    expect(notify.send.mock.calls).toEqual([]);
+  });
+});

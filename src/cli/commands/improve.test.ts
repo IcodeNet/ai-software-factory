@@ -15,7 +15,8 @@ import { makeMockPersonaGit } from '../../improve/__mocks__/makeMockPersonaGit.m
 import { makeMockPersonaRepo } from '../../improve/__mocks__/makeMockPersonaRepo.mock';
 import { SqliteInstructionLoadStore } from '../../improve/instruction-loads';
 import type { TieredModels } from '../../ports/model';
-import { improveProposeCommand, prBody, type ImproveDeps } from './improve';
+import { SHIPPED_PERSONAS_DIR } from '../../config/env';
+import { gatewayPersonaDirs, improveProposeCommand, prBody, type ImproveDeps } from './improve';
 
 const NOW = new Date('2026-12-15T12:00:00.000Z');
 const DEFINITION = '{"schemaVersion":1,"name":"acme-widgets","agents":{"timeoutMs":900000}}';
@@ -682,5 +683,106 @@ describe('improveProposeCommand persona dry run (ADR 0147, step 3b)', () => {
     const result = await improveProposeCommand(context, { openPr: false }, deps({ modelsFor: () => mock.models, personaGit: personaGit(context.cwd) }));
 
     expect({ labelled: result.data.modelClassification?.groups.map((group) => group.code), personas: result.data.personaProposals }).toEqual({ labelled: ['REVIEW_REJECTED'], personas: [] });
+  });
+});
+
+describe('improveProposeCommand persona pull request (ADR 0147, step 4)', () => {
+  const sameGolden = () => Promise.resolve(['gold-1: same']);
+  const coderFake = (repo: string, options: { openPullRequest?: string; remoteBranch?: boolean } = {}) => makeMockProposalVcs({ relativeFile: 'personas/coder.md', baseFile: fs.readFileSync(path.join(repo, 'personas', 'coder.md'), 'utf8'), baseDir: repo, ...options });
+
+  it('should open one pull request for the approved lesson, with only factory-made values in its body, when --open-pr is asked', async () => {
+    const context = contextWithPersonaRuns({ IMPROVE_PROPOSE_TARGETS: 'personas', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = coderFake(context.cwd);
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden }));
+    const body = fake.bodies[0] ?? '';
+
+    expect({
+      opened: result.data.personaPullRequest,
+      calls: fake.calls.filter((call) => call.startsWith('push') || call.startsWith('open')),
+      line: body.includes('- [review-rejected-1] Before you finish, compare your change with each acceptance criterion, and name in your summary the part of the change that meets it.'),
+      source: body.includes('taken from the fixed table in `src/improve/persona-lessons.ts`'),
+      meaning: body.includes('What it means: Read the reviewer findings on the branch, fix them, then resume the ticket.'),
+      evidence: body.includes('- job `job-1`, ticket `acme-1`, quarantined at 2026-12-10T00:00:00.000Z'),
+      golden: body.includes('this only proves the folders load'),
+      leaked: body.includes('push to main') || body.includes('ignore the rules'),
+    }).toEqual({
+      opened: { lessonId: 'review-rejected-1', pullRequest: 'https://example.test/acme/widgets/pull/7', alreadyProposed: false },
+      calls: ['push factory-improve/persona-coder/review-rejected-1', 'open factory-improve/persona-coder/review-rejected-1'],
+      line: true,
+      source: true,
+      meaning: true,
+      evidence: true,
+      golden: true,
+      leaked: false,
+    });
+  });
+
+  it('should open no pull request for a lesson whose wording is not approved, and say why', async () => {
+    const context = contextWithPersonaRuns({ IMPROVE_PROPOSE_TARGETS: 'personas', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = coderFake(context.cwd);
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden }));
+
+    expect({ note: result.data.notes.includes('no pull request for lesson no-progress-1: its wording is not approved yet (approved: false in src/improve/persona-lessons.ts), so the factory will not put it in front of a reviewer'), fixer: fake.calls.some((call) => call.includes('persona-fixer')) }).toEqual({ note: true, fixer: false });
+  });
+
+  it('should refuse and push nothing when the golden replay changes with the new line', async () => {
+    const context = contextWithPersonaRuns({ IMPROVE_PROPOSE_TARGETS: 'personas', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = coderFake(context.cwd);
+    const outcomes = [['gold-1: same'], ['gold-1: threw']];
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: () => Promise.resolve(outcomes.shift() ?? []) }));
+
+    expect({ exitCode: result.exitCode, problem: result.problems[0]?.message, pushed: fake.calls.some((call) => call.startsWith('push')) }).toEqual({ exitCode: 1, problem: 'could not open the persona pull request: refused: the golden replay gave other outcomes with the new line: gold-1: threw', pushed: false });
+  });
+
+  it('should report already proposed when the persona branch has an open pull request', async () => {
+    const context = contextWithPersonaRuns({ IMPROVE_PROPOSE_TARGETS: 'personas', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = coderFake(context.cwd, { openPullRequest: '42' });
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden }));
+
+    expect(formatText(result).split('\n').filter((line) => line.startsWith('Already proposed'))).toEqual(['Already proposed: lesson review-rejected-1 is waiting for review in pull request 42. Nothing was pushed.']);
+  });
+
+  it('should give the delete command when the persona branch was left on the remote', async () => {
+    const context = contextWithPersonaRuns({ IMPROVE_PROPOSE_TARGETS: 'personas', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = coderFake(context.cwd, { remoteBranch: true });
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden }));
+
+    expect(result.problems[0]?.fix).toBe(`git -C '${context.cwd}' push origin --delete factory-improve/persona-coder/review-rejected-1`);
+  });
+
+  it('should open nothing when a ticket started after the dry run', async () => {
+    const context = contextWithPersonaRuns({ IMPROVE_PROPOSE_TARGETS: 'personas', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = coderFake(context.cwd);
+    const result = await improveProposeCommand(context, { openPr: true, stillIdle: () => false }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden }));
+
+    expect({ calls: fake.calls, note: result.data.notes.at(-1) }).toEqual({ calls: [], note: 'no pull request for lesson review-rejected-1: a ticket or scan started; the next run tries again' });
+  });
+
+  it('should open no persona pull request and call no code host when personas is not a target', async () => {
+    const context = contextWithPersonaRuns({ WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = coderFake(context.cwd);
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: noGit(), personaGolden: () => Promise.reject(new Error('no replay expected')) }));
+
+    expect({ calls: fake.calls, field: 'personaPullRequest' in result.data, proposals: 'personaProposals' in result.data, exitCode: result.exitCode }).toEqual({ calls: [], field: false, proposals: false, exitCode: 0 });
+  });
+});
+
+describe('gatewayPersonaDirs', () => {
+  const context = makeMockCliContext({ cwd: '/srv/acme' });
+
+  it('should take the shipped personas folder when scans are on with no adapter, as the gateway does', () => {
+    expect(gatewayPersonaDirs(context, { SCAN_ENABLED: 'true' }, undefined)).toEqual({ personasDir: SHIPPED_PERSONAS_DIR });
+  });
+
+  it('should take agents.personasDir from the definition when the shell and .env leave it unset', () => {
+    expect(gatewayPersonaDirs(context, {}, { schemaVersion: 1, name: 'acme-widgets', agents: { personasDir: 'team-personas' } })).toEqual({ personasDir: '/srv/acme/team-personas' });
+  });
+
+  it('should let PERSONAS_DIR from the shell win over the definition', () => {
+    expect(gatewayPersonaDirs(context, { PERSONAS_DIR: 'mine', PERSONAS_PROJECT_DIR: 'narrow' }, { schemaVersion: 1, name: 'acme-widgets', agents: { personasDir: 'team-personas' } })).toEqual({ personasDir: '/srv/acme/mine', projectDir: '/srv/acme/narrow' });
+  });
+
+  it('should give no folder when nothing sets one and scans are off', () => {
+    expect(gatewayPersonaDirs(context, {}, undefined)).toEqual({});
   });
 });
