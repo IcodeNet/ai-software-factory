@@ -194,7 +194,11 @@ export function gitPersonaQuestions(runner: CommandRunner, baseRef: string, find
         return undefined;
       }
     },
-    landedAt: async (repo, file) => (await git(['log', '--first-parent', '-1', '--format=%cI', baseRef, '--', file], repo)).trim() || undefined,
+    landedAt: async (repo, file) => {
+      // Git versions write UTC as `Z` or `+00:00`, so the date is given back in one form.
+      const date = (await git(['log', '--first-parent', '-1', '--format=%cI', baseRef, '--', file], repo)).trim();
+      return date === '' ? undefined : new Date(date).toISOString();
+    },
     triedBefore: async (repo, file, lessonId) => (await git(['log', '--first-parent', '--format=%H', '-S', `[${lessonId}]`, baseRef, '--', file], repo)).trim() !== '',
     remoteBranches: async (repo, prefix) =>
       (await git(['ls-remote', '--heads', 'origin', `refs/heads/${prefix}*`], repo))

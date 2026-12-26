@@ -219,6 +219,6 @@ describe('gitPersonaQuestions with real git', () => {
       triedReview: await questions.triedBefore(work, 'personas/coder.md', 'review-rejected-1'),
       branches: await questions.remoteBranches(work, 'factory-improve/persona-coder/'),
       open: await questions.openPullRequest(work, 'factory-improve/persona-coder/review-rejected-1'),
-    }).toEqual({ top: work, landed: '2026-11-01T00:00:00+00:00', triedNoProgress: true, triedReview: false, branches: ['factory-improve/persona-coder/review-rejected-1'], open: 'unknown' });
+    }).toEqual({ top: work, landed: '2026-11-01T00:00:00.000Z', triedNoProgress: true, triedReview: false, branches: ['factory-improve/persona-coder/review-rejected-1'], open: 'unknown' });
   });
 });
