@@ -28,3 +28,12 @@ export async function goldenOutcomes(folders: PersonaFolders, dir: string = GOLD
   }
   return lines;
 }
+
+/**
+ * How many golden tickets ran to the end and how many stopped with an error, read from goldenOutcomes' lines;
+ * `policyStops` counts the stops where a persona refused a file outside its policy.
+ */
+export function goldenSummary(lines: readonly string[]): { total: number; completed: number; stopped: number; policyStops: number } {
+  const stops = lines.filter((line) => /^[^:]+: (threw |invalid file$)/.test(line));
+  return { total: lines.length, completed: lines.length - stops.length, stopped: stops.length, policyStops: stops.filter((line) => line.includes('changed files outside its policy')).length };
+}

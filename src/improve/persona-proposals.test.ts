@@ -97,7 +97,7 @@ describe('personaDryRun', () => {
     const { repo, input } = setup();
     const git = makeMockPersonaGit({ repo, landedAt: '2026-11-01T00:00:00+00:00', remoteBranches: ['factory-improve/persona-coder/review-rejected-1'], openPullRequest: 'none' });
 
-    expect((await personaDryRun(input, git))[0]?.detail).toBe('branch factory-improve/persona-coder/review-rejected-1 is on the remote with no open pull request, so a person closed the proposal; to allow it again, delete the branch: git push origin --delete factory-improve/persona-coder/review-rejected-1');
+    expect((await personaDryRun(input, git))[0]?.detail).toBe('branch factory-improve/persona-coder/review-rejected-1 is on the remote with no open pull request: a person closed it, or opening the pull request failed after the push; to allow it again, delete the branch: git push origin --delete factory-improve/persona-coder/review-rejected-1');
   });
 
   it('should say already proposed when the branch has an open pull request', async () => {

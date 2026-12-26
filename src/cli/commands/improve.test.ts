@@ -693,8 +693,10 @@ describe('improveProposeCommand persona pull request (ADR 0147, step 4)', () => 
   it('should open one pull request for the approved lesson, with only factory-made values in its body, when --open-pr is asked', async () => {
     const context = contextWithPersonaRuns({ IMPROVE_PROPOSE_TARGETS: 'personas', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
     const fake = coderFake(context.cwd);
-    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden }));
+    const golden = () => Promise.resolve(['gold-1-docs-typo.json: {}', 'gold-2-x.json: threw persona coder changed files outside its policy: greet.js', 'gold-3-y.json: {}']);
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: golden }));
     const body = fake.bodies[0] ?? '';
+    const paragraphs = body.split('\n');
 
     expect({
       opened: result.data.personaPullRequest,
@@ -703,7 +705,8 @@ describe('improveProposeCommand persona pull request (ADR 0147, step 4)', () => 
       source: body.includes('taken from the fixed table in `src/improve/persona-lessons.ts`'),
       meaning: body.includes('What it means: Read the reviewer findings on the branch, fix them, then resume the ticket.'),
       evidence: body.includes('- job `job-1`, ticket `acme-1`, quarantined at 2026-12-10T00:00:00.000Z'),
-      golden: body.includes('this only proves the folders load'),
+      first: paragraphs[0],
+      golden: paragraphs[paragraphs.indexOf('## Golden replay') + 2],
       leaked: body.includes('push to main') || body.includes('ignore the rules'),
     }).toEqual({
       opened: { lessonId: 'review-rejected-1', pullRequest: 'https://example.test/acme/widgets/pull/7', alreadyProposed: false },
@@ -712,7 +715,8 @@ describe('improveProposeCommand persona pull request (ADR 0147, step 4)', () => 
       source: true,
       meaning: true,
       evidence: true,
-      golden: true,
+      first: 'The factory read its failed and held runs from 2026-11-15T12:00:00.000Z to 2026-12-15T12:00:00.000Z. REVIEW_REJECTED repeated on 3 different tickets after 2026-12-01T00:00:00.000Z. That time is the later of two: when the gateway first ran with `personas/coder.md` as it is now, and when that file last landed on the base branch. This pull request adds one line to that file and changes nothing else. Nothing merges by itself: a person reviews it.',
+      golden: "Before the push, the 3 golden tickets (`npm run replay:golden`) ran in process twice: against the persona folders without the line, and with it. 2 ran to the end and 1 stopped with the same error both times (a persona refused a file outside its policy: with the shipped personas the coder may not write the file those tickets change). Each ticket's outcome was the same both times. The replay's scripted agent does not read a persona's words, so this only proves the folders still load and nothing the replay sees changed; it does not show that the line helps.",
       leaked: false,
     });
   });

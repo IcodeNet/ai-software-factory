@@ -69,10 +69,13 @@ export function proposalBranch(proposal: Proposal): string {
   return `${PROPOSAL_PREFIX}${hash}`;
 }
 
-/** The proposal's branch is on the remote with no open pull request; the command gives the delete command as the Fix. */
+/**
+ * The proposal's branch is on the remote with no open pull request: a person closed it, or opening the pull request
+ * failed after the push. Nothing stored tells the two apart, so the message names both; the command gives the delete command as the Fix.
+ */
 export class LeftoverBranchError extends Error {
   constructor(readonly branch: string) {
-    super(`branch ${branch} is already on the remote with no open pull request (a closed proposal?), and the factory never overwrites it`);
+    super(`branch ${branch} is already on the remote with no open pull request (a person closed it, or opening the pull request failed after the push), and the factory never overwrites it`);
     this.name = 'LeftoverBranchError';
   }
 }
@@ -119,7 +122,8 @@ export interface PersonaProposalInput {
   /** Asked just before the push; false stops the run with ProposalStoppedError and nothing is pushed. */
   beforePush?: () => boolean;
   title: string;
-  body: string;
+  /** The body, written once the golden replay has run, so it can say what the replay saw. */
+  body: (golden: readonly string[]) => string;
 }
 
 /**
@@ -137,14 +141,16 @@ export async function openProposalPr(input: DefinitionProposalInput | PersonaPro
   fs.rmSync(worktree, { recursive: true, force: true });
   try {
     await vcs.create(worktree, branch);
-    if (input.kind === 'persona') await applyLesson(worktree, input);
+    let golden: string[] = [];
+    if (input.kind === 'persona') golden = await applyLesson(worktree, input);
     else applyDefinitionChanges(worktree, input);
     const changed = await vcs.changedFiles(worktree);
     if (changed.some((name) => name !== input.relativeFile)) throw new Error(`refused: the change touches files other than ${input.relativeFile}: ${changed.join(', ')}`);
     if (!(await vcs.commit(worktree, input.title))) throw new Error(`${input.relativeFile} on the base branch already has ${input.kind === 'persona' ? 'this lesson' : 'these values'}; nothing to propose`);
     if (input.kind === 'persona' && input.beforePush?.() === false) throw new ProposalStoppedError();
     await vcs.push(worktree, branch);
-    return { status: 'opened', pullRequest: await vcs.openPullRequest({ workspacePath: worktree, branchName: branch, title: input.title, body: input.body }) };
+    const body = input.kind === 'persona' ? input.body(golden) : input.body;
+    return { status: 'opened', pullRequest: await vcs.openPullRequest({ workspacePath: worktree, branchName: branch, title: input.title, body }) };
   } finally {
     await vcs.remove(worktree);
     // The branch is on the remote now (or was never pushed); a local copy would only pile up.
@@ -172,7 +178,7 @@ function applyDefinitionChanges(worktree: string, input: DefinitionProposalInput
  * The base copy must be the bytes the proposal was built on. The line comes from the fixed table only (addLesson), the
  * folders must still load as the gateway loads them, and the golden replay must see the same outcomes before and after.
  */
-async function applyLesson(worktree: string, input: PersonaProposalInput): Promise<void> {
+async function applyLesson(worktree: string, input: PersonaProposalInput): Promise<string[]> {
   const file = path.join(worktree, input.relativeFile);
   if (!fs.existsSync(file)) throw new Error(`${input.relativeFile} is not on the base branch; run the report again`);
   const bytes = fs.readFileSync(file);
@@ -193,6 +199,7 @@ async function applyLesson(worktree: string, input: PersonaProposalInput): Promi
   const after = await input.goldenOutcomes(folders);
   const moved = after.filter((line, index) => line !== before[index]);
   if (moved.length > 0 || after.length !== before.length) throw new Error(`refused: the golden replay gave other outcomes with the new line: ${moved.join('; ')}`);
+  return after;
 }
 
 /** One dotted field's value, such as `agents.timeoutMs`, or undefined when the section or the key is not there. */
