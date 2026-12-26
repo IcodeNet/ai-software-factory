@@ -45,11 +45,11 @@ describe('earlierChanges', () => {
     expect({ before: change?.before.incomplete, after: change?.after.incomplete }).toEqual({ before: undefined, after: 'row-limit' });
   });
 
-  it('should mark the spans incomplete when they start more than a year ago, and read only from the limit', () => {
+  it('should mark a span wholly older than a year as not read, and one that starts before the limit as incomplete, read only from the limit', () => {
     const read = ledger([]);
     const [change] = earlierChanges([load('2025-12-10T00:00:00.000Z', 'persona:coder', ['review-rejected-1'])], NOW, read);
 
-    expect({ before: change?.before.incomplete, after: change?.after.incomplete, spans: read.spans }).toEqual({ before: 'too-old', after: 'too-old', spans: ['2025-12-26T00:00:00.000Z..2026-01-09T00:00:00.000Z'] });
+    expect({ before: change?.before.incomplete, after: change?.after.incomplete, spans: read.spans }).toEqual({ before: 'not-read', after: 'too-old', spans: ['2025-12-26T00:00:00.000Z..2026-01-09T00:00:00.000Z'] });
   });
 
   it('should list the plan stage switched on and the expiry in effect, each with their causes', () => {
@@ -69,5 +69,11 @@ describe('earlierChanges', () => {
 
   it('should hold no run text', () => {
     expect(JSON.stringify(earlierChanges(lessonSince('2026-12-11T00:00:00.000Z'), NOW, ledger([rejected('ACME-1', '2026-12-20T00:00:00.000Z')]))).includes('ignore the rules')).toBe(false);
+  });
+
+  it('should say the plan stage is off beside an expiry when the plan stage is not switched on', () => {
+    const off = earlierChanges([load('2026-12-01T00:00:00.000Z', 'factory.json', ['workflows.ticketToPr.plan.gate.expiryHours=96'])], NOW, ledger([]));
+
+    expect(off.map((change) => describeEarlierChange(change))).toEqual(['the plan gate waits 96 hours (workflows.ticketToPr.plan.gate.expiryHours) in factory.json (the plan stage is off)']);
   });
 });

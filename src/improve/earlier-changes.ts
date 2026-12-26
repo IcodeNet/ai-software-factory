@@ -17,8 +17,8 @@ export interface SpanCount {
   to: string;
   days: number;
   tickets: number;
-  /** Set when the count may be too low: the read reached its row limit, or the span starts before the report reads. */
-  incomplete?: 'row-limit' | 'too-old';
+  /** Set when the count may be too low (the read reached its row limit, or the span starts before the report reads), or is not known at all (the whole span is before that). */
+  incomplete?: 'row-limit' | 'too-old' | 'not-read';
 }
 
 /**
@@ -35,6 +35,8 @@ export interface EarlierChange {
   codes: Array<{ code: string; meaning: string }>;
   /** When the gateway first ran with it, from instruction_loads. */
   activeSince: string;
+  /** On a plan gate expiry only: the plan stage is not switched on, so no plan gate opens and the expiry does nothing now. */
+  planOff?: true;
   before: SpanCount;
   after: SpanCount;
 }
@@ -58,7 +60,7 @@ function countSpan(read: ReadRuns, codes: readonly string[], from: number, to: n
   const jobs = start < to ? read(new Date(start).toISOString(), new Date(to).toISOString()) : [];
   const inSpan = jobs.filter((job) => Date.parse(job.createdAt) > start && Date.parse(job.createdAt) <= to);
   const tickets = new Set(groupFailures(inSpan).filter((group) => codes.includes(group.code)).flatMap((group) => group.runs.map((run) => run.ticket))).size;
-  const incomplete = jobs.length >= MAX_JOBS ? 'row-limit' : from < limit ? 'too-old' : undefined;
+  const incomplete = to <= limit ? 'not-read' : jobs.length >= MAX_JOBS ? 'row-limit' : from < limit ? 'too-old' : undefined;
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), days: Math.max(0, Math.floor((to - from) / DAY_MS)), tickets, ...(incomplete === undefined ? {} : { incomplete }) };
 }
 
@@ -69,7 +71,7 @@ function countSpan(read: ReadRuns, codes: readonly string[], from: number, to: n
  */
 export function earlierChanges(loads: readonly InstructionLoad[], now: Date, read: ReadRuns): EarlierChange[] {
   const changes: EarlierChange[] = [];
-  const add = (kind: EarlierChange['kind'], id: string, target: string, codes: readonly string[], marker: string) => {
+  const add = (kind: EarlierChange['kind'], id: string, target: string, codes: readonly string[], marker: string, planOff = false) => {
     const activation = activationOf(loads, target, holdsMarker(marker));
     if (!activation.active) return;
     const since = Date.parse(activation.since);
@@ -79,6 +81,7 @@ export function earlierChanges(loads: readonly InstructionLoad[], now: Date, rea
       target,
       codes: codes.map((code) => ({ code, meaning: faultForCode(code)?.action ?? '' })),
       activeSince: activation.since,
+      ...(planOff ? { planOff: true as const } : {}),
       before: countSpan(read, codes, since - EARLIER_CHANGE_DAYS * DAY_MS, since, now),
       after: countSpan(read, codes, since, Math.min(now.getTime(), since + EARLIER_CHANGE_DAYS * DAY_MS), now),
     });
@@ -91,15 +94,15 @@ export function earlierChanges(loads: readonly InstructionLoad[], now: Date, rea
     const marker = definitionMarkers.find((candidate) => candidate.startsWith(`${rule.field}=`));
     // A plan stage written as off is no change towards care, so only `true` is listed.
     if (marker === undefined || (rule.field === PLAN_ENABLED_FIELD && marker !== `${rule.field}=true`)) continue;
-    add('workflow', marker, DEFINITION_TARGET, rule.codes, marker);
+    add('workflow', marker, DEFINITION_TARGET, rule.codes, marker, rule.field === EXPIRY_FIELD && !definitionMarkers.includes(`${PLAN_ENABLED_FIELD}=true`));
   }
   return changes;
 }
 
 /** The change in plain words, with the field named in brackets for a reader who wants to find it. */
-export function describeEarlierChange(change: Pick<EarlierChange, 'kind' | 'id' | 'target'>): string {
+export function describeEarlierChange(change: Pick<EarlierChange, 'kind' | 'id' | 'target' | 'planOff'>): string {
   if (change.kind === 'lesson') return `lesson ${change.id} in the ${change.target.replace(/^persona:/, '')} persona`;
   if (change.id === `${PLAN_ENABLED_FIELD}=true`) return `the plan stage is on (${PLAN_ENABLED_FIELD}) in factory.json`;
-  if (change.id.startsWith(`${EXPIRY_FIELD}=`)) return `the plan gate waits ${change.id.slice(EXPIRY_FIELD.length + 1)} hours (${EXPIRY_FIELD}) in factory.json`;
+  if (change.id.startsWith(`${EXPIRY_FIELD}=`)) return `the plan gate waits ${change.id.slice(EXPIRY_FIELD.length + 1)} hours (${EXPIRY_FIELD}) in factory.json${change.planOff === true ? ' (the plan stage is off)' : ''}`;
   return `${change.id} in factory.json`;
 }

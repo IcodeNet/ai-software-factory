@@ -669,6 +669,7 @@ function formatEarlierChanges(changes: readonly EarlierChange[]): string[] {
   if (changes.length === 0) lines.push('  none: no factory lesson is in a persona file, and the plan stage is off with no plan gate expiry set, by the newest gateway start');
   const days = (count: SpanCount) => `${count.days} ${count.days === 1 ? 'day' : 'days'}`;
   const span = (count: SpanCount, when: string) => {
+    if (count.incomplete === 'not-read') return `not read: that span is more than ${EARLIER_CHANGE_MAX_DAYS} days ago`;
     if (count.incomplete === 'row-limit') return `not known exactly for the ${days(count)} ${when}: the ledger read stopped at its limit of ${MAX_JOBS} runs, so at least ${count.tickets} ${count.tickets === 1 ? 'ticket' : 'tickets'}`;
     if (count.incomplete === 'too-old') return `not known exactly for the ${days(count)} ${when}: that span starts more than ${EARLIER_CHANGE_MAX_DAYS} days ago, further back than the report reads, so at least ${count.tickets} ${count.tickets === 1 ? 'ticket' : 'tickets'}`;
     return `${count.tickets} ${count.tickets === 1 ? 'ticket' : 'tickets'} in the ${days(count)} ${when}`;
