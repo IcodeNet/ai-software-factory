@@ -85,6 +85,7 @@ describe('workflowDryRun', () => {
         status: 'would-propose',
         detail: 'would set workflows.ticketToPr.plan.gate.expiryHours from 72 to 144 hours in factory.json on branch factory-improve/workflow-w2-144',
         from: 72,
+        fromSource: 'default',
         to: 144,
         file: 'factory.json',
         countsFrom: '2026-12-01T00:00:00.000Z',

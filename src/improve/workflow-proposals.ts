@@ -84,6 +84,8 @@ export interface WorkflowProposal {
   status: WorkflowProposalStatus;
   detail: string;
   from?: number;
+  /** Where `from` comes from; only `section` is read the same way by every reader of the file. */
+  fromSource?: GateExpirySource;
   to?: number;
   file?: string;
   countsFrom?: string;
@@ -109,13 +111,30 @@ export const workflowBranch = (rule: WorkflowRule, to: number) => `${WORKFLOW_BR
 
 /** What the plan gate's expiry is now: the section, else GATE_EXPIRY_HOURS (shell or `.env`, then the definition), else 72. */
 export function currentGateExpiry(definition: FactoryDefinition | undefined, raw: string | undefined): number | undefined {
+  return gateExpiryInEffect(definition, raw)?.hours;
+}
+
+/** Where the plan gate's expiry in effect comes from: the plan section, GATE_EXPIRY_HOURS, limits.gateExpiryHours, or the default. */
+export type GateExpirySource = 'section' | 'GATE_EXPIRY_HOURS' | 'limits.gateExpiryHours' | 'default';
+
+/** The plan gate's expiry in effect and where it comes from; undefined when GATE_EXPIRY_HOURS is set but not a whole number of hours. */
+export function gateExpiryInEffect(definition: FactoryDefinition | undefined, raw: string | undefined): { hours: number; source: GateExpirySource } | undefined {
   const section = definition?.workflows?.ticketToPr?.plan?.gate?.expiryHours;
-  if (section !== undefined) return section;
+  if (section !== undefined) return { hours: section, source: 'section' };
   if (raw !== undefined && raw.trim() !== '') {
     const value = Number(raw);
-    return Number.isInteger(value) && value > 0 ? value : undefined;
+    return Number.isInteger(value) && value > 0 ? { hours: value, source: 'GATE_EXPIRY_HOURS' } : undefined;
   }
-  return definition?.limits?.gateExpiryHours ?? DEFAULT_GATE_EXPIRY_HOURS;
+  const limit = definition?.limits?.gateExpiryHours;
+  return limit === undefined ? { hours: DEFAULT_GATE_EXPIRY_HOURS, source: 'default' } : { hours: limit, source: 'limits.gateExpiryHours' };
+}
+
+/** The starting value in plain words for the report and the pull request body, never implying the field held it when it did not. */
+export function describeGateExpirySource(hours: number, source: GateExpirySource): string {
+  if (source === 'section') return `${hours} hours, set in the plan section of the file`;
+  if (source === 'GATE_EXPIRY_HOURS') return `not set in the file; ${hours} hours in effect from GATE_EXPIRY_HOURS`;
+  if (source === 'limits.gateExpiryHours') return `not set in the plan section; ${hours} hours in effect from limits.gateExpiryHours in the file`;
+  return `not set in the file; ${hours} hours in effect, the default`;
 }
 
 const later = (a: string | undefined, b: string | undefined) => (a === undefined ? b : b === undefined ? a : Date.parse(a) >= Date.parse(b) ? a : b);
@@ -145,14 +164,16 @@ export async function workflowDryRun(input: WorkflowDryRunInput, git: PersonaGit
       results.push(result('plan-off', `the plan stage is off in ${relative}, so no plan gate can expire; nothing to change`, { file: relative }));
       continue;
     }
-    const from = currentGateExpiry(input.definition, input.gateExpiryHours);
-    if (from === undefined) {
+    const inEffect = gateExpiryInEffect(input.definition, input.gateExpiryHours);
+    if (inEffect === undefined) {
       results.push(result('at-limit', 'GATE_EXPIRY_HOURS in the shell or the settings file is not a whole number of hours, so the factory cannot tell the expiry it would raise', { file: relative }));
       continue;
     }
+    const from = inEffect.hours;
+    const fromSource = inEffect.source;
     const to = Math.min(from * 2, MAX_GATE_EXPIRY_HOURS);
     if (to <= from) {
-      results.push(result('at-limit', `the plan gate already waits ${from} hours, the most allowed (${MAX_GATE_EXPIRY_HOURS}, a week)`, { file: relative, from }));
+      results.push(result('at-limit', `the plan gate already waits ${from} hours, the most allowed (${MAX_GATE_EXPIRY_HOURS}, a week)`, { file: relative, from, fromSource }));
       continue;
     }
     const branch = workflowBranch(rule, to);
@@ -160,20 +181,20 @@ export async function workflowDryRun(input: WorkflowDryRunInput, git: PersonaGit
     const others = onRemote.filter((name) => !name.startsWith('factory-improve/persona-'));
     if (others.length > 0) {
       const open = others.includes(branch) ? await git.openPullRequest(repo, branch) : 'unknown';
-      if (open !== 'none' && open !== 'unknown') results.push(result('already-proposed', `already waiting for review in pull request ${open}`, { file: relative, from, to }));
-      else if (open === 'none') results.push(result('declined', `branch ${branch} is on the remote with no open pull request: a person closed it, or opening the pull request failed after the push; to allow it again, delete the branch: git push origin --delete ${branch}`, { file: relative, from, to }));
-      else results.push(result('on-remote', `a factory.json proposal branch is on the remote (${others.join(', ')}); it is waiting for review, was closed, or its pull request failed to open after the push, and only one factory.json proposal is open at a time`, { file: relative, from, to }));
+      if (open !== 'none' && open !== 'unknown') results.push(result('already-proposed', `already waiting for review in pull request ${open}`, { file: relative, from, fromSource, to }));
+      else if (open === 'none') results.push(result('declined', `branch ${branch} is on the remote with no open pull request: a person closed it, or opening the pull request failed after the push; to allow it again, delete the branch: git push origin --delete ${branch}`, { file: relative, from, fromSource, to }));
+      else results.push(result('on-remote', `a factory.json proposal branch is on the remote (${others.join(', ')}); it is waiting for review, was closed, or its pull request failed to open after the push, and only one factory.json proposal is open at a time`, { file: relative, from, fromSource, to }));
       continue;
     }
     const landed = await git.landedAt(repo, relative);
     if (landed !== undefined && input.now.getTime() - Date.parse(landed) < PROPOSAL_COOLDOWN_DAYS * DAY_MS) {
-      results.push(result('cooling-down', `${relative} last changed on the base branch at ${landed}; no new workflow proposal until ${PROPOSAL_COOLDOWN_DAYS} days after that`, { file: relative, from, to }));
+      results.push(result('cooling-down', `${relative} last changed on the base branch at ${landed}; no new workflow proposal until ${PROPOSAL_COOLDOWN_DAYS} days after that`, { file: relative, from, fromSource, to }));
       continue;
     }
     const sha256 = input.definitionSha256;
     const activation = activationOf(input.loads ?? [], DEFINITION_TARGET, holdsHash(sha256));
     if (!activation.active) {
-      results.push(result('not-active', `the gateway has not recorded loading ${relative} as it is now (instruction_loads, written at start when IMPROVE_PROPOSE_TARGETS is set), so no run counts yet`, { file: relative, from, to }));
+      results.push(result('not-active', `the gateway has not recorded loading ${relative} as it is now (instruction_loads, written at start when IMPROVE_PROPOSE_TARGETS is set), so no run counts yet`, { file: relative, from, fromSource, to }));
       continue;
     }
     // The later of the two only ever moves the start later (ADR 0147, step 3b).
@@ -181,10 +202,10 @@ export async function workflowDryRun(input: WorkflowDryRunInput, git: PersonaGit
     const group = groupFailures(input.jobs.filter((job) => Date.parse(job.createdAt) > Date.parse(countsFrom))).find((candidate) => candidate.code === rule.code);
     const tickets = group?.tickets ?? 0;
     if (tickets < MIN_REPEATS) {
-      results.push(result('too-few-tickets', `${rule.code} hit ${tickets} different ${tickets === 1 ? 'ticket' : 'tickets'} after ${countsFrom}; it needs ${MIN_REPEATS}`, { file: relative, from, to, countsFrom, tickets }));
+      results.push(result('too-few-tickets', `${rule.code} hit ${tickets} different ${tickets === 1 ? 'ticket' : 'tickets'} after ${countsFrom}; it needs ${MIN_REPEATS}`, { file: relative, from, fromSource, to, countsFrom, tickets }));
       continue;
     }
-    results.push(result('would-propose', `would set ${rule.field} from ${from} to ${to} hours in ${relative} on branch ${branch}`, { file: relative, from, to, countsFrom, tickets, runs: group?.runs ?? [], sha256 }));
+    results.push(result('would-propose', `would set ${rule.field} from ${from} to ${to} hours in ${relative} on branch ${branch}`, { file: relative, from, fromSource, to, countsFrom, tickets, runs: group?.runs ?? [], sha256 }));
   }
   return results;
 }

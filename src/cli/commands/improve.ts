@@ -12,7 +12,7 @@ import { gitProposalVcs, LeftoverBranchError, openProposalPr, ProposalStoppedErr
 import { goldenOutcomes, goldenSummary } from '../../improve/persona-golden';
 import { PERSONA_LESSONS } from '../../improve/persona-lessons';
 import { gitPersonaQuestions, personaBranch, personaDryRun, PROPOSAL_COOLDOWN_DAYS, publishHistoryProblem, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
-import { currentGateExpiry, MAX_GATE_EXPIRY_HOURS, WORKFLOW_RULES, workflowBranch, workflowDryRun, type WorkflowProposal } from '../../improve/workflow-proposals';
+import { currentGateExpiry, describeGateExpirySource, MAX_GATE_EXPIRY_HOURS, WORKFLOW_RULES, workflowBranch, workflowDryRun, type WorkflowProposal } from '../../improve/workflow-proposals';
 import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
 import { createLogger } from '../../logging/logger';
@@ -96,6 +96,8 @@ export interface ImproveOptions {
   deferModelStep?: boolean;
   /** Asked after a model step that ran before the proposal, just before the pull request; false skips the pull request (ADR 0135, Amendment 4). */
   stillIdle?: () => boolean;
+  /** True only for the gateway's own timer: its shell and `.env` are the gateway's, so a value in effect from them is the one the gateway uses. */
+  fromGateway?: boolean;
   /** The timer's answers from earlier runs, by job id; used only with IMPROVE_CLASSIFY_OPEN_PR, so a run is not paid for on every tick. */
   labelCache?: LabelCache;
 }
@@ -367,6 +369,8 @@ async function openWorkflowPr(context: CliContext, result: CommandResult<Improve
   if (chosen === undefined || rule === undefined || chosen.file === undefined || chosen.sha256 === undefined || chosen.to === undefined) return result;
   const withNote = (note: string): CommandResult<ImproveData> => ({ ...result, data: { ...result.data, notes: [...result.data.notes, note] } });
   const failed = (problem: Problem): CommandResult<ImproveData> => ({ ...result, exitCode: 1, problems: [...result.problems, problem] });
+  // A typed run reads its own shell and `.env`, which the gateway may not share; only a value written in the plan section is read alike by both.
+  if (options.fromGateway !== true && chosen.fromSource !== 'section') return withNote(`no pull request for workflow rule ${rule.id}: the plan gate's expiry is ${describeGateExpirySource(chosen.from ?? 0, chosen.fromSource ?? 'default')}, and this command may not share the gateway's settings, so it cannot be sure ${chosen.to} hours is longer than what the gateway uses. The gateway's own timer (IMPROVE_PROPOSE_OPEN_PR=true) can open this, or set workflows.ticketToPr.plan.gate.expiryHours in factory.json`);
   // One factory.json proposal at a time: the rule table's pull request opened in this run comes first.
   if (result.data.pullRequest !== undefined && result.data.alreadyProposed !== true) return withNote(`no pull request for workflow rule ${rule.id}: this run opened another factory.json proposal, and only one is open at a time; the next run looks again`);
   if (options.stillIdle?.() === false) return withNote(`no pull request for workflow rule ${rule.id}: a ticket or scan started; the next run tries again`);
@@ -416,7 +420,7 @@ export function workflowPrBody(data: ImproveData, item: WorkflowProposal): strin
     '',
     '## The change',
     '',
-    `Rule ${item.rule}, a fixed rule in \`src/improve/workflow-proposals.ts\`: \`${item.field}\` from ${item.from ?? ''} to ${item.to ?? ''} hours. A person gets longer to answer the plan gate before it expires; no check is skipped or weakened. The value is doubled and never goes above ${MAX_GATE_EXPIRY_HOURS} hours (a week). Before the commit, the factory checked that every changed field is on its allow-list and moves only towards more care. No text from any run was used.`,
+    `Rule ${item.rule}, a fixed rule in \`src/improve/workflow-proposals.ts\`: set \`${item.field}\` to ${item.to ?? ''} hours. Before: ${describeGateExpirySource(item.from ?? 0, item.fromSource ?? 'default')}. A person gets longer to answer the plan gate before it expires; no check is skipped or weakened. The value is doubled and never goes above ${MAX_GATE_EXPIRY_HOURS} hours (a week). Before the commit, the factory checked that every changed field is on its allow-list and moves only towards more care. No text from any run was used.`,
     '',
     '## Evidence: the runs that motivated it',
     '',

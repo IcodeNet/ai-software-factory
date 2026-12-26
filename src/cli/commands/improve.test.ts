@@ -872,13 +872,13 @@ describe('improveProposeCommand workflow rules (ADR 0147, step 5)', () => {
   it('should open one pull request with only factory-made values in its body when --open-pr is asked', async () => {
     const context = contextWithExpiredGates();
     const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: fs.readFileSync(path.join(context.cwd, 'factory.json'), 'utf8') });
-    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: gitFor(context.cwd) }));
+    const result = await improveProposeCommand(context, { openPr: true, fromGateway: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: gitFor(context.cwd) }));
     const body = fake.bodies[0] ?? '';
 
     expect({
       opened: result.data.workflowPullRequest,
       pushed: fake.calls.filter((call) => call.startsWith('push')),
-      change: body.includes('Rule W2, a fixed rule in `src/improve/workflow-proposals.ts`: `workflows.ticketToPr.plan.gate.expiryHours` from 72 to 144 hours.'),
+      change: body.includes('Rule W2, a fixed rule in `src/improve/workflow-proposals.ts`: set `workflows.ticketToPr.plan.gate.expiryHours` to 144 hours. Before: not set in the file; 72 hours in effect, the default.'),
       evidence: body.includes('- job `job-1`, ticket `acme-1`, failed at 2026-12-10T00:00:00.000Z'),
       leaked: body.includes('ignore the rules') || body.includes('review off'),
       line: formatText(result).split('\n').filter((line) => line.startsWith('Opened ')),
@@ -888,7 +888,7 @@ describe('improveProposeCommand workflow rules (ADR 0147, step 5)', () => {
   it('should open nothing and call no code host when workflows is not a target', async () => {
     const context = contextWithExpiredGates({ IMPROVE_PROPOSE_TARGETS: '' });
     const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: fs.readFileSync(path.join(context.cwd, 'factory.json'), 'utf8') });
-    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: noGit() }));
+    const result = await improveProposeCommand(context, { openPr: true, fromGateway: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: noGit() }));
 
     expect({ calls: fake.calls, proposals: 'workflowProposals' in result.data, opened: 'workflowPullRequest' in result.data }).toEqual({ calls: [], proposals: false, opened: false });
   });
@@ -904,7 +904,7 @@ describe('improveProposeCommand workflow guards (review of #163)', () => {
     for (let i = 4; i <= 6; i += 1) ledger.recordFinished(`ACME-${i}`, { source: 'file', summary: 'Acme widget', payload: {} }, 'quarantined', `held (AGENT_TIMED_OUT): agent run timed out; kept on quarantine/acme-${i}`);
     ledger.close();
     const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: baseOf(context.cwd) });
-    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00.000Z' }) }));
+    const result = await improveProposeCommand(context, { openPr: true, fromGateway: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00.000Z' }) }));
 
     expect({ pushed: fake.calls.filter((call) => call.startsWith('push')).length, workflow: 'workflowPullRequest' in result.data, note: result.data.notes.at(-1) }).toEqual({ pushed: 1, workflow: false, note: 'no pull request for workflow rule W2: this run opened another factory.json proposal, and only one is open at a time; the next run looks again' });
   });
@@ -914,7 +914,7 @@ describe('improveProposeCommand workflow guards (review of #163)', () => {
     const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: baseOf(context.cwd) });
     const answers = [[], ['factory-improve/1a2b3c4d']];
     const git = { ...makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00.000Z' }), remoteBranches: () => Promise.resolve(answers.shift() ?? []) };
-    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: git }));
+    const result = await improveProposeCommand(context, { openPr: true, fromGateway: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: git }));
 
     expect({ problem: result.problems[0]?.message, pushed: fake.calls.some((call) => call.startsWith('push')) }).toEqual({ problem: 'could not open the workflow pull request: refused: a factory.json proposal branch is on the remote (factory-improve/1a2b3c4d), and only one factory.json proposal is open at a time', pushed: false });
   });
@@ -922,7 +922,7 @@ describe('improveProposeCommand workflow guards (review of #163)', () => {
   it('should raise a fallback expiry of 120 hours to 168 end to end', async () => {
     const context = contextWithExpiredGates({ GATE_EXPIRY_HOURS: '120' });
     const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: baseOf(context.cwd) });
-    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00.000Z' }) }));
+    const result = await improveProposeCommand(context, { openPr: true, fromGateway: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00.000Z' }) }));
 
     expect({ opened: result.data.workflowPullRequest?.rule, written: fake.written()?.includes('"expiryHours": 168') }).toEqual({ opened: 'W2', written: true });
   });
@@ -930,8 +930,37 @@ describe('improveProposeCommand workflow guards (review of #163)', () => {
   it('should keep the opened pull request and print a warning when its worktree is left behind', async () => {
     const context = contextWithExpiredGates();
     const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: baseOf(context.cwd) });
-    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => ({ ...fake.vcs, remove: () => Promise.reject(new Error('worktree is locked')) }), personaGit: makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00.000Z' }) }));
+    const result = await improveProposeCommand(context, { openPr: true, fromGateway: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => ({ ...fake.vcs, remove: () => Promise.reject(new Error('worktree is locked')) }), personaGit: makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00.000Z' }) }));
 
     expect({ exitCode: result.exitCode, opened: result.data.workflowPullRequest?.alreadyProposed, warning: formatText(result).split('\n').some((line) => line.startsWith('Warning: the pull request opened, but its temporary worktree')) }).toEqual({ exitCode: 0, opened: false, warning: true });
+  });
+});
+
+describe('improveProposeCommand W2 from a typed run (review of #163 at cd6179c)', () => {
+  const baseOf = (repo: string) => fs.readFileSync(path.join(repo, 'factory.json'), 'utf8');
+  const gitFor = (repo: string) => makeMockPersonaGit({ repo, landedAt: '2026-11-01T00:00:00.000Z' });
+
+  it('should open nothing from a typed run whose shell sets GATE_EXPIRY_HOURS to 24 while the file leaves the expiry unset', async () => {
+    const context = contextWithExpiredGates({ GATE_EXPIRY_HOURS: '24' });
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: baseOf(context.cwd) });
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: gitFor(context.cwd) }));
+
+    expect({ calls: fake.calls, proposed: result.data.workflowProposals?.[0]?.to, note: result.data.notes.at(-1) }).toEqual({
+      calls: [],
+      proposed: 48,
+      note: "no pull request for workflow rule W2: the plan gate's expiry is not set in the file; 24 hours in effect from GATE_EXPIRY_HOURS, and this command may not share the gateway's settings, so it cannot be sure 48 hours is longer than what the gateway uses. The gateway's own timer (IMPROVE_PROPOSE_OPEN_PR=true) can open this, or set workflows.ticketToPr.plan.gate.expiryHours in factory.json",
+    });
+  });
+
+  it('should open from a typed run when the plan section sets the expiry', async () => {
+    const fixture = contextWithExpiredGates();
+    fs.writeFileSync(path.join(fixture.cwd, 'factory.json'), '{"schemaVersion":1,"name":"acme-widgets","workflows":{"ticketToPr":{"plan":{"enabled":true,"gate":{"expiryHours":48}}}}}\n');
+    const loads = new SqliteInstructionLoadStore(fixture.env.SQLITE_DB_PATH, { journalMode: 'DELETE', now: () => new Date('2026-12-02T00:00:00.000Z') });
+    loads.recordStart([{ target: 'factory.json', sha256: makeMockFileSha256(path.join(fixture.cwd, 'factory.json')), markers: [] }]);
+    loads.close();
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: baseOf(fixture.cwd) });
+    const result = await improveProposeCommand(fixture, { openPr: true }, deps({ runner: gitTop(fixture.cwd), vcsFor: () => fake.vcs, personaGit: gitFor(fixture.cwd) }));
+
+    expect({ opened: result.data.workflowPullRequest?.rule, before: (fake.bodies[0] ?? '').includes('Before: 48 hours, set in the plan section of the file.') }).toEqual({ opened: 'W2', before: true });
   });
 });
