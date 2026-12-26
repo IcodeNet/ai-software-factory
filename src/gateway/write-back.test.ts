@@ -235,6 +235,20 @@ describe('buildWriteBacks', () => {
     expect(comment).not.toHaveBeenCalled();
   });
 
+  it('should never send a teams ticket to the tracker or a chat reply when it carries a tracker link', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{"ok":true}'));
+    vi.stubGlobal('fetch', fetchImpl);
+    const comment = vi.fn(async () => ({ commentId: 'c-1' }));
+    const teamsEvent: LabelledWorkEvent = { ...EVENT, id: 'teams:1792659500100', source: 'teams', links: [{ rel: 'origin', url: `${SITE}/browse/SHOP-12` }] };
+    const settings = { ...JIRA_ON, SOURCE_ADAPTERS: ['teams' as const], CHAT_REPLY_TOKEN: 'test-chat-reply-token' };
+
+    await buildWriteBacks(settings, makeTicket(comment), makeMockLogger()).event?.(teamsEvent, NO_CHANGES);
+    vi.unstubAllGlobals();
+
+    expect(comment).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('should post nothing when the chat ticket link names another host', async () => {
     const fetchImpl = vi.fn(async () => new Response('{"ok":true}'));
     vi.stubGlobal('fetch', fetchImpl);

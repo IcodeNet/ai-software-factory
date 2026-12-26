@@ -37,7 +37,7 @@ describe('loadDefinition', () => {
 
     const result = loadDefinition(file);
 
-    expect(result).toEqual({ ok: false, problems: ['intake.sources.0: Invalid option: expected one of "generic-json"|"file"|"github-issues"|"sentry"|"incident-io"|"slack"|"jira"|"azure-devops-boards"', '(root): Unrecognized key: "extra"'] });
+    expect(result).toEqual({ ok: false, problems: ['intake.sources.0: Invalid option: expected one of "generic-json"|"file"|"github-issues"|"sentry"|"incident-io"|"slack"|"teams"|"jira"|"azure-devops-boards"', '(root): Unrecognized key: "extra"'] });
   });
 });
 

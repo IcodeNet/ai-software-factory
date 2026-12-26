@@ -3,7 +3,7 @@ import { pinoHttp } from 'pino-http';
 import { createEventsRouter, type JobListReader, type MetricsSources, type ScanListReader } from '../events/http';
 import type { Logger } from '../logging/logger';
 import type { RunEventReader } from '../ports/run-event';
-import { SourceAuthError, SourcePayloadError, type LabelledWorkEvent, type SourcePort } from '../ports/source';
+import { SourceAuthError, SourcePayloadError, type InboundOutcome, type LabelledWorkEvent, type SourcePort } from '../ports/source';
 import type { DeliveryIdStore } from '../ledger/delivery-ids';
 import { TokenBucketLimiter } from '../ledger/rate-limit';
 import type { TemplateSet } from '../templates/load';
@@ -178,21 +178,27 @@ export function createApp(deps: AppDeps): express.Express {
         }
         const deliveryId = guards.deliveryIds ? (source.deliveryId?.(request) ?? deliveryIdOf(source.id, req.headers)) : undefined;
         const delivery = deliveryId === undefined ? 'new' : (guards.deliveryIds?.check(source.id, deliveryId, rawBody) ?? 'new');
+        // A chat sender shows this answer to the person, so the source may word it; the run itself is never awaited here.
+        const answer = (status: number, outcome: InboundOutcome, body: Record<string, unknown>): void => {
+          const shaped = source.reply?.(request, outcome);
+          res.status(shaped?.status ?? status).json(shaped?.body ?? body);
+        };
         if (delivery === 'conflict') {
-          res.status(409).json({ status: 'conflict', error: 'this delivery id was already used with a different body' });
+          answer(409, { status: 'conflict' }, { status: 'conflict', error: 'this delivery id was already used with a different body' });
           return;
         }
         if (delivery === 'duplicate') {
-          res.status(200).json({ status: 'duplicate' });
+          answer(200, { status: 'duplicate' }, { status: 'duplicate' });
           return;
         }
         const results = events.map((event) => inbound.submit(event));
         if (results.includes('closed')) {
-          res.status(503).json({ error: 'shutting down' });
+          answer(503, { status: 'closed' }, { error: 'shutting down' });
           return;
         }
         if (deliveryId !== undefined) guards.deliveryIds?.remember(source.id, deliveryId, rawBody);
-        res.status(202).json({ status: 'queued', accepted: results.filter((result) => result === 'accepted').length, ignored: events.length === 0 });
+        const idsWith = (wanted: EnqueueResult): string[] => events.filter((_event, index) => results[index] === wanted).map((event) => event.id);
+        answer(202, { status: 'queued', accepted: idsWith('accepted'), alreadyQueued: idsWith('duplicate') }, { status: 'queued', accepted: results.filter((result) => result === 'accepted').length, ignored: events.length === 0 });
       } catch (error) {
         if (error instanceof SourceAuthError) {
           res.status(401).json({ error: 'invalid or missing signature' });

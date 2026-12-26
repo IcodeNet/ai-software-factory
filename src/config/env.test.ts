@@ -5,6 +5,7 @@ import { ConfigError, FACTORY_CHECKOUT_PATH, loadConfig, loadScanConfig, loadToo
 import { DEFAULT_TOOL_CALLS_PER_MINUTE } from '../mcp/rate-limit';
 
 const BASE = { WEBHOOK_SECRET: 'test-secret-0123456789' };
+const TEAMS_ON = { SOURCE_ADAPTERS: 'teams', SOURCE_SECRETS: JSON.stringify({ teams: Buffer.from('sample-teams-signing-key-0001').toString('base64') }), CHAT_ALLOWED_TENANTS: 'a1b2c3d4-0000-4000-8000-000000000001', DELIVERY_ID_TTL_MINUTES: '60' };
 const SLACK_ON = { SOURCE_ADAPTERS: 'slack', SOURCE_SECRETS: '{"slack":"test-source-signing-secret"}', CHAT_ALLOWED_WORKSPACES: 'T0ACME001', DELIVERY_ID_TTL_MINUTES: '60' };
 
 describe('loadConfig', () => {
@@ -188,6 +189,34 @@ describe('loadConfig pluggable edge settings', () => {
 
   it('should refuse to start when slack is listed and the delivery-id store is off', () => {
     expect(() => loadConfig({ ...BASE, ...SLACK_ON, DELIVERY_ID_TTL_MINUTES: '0' })).toThrow('Fix: npm run factory -- config set DELIVERY_ID_TTL_MINUTES=60');
+  });
+
+  it('should refuse to start when teams is listed and SOURCE_SECRETS has no teams entry', () => {
+    expect(() => loadConfig({ ...BASE, ...TEAMS_ON, SOURCE_SECRETS: '' })).toThrow('SOURCE_SECRETS needs a "teams" entry');
+  });
+
+  it('should refuse to start when teams is listed and only WEBHOOK_SECRET is set', () => {
+    expect(() => loadConfig({ ...BASE, ...TEAMS_ON, SOURCE_SECRETS: '{"slack":"test-source-signing-secret"}' })).toThrow('WEBHOOK_SECRET is never used for it');
+  });
+
+  it('should refuse to start when the teams entry is not base64', () => {
+    expect(() => loadConfig({ ...BASE, ...TEAMS_ON, SOURCE_SECRETS: '{"teams":"not base64 at all, sorry!"}' })).toThrow('must be the security token exactly as shown');
+  });
+
+  it('should refuse to start when teams is listed and no tenant is allowed', () => {
+    expect(() => loadConfig({ ...BASE, ...TEAMS_ON, CHAT_ALLOWED_TENANTS: '' })).toThrow('CHAT_ALLOWED_TENANTS is required when SOURCE_ADAPTERS includes teams');
+  });
+
+  it('should refuse to start when teams is listed and the delivery-id store is off', () => {
+    expect(() => loadConfig({ ...BASE, ...TEAMS_ON, DELIVERY_ID_TTL_MINUTES: '0' })).toThrow('DELIVERY_ID_TTL_MINUTES must be above 0 when SOURCE_ADAPTERS includes teams');
+  });
+
+  it('should refuse a tenant entry that is not a tenant id', () => {
+    expect(() => loadConfig({ ...BASE, ...TEAMS_ON, CHAT_ALLOWED_TENANTS: 'acme' })).toThrow('each entry must be a tenant id');
+  });
+
+  it('should start when teams has its token, a tenant and the delivery-id store', () => {
+    expect(loadConfig({ ...BASE, ...TEAMS_ON }).CHAT_ALLOWED_TENANTS).toEqual(['a1b2c3d4-0000-4000-8000-000000000001']);
   });
 
   it('should start when slack has its secret, a workspace and the delivery-id store', () => {

@@ -221,12 +221,12 @@ async function main(): Promise<void> {
       return equal(onDisk, `${SECRET_LINES}PORT=4999\n`);
     });
 
-    await check('All settings lists 20 sections and 150 rows, 12 of them secrets with no input box', async () => {
+    await check('All settings lists 20 sections and 151 rows, 12 of them secrets with no input box', async () => {
       await open.eval(CLICK_TEXT('.wizard-nav button', 'All settings'));
       await open.waitFor("document.querySelectorAll('.sections button').length > 0");
       return equal(
         await open.eval(`(async()=>{const names=[...document.querySelectorAll('.sections button')].map(b=>b.querySelector('span').innerText); let rows=0, secrets=0; for(const n of names){[...document.querySelectorAll('.sections button')].find(b=>b.querySelector('span').innerText===n).click(); await new Promise(r=>setTimeout(r,60)); for(const tr of document.querySelectorAll('fieldset tbody tr')){rows++; if(!tr.querySelector('input,select')) secrets++}} return {sections:names.length, rows, secrets}})()`),
-        { sections: 20, rows: 150, secrets: 12 },
+        { sections: 20, rows: 151, secrets: 12 },
       );
     });
 

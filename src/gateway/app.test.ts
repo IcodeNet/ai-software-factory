@@ -8,7 +8,8 @@ import { makeMockWorkEvent } from '../workflows/__mocks__/makeMockWorkEvent.mock
 import { createApp, WEBHOOK_PATH, type IntakeGuards } from './app';
 import { signBody } from './webhook';
 import { createSlackSource } from '../adapters/source/slack';
-import { makeMockSlackMention, makeMockSlackSignedRequest } from '../adapters/source/__mocks__/makeMockInboundRequest.mock';
+import { makeMockSlackMention, makeMockSlackSignedRequest, makeMockTeamsMessage, makeMockTeamsSignedRequest, MOCK_TEAMS_TENANT, MOCK_TEAMS_TOKEN } from '../adapters/source/__mocks__/makeMockInboundRequest.mock';
+import { createTeamsSource } from '../adapters/source/teams';
 
 const SECRET = 'test-secret-0123456789';
 const JIRA_EVENT = JSON.stringify({ issue: { key: 'PROJ-1', fields: { summary: 'Add greet helper' } } });
@@ -313,6 +314,76 @@ describe('createApp intake guards', () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ status: 'duplicate' });
     expect(finished).toHaveBeenCalledTimes(1);
+  });
+
+  describe('teams outgoing webhook route', () => {
+    const TEAMS_NOW = Date.parse('2026-10-22T09:00:00.000Z');
+    function makeTeamsApp(submit: () => 'accepted' | 'duplicate' | 'closed') {
+      const source = createTeamsSource({ secret: MOCK_TEAMS_TOKEN, tenants: [MOCK_TEAMS_TENANT], logger: makeMockLogger(), now: () => new Date(TEAMS_NOW) });
+      return createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '4kb', isReady: () => true, submit: vi.fn(), inbound: { sources: new Map([['teams', source]]), submit }, intake: { now: () => TEAMS_NOW, deliveryIds: deliveryIds() } });
+    }
+    const post = (app: ReturnType<typeof makeTeamsApp>, signed: ReturnType<typeof makeMockTeamsSignedRequest>) => request(app).post('/sources/teams').set(signed.headers as Record<string, string>).set('Content-Type', 'application/json').send(signed.rawBody.toString('utf8'));
+
+    it('should answer 200 with a queued message at once and not wait for the run when the signature is valid', async () => {
+      // The queue takes the job and returns at once; the run's promise is never part of the answer.
+      const submit = vi.fn(() => 'accepted' as const);
+
+      const response = await post(makeTeamsApp(submit), makeMockTeamsSignedRequest(makeMockTeamsMessage()));
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ type: 'message', text: "Queued as ticket teams:1792659500100. The result is not posted back in this channel yet; see the factory's monitor page." });
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it('should answer 401 and queue nothing when the signature is wrong', async () => {
+      const submit = vi.fn(() => 'accepted' as const);
+      const signed = makeMockTeamsSignedRequest(makeMockTeamsMessage(), Buffer.from('another-teams-signing-key-01').toString('base64'));
+
+      const response = await post(makeTeamsApp(submit), signed);
+
+      expect(response.status).toBe(401);
+      expect(response.body).toEqual({ error: 'invalid or missing signature' });
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('should answer 401 without reading the body when the Authorization header is missing', async () => {
+      const submit = vi.fn(() => 'accepted' as const);
+
+      const response = await request(makeTeamsApp(submit)).post('/sources/teams').set('Content-Type', 'application/json').send('not json');
+
+      expect(response.status).toBe(401);
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('should queue a repeated message id once and answer the repeat already received', async () => {
+      const submit = vi.fn(() => 'accepted' as const);
+      const app = makeTeamsApp(submit);
+      await post(app, makeMockTeamsSignedRequest(makeMockTeamsMessage()));
+
+      const response = await post(app, makeMockTeamsSignedRequest(makeMockTeamsMessage()));
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ type: 'message', text: 'This message was already received; it is not queued again.' });
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it('should answer that nothing was queued when the tenant is not allowed', async () => {
+      const submit = vi.fn(() => 'accepted' as const);
+
+      const response = await post(makeTeamsApp(submit), makeMockTeamsSignedRequest(makeMockTeamsMessage({ channelData: { tenant: { id: 'b2c3d4e5-0000-4000-8000-000000000002' } } })));
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ type: 'message', text: 'Nothing was queued: this organisation is not allowed to start work here.' });
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('should answer 404 when the teams source is not configured', async () => {
+      const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '4kb', isReady: () => true, submit: vi.fn(), inbound: { sources: new Map(), submit: vi.fn(() => 'accepted' as const) } });
+
+      const response = await post(app, makeMockTeamsSignedRequest(makeMockTeamsMessage()));
+
+      expect(response.status).toBe(404);
+    });
   });
 
   it('should answer 409 conflict on a source route when its delivery id repeats with a different body', async () => {

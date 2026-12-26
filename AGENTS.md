@@ -57,7 +57,7 @@ Run `npm run typecheck && npm run typecheck:scripts && npm run typecheck:ui && n
 | The read-only factory MCP server (`factory mcp`) | ADRs 0133 and 0142 (it serves protocol revisions 2025-11-25 and 2026-07-28); `src/mcp/`, `src/cli/commands/mcp.ts`; `docs/architecture/mcp-spec-audit.md`; `docs/guide/factory-mcp.md` |
 | A check before the agent starts, or what a job produced | ADRs 0094 and 0095; `BASELINE_CHECK`, `src/gateway/job-result.ts`, `src/ledger/job-ledger.ts` |
 | Branch or folder names from a ticket id | `src/lib/ticket-slug.ts` |
-| Chat intake (a ticket from a Slack mention, the reply in its thread) | ADR 0145; `src/adapters/source/slack.ts`, `buildChatReply` in `src/adapters/source/index.ts`, `src/gateway/write-back.ts`; `docs/guide/chat-intake.md`; `CHAT_REPLY_TOKEN`, `CHAT_ALLOWED_WORKSPACES` |
+| Chat intake (a ticket from a Slack mention, the reply in its thread; or a Teams outgoing webhook, answered "queued" in its response) | ADRs 0145 and 0146; `src/adapters/source/slack.ts`, `src/adapters/source/teams.ts`, `buildChatReply` in `src/adapters/source/index.ts`, `SourcePort.reply`, `src/gateway/write-back.ts`; `docs/guide/chat-intake.md`; `CHAT_REPLY_TOKEN`, `CHAT_ALLOWED_WORKSPACES`, `CHAT_ALLOWED_TENANTS` |
 | Putting ticket, defect or signal text into a prompt | ADR 0127; `untrustedBlock` in `src/lib/untrusted-text.ts` |
 | The factory definition (`factory.json`) | ADR 0126; `docs/architecture/factory-definition.md`; `src/definition/` (`apply.ts` is the merge), `src/cli/commands/definition.ts`; `FACTORY_DEFINITION` |
 | Which settings file the gateway reads | `src/lib/load-env.ts` (shell, then `.env`, then `FACTORY_DEFINITION`; `factory.env` is no longer read, ADR 0122) |

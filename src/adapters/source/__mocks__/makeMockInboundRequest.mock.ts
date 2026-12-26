@@ -51,3 +51,31 @@ export function makeMockSlackMention(event: Record<string, unknown> = {}): Recor
     event: { type: 'app_mention', user: 'U0PERSON01', text: '<@U0BOT0001> Add a greet helper\nIt should say hello.', channel: 'C0WIDGETS1', ts: '1792659500.000100', ...event },
   };
 }
+
+/** An invented outgoing-webhook security token: base64, as Teams shows it. */
+export const MOCK_TEAMS_TOKEN = Buffer.from('sample-teams-signing-key-0001').toString('base64');
+export const MOCK_TEAMS_TENANT = 'a1b2c3d4-0000-4000-8000-000000000001';
+
+/** Signed per the outgoing-webhook scheme: base64 HMAC of the raw body, keyed with the decoded token, sent as `HMAC <base64>`. */
+export function makeMockTeamsSignedRequest(body: unknown, token = MOCK_TEAMS_TOKEN): InboundRequest {
+  const rawBody = Buffer.from(JSON.stringify(body));
+  const signature = createHmac('sha256', Buffer.from(token, 'base64')).update(rawBody).digest('base64');
+  return makeMockInboundRequest({ rawBody, headers: { authorization: `HMAC ${signature}` } });
+}
+
+/** An invented channel message from the Acme Widgets tenant that mentions the webhook `Factory` (id 28:0000-factory). */
+export function makeMockTeamsMessage(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    type: 'message',
+    id: '1792659500100',
+    timestamp: '2026-10-22T08:59:50.000Z',
+    channelId: 'msteams',
+    textFormat: 'plain',
+    text: '<at>Factory</at> Add a greet helper\nIt should say hello.',
+    from: { id: '29:0000-person-01', name: 'Sam Example', aadObjectId: '00000000-0000-4000-8000-00000000a001' },
+    conversation: { id: '19:widgets@thread.skype;messageid=1792659500100', conversationType: 'channel', tenantId: MOCK_TEAMS_TENANT },
+    entities: [{ type: 'mention', mentioned: { id: '28:0000-factory', name: 'Factory' }, text: '<at>Factory</at>' }],
+    channelData: { teamsChannelId: '19:widgets@thread.skype', tenant: { id: MOCK_TEAMS_TENANT } },
+    ...overrides,
+  };
+}

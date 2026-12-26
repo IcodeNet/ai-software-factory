@@ -80,7 +80,7 @@ const defectResponderSchema = {
 };
 
 /** Adapter ids for the pluggable edges. Each vendor id has an adapter under src/adapters that cites its docs. */
-export const SOURCE_ADAPTER_IDS = ['generic-json', 'file', 'github-issues', 'sentry', 'incident-io', 'slack', 'jira', 'azure-devops-boards'] as const;
+export const SOURCE_ADAPTER_IDS = ['generic-json', 'file', 'github-issues', 'sentry', 'incident-io', 'slack', 'teams', 'jira', 'azure-devops-boards'] as const;
 export const TICKET_ADAPTER_IDS = ['file', 'stdout', 'github-issues', 'jira', 'azure-devops-boards'] as const;
 /** Hosted ticket adapters that need TICKET_TOKEN; the last two also need the tracker's address and can only comment so far. */
 const TOKEN_TICKET_ADAPTERS: readonly string[] = ['github-issues', 'jira', 'azure-devops-boards'];
@@ -131,6 +131,8 @@ const edgesSchema = {
   CHAT_REPLY_TOKEN: optionalSecret,
   /** Workspace (team) ids whose chat messages may start work; required when the slack source is listed. */
   CHAT_ALLOWED_WORKSPACES: csv('').pipe(z.array(z.string().regex(/^[TE][A-Z0-9]{2,30}$/, 'each entry must be a workspace id such as T0ACME001'))),
+  /** Tenant (organisation) ids whose chat messages may start work; required when the teams source is listed. */
+  CHAT_ALLOWED_TENANTS: csv('').pipe(z.array(z.string().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/, 'each entry must be a tenant id such as a1b2c3d4-0000-4000-8000-000000000001'))),
   NOTIFY_ADAPTER: z.enum(NOTIFY_ADAPTER_IDS).default('file'),
   NOTIFY_DIR: z.string().min(1).default('./data/notices'),
   /** Defect notices only when the diagnosis is confident enough to act on (DEFECT_FIX_CONFIDENCE). */
@@ -525,6 +527,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     if (result.data.SOURCE_SECRETS.slack === undefined) issues.push('SOURCE_SECRETS needs a "slack" entry (the app\'s signing secret) when SOURCE_ADAPTERS includes slack; WEBHOOK_SECRET is never used for it. Fix: export SOURCE_SECRETS=\'{"slack":"<signing secret>"}\' in the shell that starts the gateway');
     if (result.data.CHAT_ALLOWED_WORKSPACES.length === 0) issues.push('CHAT_ALLOWED_WORKSPACES is required when SOURCE_ADAPTERS includes slack. Fix: npm run factory -- config set CHAT_ALLOWED_WORKSPACES=<workspace id>');
     if (result.data.DELIVERY_ID_TTL_MINUTES === 0) issues.push('DELIVERY_ID_TTL_MINUTES must be above 0 when SOURCE_ADAPTERS includes slack, so a resent message does not run again. Fix: npm run factory -- config set DELIVERY_ID_TTL_MINUTES=60');
+  }
+  if (result.data.SOURCE_ADAPTERS.includes('teams')) {
+    const token = result.data.SOURCE_SECRETS.teams;
+    if (token === undefined) issues.push('SOURCE_SECRETS needs a "teams" entry (the outgoing webhook\'s security token) when SOURCE_ADAPTERS includes teams; WEBHOOK_SECRET is never used for it. Fix: export SOURCE_SECRETS=\'{"teams":"<security token>"}\' in the shell that starts the gateway');
+    else if (!/^[A-Za-z0-9+/]+={0,2}$/.test(token) || Buffer.from(token, 'base64').length < 16) issues.push('SOURCE_SECRETS "teams" entry must be the security token exactly as shown when the webhook was created (base64). Fix: copy it again into SOURCE_SECRETS in the shell that starts the gateway');
+    if (result.data.CHAT_ALLOWED_TENANTS.length === 0) issues.push('CHAT_ALLOWED_TENANTS is required when SOURCE_ADAPTERS includes teams. Fix: npm run factory -- config set CHAT_ALLOWED_TENANTS=<tenant id>');
+    if (result.data.DELIVERY_ID_TTL_MINUTES === 0) issues.push('DELIVERY_ID_TTL_MINUTES must be above 0 when SOURCE_ADAPTERS includes teams, so a resent message does not run again. Fix: npm run factory -- config set DELIVERY_ID_TTL_MINUTES=60');
   }
   const ticketAdapter = result.data.TICKET_ADAPTER;
   if (TOKEN_TICKET_ADAPTERS.includes(ticketAdapter) && !result.data.TICKET_TOKEN) issues.push(`TICKET_TOKEN is required when TICKET_ADAPTER=${ticketAdapter}`);

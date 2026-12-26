@@ -18,6 +18,19 @@ export interface CollectQuery {
 /** Tags the source supplied, kept beside the event so routing rules can match them. Never read from `raw`. */
 export type LabelledWorkEvent = WorkEvent & { labels?: string[] };
 
+/** What the `/sources/:id` route did with an accepted request, for a source that shapes its own answer. */
+export type InboundOutcome =
+  | { status: 'queued'; accepted: string[]; alreadyQueued: string[] }
+  | { status: 'duplicate' }
+  | { status: 'conflict' }
+  | { status: 'closed' };
+
+/** An answer the sender shows to a person (a chat reply); the route sends it as JSON with this status. */
+export interface SourceReply {
+  status: number;
+  body: Record<string, unknown>;
+}
+
 /**
  * Turns one vendor's input into WorkEvents. handleWebhook checks authenticity before it parses anything
  * and throws SourceAuthError when the check fails. A payload the source does not care about returns [].
@@ -31,6 +44,8 @@ export interface SourcePort {
   handshake?(request: InboundRequest): Promise<Record<string, string> | undefined>;
   /** For senders whose retry id is in the body, not a header. Called only after handleWebhook accepted the request. */
   deliveryId?(request: InboundRequest): string | undefined;
+  /** For senders that show the HTTP answer to the person who wrote (a chat reply). Called only after handleWebhook accepted the request. */
+  reply?(request: InboundRequest, outcome: InboundOutcome): SourceReply;
 }
 
 /** Signature, token or allow-list check failed. The gateway answers 401 and never logs the body. */
