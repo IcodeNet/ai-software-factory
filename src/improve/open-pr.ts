@@ -9,7 +9,9 @@ import { gitAuthEnv, GitWorkspace, type VcsProvider } from '../vcs/git-workspace
 import { createOpenPullRequestFinder, createPullRequestOpener } from '../vcs/pull-request';
 import { parsePersona } from '../personas/loader';
 import { addLesson, checkPersonaFolders } from './persona-lessons';
+import type { FactoryDefinition } from '../definition/schema';
 import type { Proposal } from './propose';
+import { withField, workflowChangeProblems } from './workflow-proposals';
 
 const PROPOSAL_PREFIX = 'factory-improve/';
 
@@ -88,7 +90,7 @@ export class ProposalStoppedError extends Error {
   }
 }
 
-export type ProposalPrResult = { status: 'opened'; pullRequest: string } | { status: 'already_proposed'; pullRequest: string };
+export type ProposalPrResult = { status: 'opened'; pullRequest: string; cleanupWarning?: string } | { status: 'already_proposed'; pullRequest: string };
 
 /** The factory.json proposal of ADR 0135: one or more bounded changes from the rule table. */
 export interface DefinitionProposalInput {
@@ -132,30 +134,91 @@ export interface PersonaProposalInput {
  * request for the same branch is reported as already proposed, and a leftover remote branch is refused, because a
  * reviewer may have pushed to it. The worktree and the local branch are always removed.
  */
-export async function openProposalPr(input: DefinitionProposalInput | PersonaProposalInput, vcs: ProposalVcs): Promise<ProposalPrResult> {
-  const branch = input.kind === 'persona' ? input.branch : proposalBranch(input.proposal);
+/** One workflow field in factory.json, from a fixed rule, that only adds care (ADR 0147, step 5). */
+export interface WorkflowProposalInput {
+  kind: 'workflow';
+  relativeFile: string;
+  branch: string;
+  field: string;
+  to: number | boolean;
+  /** The SHA-256 of the definition bytes the proposal was built on; a base copy with other bytes is refused. */
+  baseSha256: string;
+  /** The cool-down asked again of the worktree, which holds the base branch as just fetched; a reason refuses. */
+  historyProblem?: (worktree: string) => Promise<string | undefined>;
+  /** Asked just before the push; false stops the run with ProposalStoppedError and nothing is pushed. */
+  beforePush?: () => boolean;
+  /** Asked just before the push too, of the remote: another factory.json proposal there refuses this one. */
+  beforePushProblem?: () => Promise<string | undefined>;
+  /** The field's value in effect on the verified base copy, with its fallbacks; a number `to` must be greater. */
+  effectiveBefore?: (base: FactoryDefinition) => number | undefined;
+  title: string;
+  body: string;
+}
+
+export async function openProposalPr(input: DefinitionProposalInput | PersonaProposalInput | WorkflowProposalInput, vcs: ProposalVcs): Promise<ProposalPrResult> {
+  const branch = input.kind === 'persona' || input.kind === 'workflow' ? input.branch : proposalBranch(input.proposal);
   const existing = await vcs.findOpenPullRequest(branch);
   if (existing !== undefined) return { status: 'already_proposed', pullRequest: existing };
   if (await vcs.remoteBranchExists(branch)) throw new LeftoverBranchError(branch);
   const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-proposal-'));
   fs.rmSync(worktree, { recursive: true, force: true });
+  let opened: { status: 'opened'; pullRequest: string } | undefined;
+  let failure: unknown;
   try {
     await vcs.create(worktree, branch);
     let golden: string[] = [];
     if (input.kind === 'persona') golden = await applyLesson(worktree, input);
+    else if (input.kind === 'workflow') await applyWorkflowChange(worktree, input);
     else applyDefinitionChanges(worktree, input);
     const changed = await vcs.changedFiles(worktree);
     if (changed.some((name) => name !== input.relativeFile)) throw new Error(`refused: the change touches files other than ${input.relativeFile}: ${changed.join(', ')}`);
     if (!(await vcs.commit(worktree, input.title))) throw new Error(`${input.relativeFile} on the base branch already has ${input.kind === 'persona' ? 'this lesson' : 'these values'}; nothing to propose`);
-    if (input.kind === 'persona' && input.beforePush?.() === false) throw new ProposalStoppedError();
+    if ((input.kind === 'persona' || input.kind === 'workflow') && input.beforePush?.() === false) throw new ProposalStoppedError();
+    const late = input.kind === 'workflow' ? await input.beforePushProblem?.() : undefined;
+    if (late !== undefined) throw new Error(`refused: ${late}`);
     await vcs.push(worktree, branch);
     const body = input.kind === 'persona' ? input.body(golden) : input.body;
-    return { status: 'opened', pullRequest: await vcs.openPullRequest({ workspacePath: worktree, branchName: branch, title: input.title, body }) };
-  } finally {
-    await vcs.remove(worktree);
-    // The branch is on the remote now (or was never pushed); a local copy would only pile up.
-    await vcs.deleteLocalBranch(branch).catch(() => undefined);
+    opened = { status: 'opened', pullRequest: await vcs.openPullRequest({ workspacePath: worktree, branchName: branch, title: input.title, body }) };
+  } catch (error) {
+    failure = error;
   }
+  let cleanup: string | undefined;
+  try {
+    await vcs.remove(worktree);
+  } catch (error) {
+    cleanup = error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error';
+  }
+  // The branch is on the remote now (or was never pushed); a local copy would only pile up.
+  await vcs.deleteLocalBranch(branch).catch(() => undefined);
+  if (failure !== undefined || opened === undefined) throw failure ?? new Error(`the worktree could not be removed: ${cleanup ?? ''}`);
+  // An opened pull request is never lost to a failed clean-up: the caller reports the folder left behind as a warning.
+  return cleanup === undefined ? opened : { ...opened, cleanupWarning: `the pull request opened, but its temporary worktree ${worktree} could not be removed (${cleanup}); remove it by hand` };
+}
+
+/**
+ * The base copy must be the bytes the proposal was built on and still out of its cool-down; the result must pass the
+ * schema, and every changed field must be on the allow-list and move towards more care.
+ */
+async function applyWorkflowChange(worktree: string, input: WorkflowProposalInput): Promise<void> {
+  const file = path.join(worktree, input.relativeFile);
+  if (!fs.existsSync(file)) throw new Error(`${input.relativeFile} is not on the base branch; run the report again`);
+  const bytes = fs.readFileSync(file);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  if (sha256 !== input.baseSha256) throw new Error(`${input.relativeFile} on the base branch is not the file this proposal was built on (SHA-256 ${sha256}, not ${input.baseSha256}); run the report again`);
+  const history = await input.historyProblem?.(worktree);
+  if (history !== undefined) throw new Error(`refused: ${history}`);
+  const current = parseDefinition(bytes.toString('utf8'));
+  if (!current.ok) throw new Error(`${input.relativeFile} on the base branch is not a valid definition: ${current.problems.join('; ')}`);
+  const checked = parseDefinition(JSON.stringify(withField(current.definition, input.field, input.to)));
+  if (!checked.ok) throw new Error(`the proposed definition is not valid: ${checked.problems.join('; ')}`);
+  const problems = workflowChangeProblems(current.definition, checked.definition);
+  if (problems.length > 0) throw new Error(`refused: ${problems.join('; ')}`);
+  // A field left unset falls back to other settings, so the allow-list alone cannot see a shortening; the value in effect must be lower.
+  if (typeof input.to === 'number' && input.effectiveBefore !== undefined) {
+    const before = input.effectiveBefore(current.definition);
+    if (before === undefined || input.to <= before) throw new Error(`refused: ${input.field} is ${before === undefined ? 'not readable' : String(before)} on the base branch with its fallbacks, and ${input.to} would not be longer`);
+  }
+  fs.writeFileSync(file, `${JSON.stringify(checked.definition, null, 2)}\n`);
 }
 
 function applyDefinitionChanges(worktree: string, input: DefinitionProposalInput): void {

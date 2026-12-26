@@ -506,3 +506,32 @@ describe('createImproveTick persona notices that fail', () => {
     expect(notify.send.mock.calls.map((call) => (call[0] as { subject: string }).subject)).toEqual(['Factory improvement proposed: agent time limit 15 minutes to 30 minutes']);
   });
 });
+
+describe('createImproveTick workflow pull request (ADR 0147, step 5)', () => {
+  it('should send one notice naming the rule and the pull request when a workflow pull request opens', async () => {
+    const notify = fakeNotify();
+    const base = report({ changes: false });
+    const opened = { ...base, data: { ...base.data, workflowPullRequest: { rule: 'W2', pullRequest: 'https://example.test/acme/widgets/pull/11', alreadyProposed: false } } };
+    const { tick } = createImproveTick({ hours: 24, openPr: true }, { run: () => Promise.resolve(opened), notify, logger: makeMockLogger(), workInProgress: idle });
+
+    await tick();
+
+    expect(notify.send.mock.calls.map((call) => (call[0] as { subject: string; correlationId: string })).map(({ subject, correlationId }) => ({ subject, correlationId }))).toEqual([{ subject: 'Factory improvement proposed: workflow rule W2 in factory.json', correlationId: 'factory-improve:workflow:W2' }]);
+  });
+});
+
+describe('createImproveTick workflow summary (review of #163)', () => {
+  it('should name the workflow dry run in its summary and warn about a worktree left behind', async () => {
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const warn = vi.spyOn(logger, 'warn');
+    const base = report({ changes: false });
+    const proposal = { rule: 'W2' as const, code: 'GATE_EXPIRED', meaning: 'm', field: 'workflows.ticketToPr.plan.gate.expiryHours', status: 'would-propose' as const, detail: 'd' };
+    const data = { ...base.data, workflowProposals: [proposal], cleanupWarnings: ['the pull request opened, but its temporary worktree /tmp/x could not be removed (locked); remove it by hand'] };
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve({ ...base, data }), notify: fakeNotify(), logger, workInProgress: idle });
+
+    await tick();
+
+    expect({ summary: info.mock.calls.find((call) => call[1] === 'timed improvement report ran')?.[0], warned: warn.mock.calls.some((call) => call[1] === 'timed improvement report: a pull request opened but its worktree was left behind') }).toEqual({ summary: { runsRead: 3, repeated: ['AGENT_TIMED_OUT'], changes: [], workflowChanges: ['W2 would-propose'] }, warned: true });
+  });
+});

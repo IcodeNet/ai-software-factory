@@ -8,7 +8,7 @@ import { loadConfig } from '../config/env';
 import { runCommand } from '../lib/run-command';
 import { defaultPersonasDir } from '../personas/loader';
 import { makeMockProposalVcs } from './__mocks__/makeMockProposalVcs.mock';
-import { gitProposalVcs, openProposalPr, ProposalStoppedError, proposalBranch, type PersonaProposalInput } from './open-pr';
+import { gitProposalVcs, openProposalPr, ProposalStoppedError, proposalBranch, type PersonaProposalInput, type WorkflowProposalInput } from './open-pr';
 import type { Proposal } from './propose';
 
 const proposal: Proposal = { repeated: [], rare: [], lessons: [], problems: [], localAdvice: [], changes: [{ field: 'agents.timeoutMs', label: 'agent time limit', plain: '15 minutes to 30 minutes', from: 900000, to: 1800000, cause: 'AGENT_TIMED_OUT', why: 'more time' }] };
@@ -67,6 +67,13 @@ describe('openProposalPr', () => {
 
     await expect(openProposalPr(input('factory.json'), fake.vcs)).rejects.toThrow('factory.json on the base branch is not a valid definition');
     expect(fake.calls).toEqual([`find ${BRANCH}`, `create ${BRANCH}`, 'remove', `delete ${BRANCH}`]);
+  });
+
+  it('should keep the opened definition pull request when the worktree cannot be removed', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: BASE });
+    const result = await openProposalPr(input('factory.json'), { ...fake.vcs, remove: () => Promise.reject(new Error('worktree is locked')) });
+
+    expect({ status: result.status, warned: 'cleanupWarning' in result }).toEqual({ status: 'opened', warned: true });
   });
 
   it('should still remove the worktree when making it fails partway', async () => {
@@ -209,5 +216,85 @@ describe('gitProposalVcs with real git', () => {
       leftLocal: git(['branch', '--list', 'factory-improve/*'], work).trim(),
     }).toEqual({ local: true, remote: 'refs/heads/factory-improve/persona-coder/review-rejected-1', leftLocal: '' });
     fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe('openProposalPr for a workflow field (ADR 0147, step 5)', () => {
+  const WORKFLOW_BRANCH = 'factory-improve/workflow-w2-144';
+  const PLAN = '{"schemaVersion":1,"name":"acme-widgets","workflows":{"ticketToPr":{"plan":{"enabled":true}}}}\n';
+  const planSha = createHash('sha256').update(PLAN).digest('hex');
+  const workflowInput = (overrides: Partial<WorkflowProposalInput> = {}): WorkflowProposalInput => ({
+    kind: 'workflow',
+    relativeFile: 'factory.json',
+    branch: WORKFLOW_BRANCH,
+    field: 'workflows.ticketToPr.plan.gate.expiryHours',
+    to: 144,
+    baseSha256: planSha,
+    title: 'Factory improvement: plan gate waits 144 hours instead of 72 (rule W2)',
+    body: 'body',
+    ...overrides,
+  });
+
+  it('should write only the one field, push the workflow branch and open a pull request', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+
+    expect({ result: await openProposalPr(workflowInput(), fake.vcs), written: fake.written(), pushed: fake.calls.filter((call) => call.startsWith('push')) }).toEqual({
+      result: { status: 'opened', pullRequest: 'https://example.test/acme/widgets/pull/7' },
+      written: '{\n  "schemaVersion": 1,\n  "name": "acme-widgets",\n  "workflows": {\n    "ticketToPr": {\n      "plan": {\n        "enabled": true,\n        "gate": {\n          "expiryHours": 144\n        }\n      }\n    }\n  }\n}\n',
+      pushed: [`push ${WORKFLOW_BRANCH}`],
+    });
+  });
+
+  it('should refuse before any push when the base copy is not the bytes the proposal was built on', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN.replace('acme-widgets', 'acme-gadgets') });
+
+    await expect(openProposalPr(workflowInput(), fake.vcs)).rejects.toThrow('factory.json on the base branch is not the file this proposal was built on');
+    expect(fake.calls).toEqual([`find ${WORKFLOW_BRANCH}`, `create ${WORKFLOW_BRANCH}`, 'remove', `delete ${WORKFLOW_BRANCH}`]);
+  });
+
+  it('should refuse before any push when the change would shorten the expiry', async () => {
+    const longer = '{"schemaVersion":1,"name":"acme-widgets","workflows":{"ticketToPr":{"plan":{"enabled":true,"gate":{"expiryHours":160}}}}}\n';
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: longer });
+
+    await expect(openProposalPr(workflowInput({ baseSha256: createHash('sha256').update(longer).digest('hex') }), fake.vcs)).rejects.toThrow('refused: workflows.ticketToPr.plan.gate.expiryHours may only move towards more care');
+    expect(fake.calls.some((call) => call.startsWith('push'))).toBe(false);
+  });
+
+  it('should refuse before any push when the freshly fetched base is still in its cool-down', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+
+    await expect(openProposalPr(workflowInput({ historyProblem: () => Promise.resolve('factory.json last changed on the base branch at 2026-12-10T00:00:00.000Z') }), fake.vcs)).rejects.toThrow('refused: factory.json last changed on the base branch at 2026-12-10T00:00:00.000Z');
+    expect(fake.calls.some((call) => call.startsWith('push'))).toBe(false);
+  });
+
+  it('should refuse a value no longer than the one in effect through the fallbacks, and accept a longer one', async () => {
+    const tooShort = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+    const longer = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+    const fallback = () => 120;
+
+    await expect(openProposalPr(workflowInput({ to: 48, branch: 'factory-improve/workflow-w2-48', effectiveBefore: fallback }), tooShort.vcs)).rejects.toThrow('refused: workflows.ticketToPr.plan.gate.expiryHours is 120 on the base branch with its fallbacks, and 48 would not be longer');
+    expect({ shortPushed: tooShort.calls.some((call) => call.startsWith('push')), longer: (await openProposalPr(workflowInput({ to: 168, branch: 'factory-improve/workflow-w2-168', effectiveBefore: fallback }), longer.vcs)).status }).toEqual({ shortPushed: false, longer: 'opened' });
+  });
+
+  it('should refuse before the push when another factory.json proposal reached the remote since the dry run', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+
+    await expect(openProposalPr(workflowInput({ beforePushProblem: () => Promise.resolve('a factory.json proposal branch is on the remote (factory-improve/1a2b3c4d)') }), fake.vcs)).rejects.toThrow('refused: a factory.json proposal branch is on the remote (factory-improve/1a2b3c4d)');
+    expect(fake.calls.some((call) => call.startsWith('push'))).toBe(false);
+  });
+
+  it('should keep the opened pull request and give a warning when the worktree cannot be removed', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+    const vcs = { ...fake.vcs, remove: () => Promise.reject(new Error('worktree is locked')) };
+    const result = await openProposalPr(workflowInput(), vcs);
+
+    expect({ status: result.status, pullRequest: result.pullRequest, warned: 'cleanupWarning' in result && (result.cleanupWarning ?? '').endsWith('could not be removed (worktree is locked); remove it by hand') }).toEqual({ status: 'opened', pullRequest: 'https://example.test/acme/widgets/pull/7', warned: true });
+  });
+
+  it('should stop before the push when the last check says a ticket started', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: PLAN });
+
+    await expect(openProposalPr(workflowInput({ beforePush: () => false }), fake.vcs)).rejects.toBeInstanceOf(ProposalStoppedError);
+    expect(fake.calls.some((call) => call.startsWith('push'))).toBe(false);
   });
 });
