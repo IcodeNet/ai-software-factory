@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FailedJob } from './evidence';
-import { buildClassifyPrompt, classifyUnclassified, parseClassifyAnswer } from './classify';
+import { buildClassifyPrompt, classifyUnclassified, labelsForProposal, parseClassifyAnswer, type ModelClassification } from './classify';
 import { makeMockModels } from './__mocks__/makeMockModels.mock';
 
 const odd = (n: number, error = `worker process exited with signal 9 on run ${n}`): FailedJob => ({ id: `job-${n}`, key: `ACME-${n}`, state: 'failed', createdAt: `2026-12-0${n}T10:00:00.000Z`, lastError: error });
@@ -151,5 +151,28 @@ describe('classifyUnclassified', () => {
     const result = await running;
 
     expect({ calls: mock.prompts.length, sent: result.sent, left: result.left, stopped: result.stoppedAtTimeLimit, aborted: mock.options[0]?.signal?.aborted }).toEqual({ calls: 1, sent: 1, left: 1, stopped: true, aborted: true });
+  });
+});
+
+const LABELLED: ModelClassification = {
+  maxRuns: 5,
+  unclassified: 2,
+  sent: 2,
+  left: 0,
+  stoppedAtTimeLimit: false,
+  groups: [{ code: 'AGENT_TIMED_OUT', meaning: 'Run it again.', tickets: 2, runs: [{ jobId: 'job-1', ticket: 'acme-1', state: 'failed', at: '2026-12-01T10:00:00.000Z' }, { jobId: 'job-9', ticket: 'acme-9', state: 'failed', at: '2026-12-09T10:00:00.000Z' }] }],
+};
+
+describe('labelsForProposal', () => {
+  it('should match each label to its run by job id when the step finished', () => {
+    expect(labelsForProposal(LABELLED, [odd(1), odd(2)])).toEqual([{ job: odd(1), code: 'AGENT_TIMED_OUT' }]);
+  });
+
+  it('should give no label when the step stopped at its time limit', () => {
+    expect(labelsForProposal({ ...LABELLED, stoppedAtTimeLimit: true }, [odd(1)])).toEqual([]);
+  });
+
+  it('should give no label when the step did not run', () => {
+    expect(labelsForProposal(undefined, [odd(1)])).toEqual([]);
   });
 });

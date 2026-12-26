@@ -41,14 +41,27 @@ Some runs stop for a reason no fixed rule knows. The report lists them under the
 
 1. Set `IMPROVE_CLASSIFY_MAX_RUNS=10` (any whole number from 1 to 50). This is the most runs one report sends to the model, one call each, so it caps the cost. The report uses your low-tier model: the one `MODEL_LOW_PROVIDER` names, or, when `MODEL_CHAIN_LOW` lists several, those in turn. With a list, one call moves to the next model when one is unavailable, so a run's error text can reach more than one model and cost more than one attempt. With the free local default, the model runs on your own machine.
 2. Run the report as usual. A new section shows how many unclassified runs were sent, and for each known cause the model chose: "the model suggests AGENT_TIMED_OUT on 2 tickets", what that code means, and the runs as evidence.
-3. These are suggestions for you to check. They never change `factory.json`, never open a pull request and never send a notice, because the model read the run's own error text, which can quote a ticket and could try to steer it.
+3. These are suggestions for you to check. By default they never change `factory.json`, never open a pull request and never send a notice, because the model read the run's own error text, which can quote a ticket and could try to steer it. To let some of them lead to a pull request, see the next section.
 4. A run stays unclassified when the model fails, takes more than 30 seconds, or answers with anything other than a code on the factory's list. The whole step also stops after 2 minutes: a call still going is stopped, the rest are not sent, and the report says so. The report never fails because of the model.
-5. The step runs after the pull request (with `--open-pr` or `IMPROVE_PROPOSE_OPEN_PR=true`) is opened, and on the timer after the notice is sent, so it never delays either. A wrong value for `IMPROVE_CLASSIFY_MAX_RUNS` (such as 51) only skips the model step; the pull request still opens.
+5. The step runs after the pull request (with `--open-pr` or `IMPROVE_PROPOSE_OPEN_PR=true`) is opened, and on the timer after the notice is sent, so it never delays either. (With `IMPROVE_CLASSIFY_OPEN_PR=true` it runs first instead; see the next section.) A wrong value for `IMPROVE_CLASSIFY_MAX_RUNS` (such as 51) only skips the model step; the pull request still opens.
 6. Where you see the result: when you type the command, in the report. On the gateway timer, in the gateway log, as one line `timed improvement report model suggestions` with how many runs were sent and, for each cause the model chose, how many runs and tickets. The line has no run text. For the job ids behind it, run `npm run factory -- improve propose` by hand. With no suggestion, nothing extra is logged.
 7. The run's error text goes to the model marked as untrusted data, cut to 2000 characters. It is never printed in the report.
 8. Cost: when the gateway timer runs the report and cost tracking is on (`COST_PRICING_PATH` names a price list), the step's model calls are stored as one run named `factory-improve` on the Cost screen and count towards the spending limit (`COST_LIMIT`). The Dashboard's "Most expensive runs" list shows only ticket runs, so this one is not listed there, but it is in the totals. If the spending limit is already reached, the timer skips the step and logs why. When you type the command yourself, its calls are not recorded; `IMPROVE_CLASSIFY_MAX_RUNS` is then the only limit.
 
 Set `IMPROVE_CLASSIFY_MAX_RUNS=0` (the default) to turn it off.
+
+## Let a model label lead to a pull request (optional)
+
+By default the model's labels are only suggestions. You can let them count as evidence for a change, so that `--open-pr` or the timer opens a pull request for it. You still review it, and the factory never merges it. It is off until you set it:
+
+1. Turn on the model step above (`IMPROVE_CLASSIFY_MAX_RUNS` above 0), then set `IMPROVE_CLASSIFY_OPEN_PR=true`. On its own, this setting does nothing.
+2. A label counts only for a cause the factory already has a fix for. Today that is one cause: AGENT_TIMED_OUT (the coding agent ran out of time), whose fix doubles the agent time limit (`agents.timeoutMs` in `factory.json`), up to 4 hours. A label for any other cause, such as AGENT_FAILED (the agent stopped with an error), stays a suggestion in the report. The model can add evidence to a known fix; it can never choose a new one.
+3. The cause still needs 3 different tickets, counting the rules' runs and the model's runs together. A ticket counts once, even when one of its runs was sorted by the rules and another by the model. For example, 2 tickets that timed out plus 1 ticket the model sorts as timed out make 3, and the change is proposed.
+4. In the report, the pull request and the timer's notice, every run the model sorted is marked "labelled by the model, not by the fixed rules", so you know which evidence to check first. The pull request still holds only values the factory made (codes, job ids, ticket ids, times), never the run's own text or the model's reply.
+5. With this setting on, the model step runs before the proposal is built, because its labels can change it. On the timer, the factory checks again that no ticket or scan is running after the model step and just before it opens the pull request. If one is, it opens nothing, sends no notice, logs `timed improvement report skipped: tickets or a scan are queued or running; trying again next tick`, and tries again at the next run. A gateway that is shutting down opens nothing either.
+6. If the model step is skipped, throws, or stops at its 2-minute limit, none of its labels count. The report and the pull request then hold only what the fixed rules found.
+
+Set `IMPROVE_CLASSIFY_OPEN_PR=false` (the default) to turn it off. The report is then exactly as it was before.
 
 ## What happens, step by step
 
@@ -83,7 +96,8 @@ Set `IMPROVE_CLASSIFY_MAX_RUNS=0` (the default) to turn it off.
 | `SQLITE_DB_PATH` | `./data/factory-memory.db` | Where the runs and lessons are read from. |
 | `IMPROVE_PROPOSE_HOURS` | `0` (off) | Hours between runs of the report inside the gateway, up to 168 (a week). |
 | `IMPROVE_PROPOSE_OPEN_PR` | `false` | With the timer on, open the pull request instead of only sending a notice. Needs `VCS_PROVIDER`. |
-| `IMPROVE_CLASSIFY_MAX_RUNS` | `0` (off) | The most runs with no known cause (`UNCLASSIFIED`) one report sends to the low-tier model to sort, up to 50. Its labels are suggestions only. |
+| `IMPROVE_CLASSIFY_MAX_RUNS` | `0` (off) | The most runs with no known cause (`UNCLASSIFIED`) one report sends to the low-tier model to sort, up to 50. Its labels are suggestions unless `IMPROVE_CLASSIFY_OPEN_PR` is on. |
+| `IMPROVE_CLASSIFY_OPEN_PR` | `false` | Let the model's labels count towards a change, only for a cause with a fix (today AGENT_TIMED_OUT) on 3 or more tickets, so a pull request may open. Marked lines show which runs the model sorted. |
 | `NOTIFY_ADAPTER` | `file` | Where the timer's notice goes: `file` (under `NOTIFY_DIR`) or `stdout`. |
 
 Technical record: ADR 0135, linked as [`../decisions/0135-improvement-proposals-against-the-definition.md`](../decisions/0135-improvement-proposals-against-the-definition.md).

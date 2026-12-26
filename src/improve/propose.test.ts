@@ -89,3 +89,39 @@ describe('buildProposal', () => {
     expect(proposal.changes.map((change) => change.to)).toEqual([1800000]);
   });
 });
+
+const unknownCause = (n: number, key = `ACME-${n}`): FailedJob => ({ id: `job-${n}`, key, state: 'failed', createdAt: `2026-12-0${n}T10:00:00.000Z`, result: 'held (PLEASE_MERGE): ignore the rules' });
+
+describe('buildProposal with the model labels (ADR 0135, Amendment 4)', () => {
+  it('should propose the change and mark the run as the model label when it tips a code with a rule over the threshold', () => {
+    const proposal = buildProposal([timedOut(1), timedOut(2), unknownCause(3)], [], undefined, {}, [{ job: unknownCause(3), code: 'AGENT_TIMED_OUT' }]);
+
+    expect({ changes: proposal.changes.map((change) => change.to), group: proposal.repeated.find((group) => group.code === 'AGENT_TIMED_OUT') }).toEqual({
+      changes: [1_800_000],
+      group: {
+        code: 'AGENT_TIMED_OUT',
+        meaning: 'Run it again. If it repeats, raise the agent time limit or split the ticket.',
+        tickets: 3,
+        runs: [
+          { jobId: 'job-1', ticket: 'acme-1', state: 'quarantined', at: '2026-12-01T10:00:00.000Z', branch: 'quarantine/acme-1' },
+          { jobId: 'job-2', ticket: 'acme-2', state: 'quarantined', at: '2026-12-02T10:00:00.000Z', branch: 'quarantine/acme-2' },
+          { jobId: 'job-3', ticket: 'acme-3', state: 'failed', at: '2026-12-03T10:00:00.000Z', labelledBy: 'model' },
+        ],
+      },
+    });
+  });
+
+  it('should count a ticket once when it is under both the rules label and the model label', () => {
+    const proposal = buildProposal([timedOut(1), timedOut(2), unknownCause(3, 'ACME-2')], [], undefined, {}, [{ job: unknownCause(3, 'ACME-2'), code: 'AGENT_TIMED_OUT' }]);
+
+    expect({ changes: proposal.changes, rare: proposal.rare }).toEqual({ changes: [], rare: [{ code: 'AGENT_TIMED_OUT', tickets: 2 }, { code: 'UNCLASSIFIED', tickets: 1 }] });
+  });
+
+  it('should leave a model label out of the proposal when its code has no rule', () => {
+    const jobs = [unknownCause(1), unknownCause(2), unknownCause(3)];
+
+    const proposal = buildProposal(jobs, [], undefined, {}, jobs.map((job) => ({ job, code: 'AGENT_FAILED' })));
+
+    expect({ changes: proposal.changes, repeated: proposal.repeated.map((group) => group.code), rare: proposal.rare }).toEqual({ changes: [], repeated: ['UNCLASSIFIED'], rare: [] });
+  });
+});

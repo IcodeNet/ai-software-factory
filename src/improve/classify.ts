@@ -108,3 +108,16 @@ export async function classifyUnclassified(jobs: readonly FailedJob[], models: T
   }
   return { maxRuns, unclassified: unclassified.length, sent, left: sent - labelled.length, stoppedAtTimeLimit, groups: groupJobs(labelled) };
 }
+
+/**
+ * The model's labels as runs with a code, for `buildProposal` (ADR 0135, Amendment 4). Fails closed: a step that
+ * stopped at its time limit gives none, and a label is matched back to a run only by the job id the factory made.
+ */
+export function labelsForProposal(result: ModelClassification | undefined, jobs: readonly FailedJob[]): Array<{ job: FailedJob; code: string }> {
+  if (result === undefined || result.stoppedAtTimeLimit) return [];
+  const byId = new Map(jobs.map((job) => [job.id, job]));
+  return result.groups.flatMap((group) => group.runs.flatMap((run) => {
+    const job = byId.get(run.jobId);
+    return job === undefined ? [] : [{ job, code: group.code }];
+  }));
+}
