@@ -55,7 +55,7 @@ import { resolveEnvFilePath } from '../cli/env-file';
 import { buildNotifyAdapter } from '../adapters/notify';
 import { chatStartupWarnings } from '../adapters/source';
 import { openLedgerJobs, startImproveTimer } from '../improve/timer';
-import { recordInstructionLoads } from '../improve/instruction-loads';
+import { instructionLoadRecorder } from '../improve/instruction-loads';
 import type { LabelCache } from '../improve/classify';
 import { scoringFor } from '../scorers/sink';
 
@@ -157,7 +157,8 @@ function main(): void {
   const pipelineDeps = definition.state === 'loaded' ? { ...wired.pipelineDeps, configVersion: definition.name } : wired.pipelineDeps;
   const durability = wireIntakeDurability(config, logger);
   // Off unless IMPROVE_PROPOSE_TARGETS names a target: with it empty no table is made and nothing is written (ADR 0147).
-  const stopInstructionLoads = recordInstructionLoads(config, { personas: wired.personas, definitionFile: definition.state === 'loaded' ? definition.file : undefined }, logger);
+  // It describes what was parsed at start, never a fresh read, and writes only once the listener is up.
+  const instructionLoads = instructionLoadRecorder(config, { personas: wired.personas, definition: definition.state === 'loaded' ? { definition: definition.definition, sha256: definition.sha256 } : undefined }, logger);
   const queue = new JobQueue(logger, { ledger: durability.ledger, scaleSignal: scaleSignalFor(config) });
   const intake = wireIntakeExtras(config, logger);
   const registry = new RunRegistry();
@@ -265,6 +266,7 @@ function main(): void {
       { port: config.PORT, vcs: config.VCS_PROVIDER, decision: decisionId, modelLow: config.models.low.provider, modelHigh: config.models.high.provider, agentRunner: config.AGENT_RUNNER },
       'gateway listening',
     );
+    instructionLoads.record();
   });
   /** The inbound AEEP route's deadline starts only once its handler runs, so the listener that mounts it bounds slow headers
    * and slow requests itself. Off (the default) mounts no such route and leaves the server's timeouts as they were. */
@@ -272,6 +274,7 @@ function main(): void {
   /** `listen()`'s callback can fire from a stale `'listening'` handler state even when the port is in fact taken (seen for real with EADDRINUSE); without this the process logs success and then exits quietly once the event loop empties. */
   server.on('error', (error: NodeJS.ErrnoException) => {
     logger.error({ port: config.PORT, code: error.code, reason: error.message }, 'gateway failed to start listening');
+    instructionLoads.forget();
     process.exit(1);
   });
 
@@ -291,7 +294,7 @@ function main(): void {
     if (aeep.status === 'on') aeep.stop();
     edges.close();
     durability.close();
-    stopInstructionLoads();
+    instructionLoads.stop();
     await otel?.close();
     cost.close();
     intake.close();

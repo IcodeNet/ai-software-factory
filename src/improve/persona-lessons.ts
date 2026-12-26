@@ -45,12 +45,15 @@ const FACTORY_LINE = /^- \[([a-z0-9-]+)\] /;
 const HEADING = /^#{1,2} /;
 const FENCE = /^(```|~~~)/;
 
-/** The table's lesson ids a persona file holds, in file order; a line a person wrote in the same form is not counted. */
+/**
+ * The table's lesson ids a persona file holds, in file order. A line counts only when it is exactly the table's line,
+ * so an edited line that keeps its `[id]`, or a line a person wrote in the same form, is not counted.
+ */
 export function lessonIdsIn(source: string): string[] {
-  const tableIds = new Set(PERSONA_LESSONS.map((lesson) => lesson.id));
+  const lines = new Map(PERSONA_LESSONS.map((lesson) => [lessonLine(lesson), lesson.id]));
   return source.split('\n').flatMap((line) => {
-    const id = FACTORY_LINE.exec(line)?.[1];
-    return id !== undefined && tableIds.has(id) ? [id] : [];
+    const id = lines.get(line);
+    return id === undefined ? [] : [id];
   });
 }
 

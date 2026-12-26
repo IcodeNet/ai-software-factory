@@ -100,6 +100,7 @@ const TEXT_COLUMNS: Record<string, Redacted | Safe> = {
   'instruction_loads.loaded_at': { safe: 'timestamp' },
   'instruction_loads.markers': { safe: 'JSON list of lesson ids from the fixed table and field=value pairs holding only booleans and numbers' },
   'instruction_loads.sha256': { safe: 'sha256 of the file bytes, never the text' },
+  'instruction_loads.start_id': { safe: 'generated id' },
   'instruction_loads.target': { safe: 'persona: and a persona id, or factory.json' },
   'job_ledger.dispatch_key': { safe: 'validated hash of task identity and fence' },
   'job_ledger.dispatch_task_hash': { safe: 'hash of task identity, never raw task ID' },

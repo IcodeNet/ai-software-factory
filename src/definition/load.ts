@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { factoryDefinitionSchema, type FactoryDefinition } from './schema';
 
@@ -5,6 +6,8 @@ export const MAX_DEFINITION_FILE_BYTES = 64 * 1024;
 export const FILE_NOT_FOUND = '(root): file not found';
 
 export type DefinitionLoadResult = { ok: true; definition: FactoryDefinition } | { ok: false; problems: string[] };
+/** A file read also gives the SHA-256 of the exact bytes it parsed. */
+export type DefinitionFileResult = { ok: true; definition: FactoryDefinition; sha256: string } | { ok: false; problems: string[] };
 
 /** The parser's message can quote the file, which may hold a pasted secret, so only the position is kept. */
 function whereInJson(error: unknown): string {
@@ -26,7 +29,7 @@ export function parseDefinition(source: string): DefinitionLoadResult {
 }
 
 /** Reads one regular file of at most 64 KB; links and folders are refused, as for the routing rules. */
-export function loadDefinition(file: string): DefinitionLoadResult {
+export function loadDefinition(file: string): DefinitionFileResult {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(file);
@@ -35,11 +38,12 @@ export function loadDefinition(file: string): DefinitionLoadResult {
   }
   if (!stat.isFile()) return { ok: false, problems: ['(root): not a regular file (links and folders are refused)'] };
   if (stat.size > MAX_DEFINITION_FILE_BYTES) return { ok: false, problems: [`(root): file is ${stat.size} bytes; the limit is ${MAX_DEFINITION_FILE_BYTES}`] };
-  let source: string;
+  let bytes: Buffer;
   try {
-    source = fs.readFileSync(file, 'utf8');
+    bytes = fs.readFileSync(file);
   } catch (error) {
     return { ok: false, problems: [`(root): file cannot be read (${error instanceof Error && 'code' in error ? String(error.code) : 'unknown error'})`] };
   }
-  return parseDefinition(source);
+  const parsed = parseDefinition(bytes.toString('utf8'));
+  return parsed.ok ? { ...parsed, sha256: createHash('sha256').update(bytes).digest('hex') } : parsed;
 }

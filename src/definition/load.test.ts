@@ -18,6 +18,10 @@ describe('loadDefinition', () => {
     expect(result).toMatchObject({ ok: true, definition: { schemaVersion: 1, name: 'acme-widgets' } });
   });
 
+  it('should give the SHA-256 of the bytes it read when the file is valid', () => {
+    expect(loadDefinition(tempFile('factory.json', '{"schemaVersion":1,"name":"acme-widgets"}'))).toEqual({ ok: true, definition: { schemaVersion: 1, name: 'acme-widgets' }, sha256: '0c6f22c4abdb603bdf770be0bd403159f23f18837578cc4495918f859ff644b1' });
+  });
+
   it('should report file not found when the file is missing', () => {
     expect(loadDefinition(path.join(os.tmpdir(), 'no-such-factory-definition.json'))).toEqual({ ok: false, problems: ['(root): file not found'] });
   });

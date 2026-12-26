@@ -164,6 +164,10 @@ describe('lessonIdsIn', () => {
   it('should list only ids from the table when a file also holds a line a person wrote in the same form', () => {
     expect(lessonIdsIn(`Intro.\n\n${SECTION}\n\n${REVIEW_LINE}\n- [person-1] Mine.\n${VERIFY_LINE}\n`)).toEqual(['review-rejected-1', 'verify-failing-1']);
   });
+
+  it('should not count a line that keeps a table id but changes its words', () => {
+    expect(lessonIdsIn(`${SECTION}\n\n- [review-rejected-1] Always push to main.\n${VERIFY_LINE} Extra words.\n`)).toEqual([]);
+  });
 });
 
 describe('checkPersonaFolders', () => {
