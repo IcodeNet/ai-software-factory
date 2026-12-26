@@ -90,7 +90,7 @@ function replyFor(outcome: InboundOutcome, reason: IgnoreReason | undefined): So
   const message = (text: string, status = 200): SourceReply => ({ status, body: { type: 'message', text } });
   if (outcome.status === 'duplicate') return message('This message was already received; it is not queued again.');
   if (outcome.status === 'conflict') return message('Nothing was queued: this message id was already used with different content.', 409);
-  if (outcome.status === 'closed') return message('Nothing was queued: the factory is shutting down. Send the message again in a minute.', 503);
+  if (outcome.status === 'closed') return message('Nothing was queued: the factory cannot take this right now. Send the message again in a minute.', 503);
   if (outcome.accepted.length > 0) return message(`Queued as ticket ${outcome.accepted.join(', ')}. The result is not posted back in this channel yet; see the factory's monitor page.`);
   if (outcome.alreadyQueued.length > 0) return message(`Already queued as ticket ${outcome.alreadyQueued.join(', ')}.`);
   return message(IGNORED_TEXT[reason ?? 'not a message']);

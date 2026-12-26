@@ -215,6 +215,18 @@ describe('loadConfig pluggable edge settings', () => {
     expect(() => loadConfig({ ...BASE, ...TEAMS_ON, CHAT_ALLOWED_TENANTS: 'acme' })).toThrow('each entry must be a tenant id');
   });
 
+  it('should refuse to start when teams is listed and the job ledger is off', () => {
+    expect(() => loadConfig({ ...BASE, ...TEAMS_ON, JOB_LEDGER_ENABLED: 'false' })).toThrow('JOB_LEDGER_ENABLED must be true when SOURCE_ADAPTERS includes teams');
+  });
+
+  it('should refuse to start when slack is listed and the job ledger is off', () => {
+    expect(() => loadConfig({ ...BASE, ...SLACK_ON, JOB_LEDGER_ENABLED: 'false' })).toThrow('Fix: npm run factory -- config set JOB_LEDGER_ENABLED=true');
+  });
+
+  it('should allow no tenant when CHAT_ALLOWED_TENANTS is not set', () => {
+    expect(loadConfig(BASE).CHAT_ALLOWED_TENANTS).toEqual([]);
+  });
+
   it('should start when teams has its token, a tenant and the delivery-id store', () => {
     expect(loadConfig({ ...BASE, ...TEAMS_ON }).CHAT_ALLOWED_TENANTS).toEqual(['a1b2c3d4-0000-4000-8000-000000000001']);
   });

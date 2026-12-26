@@ -56,6 +56,12 @@ export function buildSources(settings: SourceSettings, logger: Logger): Map<Sour
   return new Map(settings.SOURCE_ADAPTERS.map((id) => [id, buildSource(id, settings, logger)]));
 }
 
+/** Set-up that starts but leaves people without a way to see their result; logged once at start-up. */
+export function chatStartupWarnings(settings: { SOURCE_ADAPTERS: readonly SourceId[]; EVENTS_READ_TOKEN?: string | undefined }): Array<{ message: string; fix: string }> {
+  if (!settings.SOURCE_ADAPTERS.includes(TEAMS_ID) || settings.EVENTS_READ_TOKEN !== undefined) return [];
+  return [{ message: 'the teams source answers only "queued" in the channel, and EVENTS_READ_TOKEN is not set, so the monitor pages cannot show the result', fix: 'set EVENTS_READ_TOKEN in the shells of the gateway and the console, as in docs/guide/start-the-factory.md' }];
+}
+
 /** Where a chat source's result is posted: the thread the ticket came from. */
 export interface ChatReply {
   port: Pick<TicketPort, 'id' | 'comment'>;

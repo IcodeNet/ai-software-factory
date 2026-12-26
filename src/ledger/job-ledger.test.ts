@@ -28,6 +28,21 @@ afterEach(() => {
 });
 
 describe('SqliteJobLedger', () => {
+  it('should find a recorded key when it was recorded inside the window, whatever its state', () => {
+    const ledger = makeLedger();
+    const id = ledger.record('teams:1792659500100', RECORD);
+    ledger.finish(id, 'done');
+
+    expect(ledger.hasKeySince('teams:1792659500100', '2026-10-22T08:00:00.000Z')).toBe(true);
+  });
+
+  it('should not find a key when it was recorded before the window or never', () => {
+    const ledger = makeLedger();
+    ledger.record('teams:1792659500100', RECORD);
+
+    expect([ledger.hasKeySince('teams:1792659500100', '2026-10-22T10:00:00.000Z'), ledger.hasKeySince('teams:other', '2026-10-22T08:00:00.000Z')]).toEqual([false, false]);
+  });
+
   it('should store a queued row with no attempts when a job is recorded', () => {
     const ledger = makeLedger();
 

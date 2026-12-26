@@ -25,7 +25,7 @@ Keep the secret and the token out of any file you commit. Export them in the she
 
 1. Add the source: `npm run factory -- config set SOURCE_ADAPTERS=generic-json,slack` (keep the sources you already use in the list).
 2. Allow your workspace: `npm run factory -- config set CHAT_ALLOWED_WORKSPACES=T0ACME001` (your id; several are separated by commas). A message from any other workspace is ignored and logged.
-3. Turn on the memory of delivered messages: `npm run factory -- config set DELIVERY_ID_TTL_MINUTES=60`. Slack resends a message when it gets no quick answer; this makes the factory remember each message for an hour and not run it twice. The factory refuses to start with the slack source while this is `0`.
+3. Turn on the memory of delivered messages: `npm run factory -- config set DELIVERY_ID_TTL_MINUTES=60`. Slack resends a message when it gets no quick answer; this makes the factory remember each message for an hour and not run it twice. The factory refuses to start with the slack source while this is `0`. It also needs the job list kept on disk (`JOB_LEDGER_ENABLED=true`, the default), so a message it remembers as received is never lost in a restart.
 4. Give the factory the signing secret, in the shell that starts the gateway: `export SOURCE_SECRETS='{"slack":"<signing secret>"}'`. `SOURCE_SECRETS` holds one signing secret per source, as JSON; add `slack` beside any entries you already have.
 5. Optional, to get replies: `export CHAT_REPLY_TOKEN=<bot token>` in the same shell, and `npm run factory -- config set TICKET_WRITE_BACK=on`.
 6. Start (or restart) the gateway from that same shell.
@@ -50,10 +50,11 @@ Keep the security token out of any file you commit. Then:
 3. Select **Create**. Teams shows a **security token** (a long base64 string, the key Teams uses to sign every message so the factory can tell a real one from a forged one). Copy it now and keep it somewhere safe.
 4. Add the source: `npm run factory -- config set SOURCE_ADAPTERS=generic-json,teams` (keep the sources you already use in the list).
 5. Allow your tenant: `npm run factory -- config set CHAT_ALLOWED_TENANTS=a1b2c3d4-0000-4000-8000-000000000001` (your id; several are separated by commas). A message from any other tenant is answered "not allowed" and logged.
-6. Turn on the memory of delivered messages: `npm run factory -- config set DELIVERY_ID_TTL_MINUTES=60`, so a message sent twice is not run twice. The factory refuses to start with the teams source while this is `0`.
+6. Turn on the memory of delivered messages: `npm run factory -- config set DELIVERY_ID_TTL_MINUTES=60`, so a message sent twice is not run twice. The factory refuses to start with the teams source while this is `0`. It also needs the job list kept on disk (`JOB_LEDGER_ENABLED=true`, the default), so a message it remembers as received is never lost in a restart.
 7. Give the factory the security token, in the shell that starts the gateway: `export SOURCE_SECRETS='{"teams":"<security token>"}'`. Paste it exactly as Teams showed it. Add `teams` beside any entries you already have (for example `slack`).
-8. Start (or restart) the gateway from that same shell.
-9. In the channel, write `@Factory add a greet helper` (with your webhook's name). The answer "Queued as ticket teams:…" appears under your message.
+8. Make sure you can see the result. Teams shows only "queued"; the finished result appears only on the factory's monitor pages (`npm run ui`), and those pages read it through a read token. Set `EVENTS_READ_TOKEN` in the shell that starts the gateway and in the shell that starts the pages, as in [Start the factory](start-the-factory.md). Without it, the gateway still starts, but logs a warning that nobody can see the result.
+9. Start (or restart) the gateway from that same shell.
+10. In the channel, write `@Factory add a greet helper` (with your webhook's name). The answer "Queued as ticket teams:…" appears under your message.
 
 If a setting is missing, the gateway stops at start-up with one line per problem, each ending in a `Fix:` command.
 
@@ -99,11 +100,11 @@ Anyone in a channel the app is in, in an allowed workspace, can start work. Invi
 ### Microsoft Teams
 
 - Under the message in Teams: the answer "Queued as ticket teams:…" with the ticket id. The finished result (the pull request link, "no changes", or "held") is not posted in Teams yet.
-- On the factory's monitor pages (`npm run ui`): the ticket with that id and its result.
+- On the factory's monitor pages (`npm run ui`): the ticket with that id and its result. They need `EVENTS_READ_TOKEN` (step 8 above).
 
 When no answer appears, or Teams shows that the webhook did not respond:
 
-- The gateway log says the request was refused with 401: the security token in `SOURCE_SECRETS` is not the one Teams showed for this webhook. Copy it again (or create the webhook again for a new one) and restart.
+- The gateway log says the request was refused with 401. First check the gateway's clock: a correctly signed message is also refused when its time is more than 5 minutes from the gateway's time, so a clock that is wrong by more than that refuses every message. If the clock is right, the security token in `SOURCE_SECRETS` is not the one Teams showed for this webhook. Copy it again (or create the webhook again for a new one) and restart.
 - The answer says the organisation is not allowed: add the tenant id from the log line to `CHAT_ALLOWED_TENANTS`.
 - No log line at all: check that the callback URL is `https://<your gateway>/sources/teams`, that the gateway is reachable from the internet, and that `teams` is in `SOURCE_ADAPTERS`.
 
@@ -125,6 +126,8 @@ Anyone in the team where the webhook was created, in an allowed tenant, can star
 | `CHAT_ALLOWED_TENANTS` | not set | Tenant (organisation) ids that may start work. Required for teams. |
 | `CHAT_REPLY_TOKEN` | not set | Secret. The bot token that posts the reply in the thread. |
 | `TICKET_WRITE_BACK` | `off` | `on` posts results back, in Slack threads and on trackers (not in Teams yet). |
+| `JOB_LEDGER_ENABLED` | `true` | Keeps the job list on disk. Must be `true` for slack and teams. |
+| `EVENTS_READ_TOKEN` | not set | Secret. Lets the monitor pages read results; Teams shows only "queued" without it. |
 | `DELIVERY_ID_TTL_MINUTES` | `0` (off) | Minutes to remember each message, so a resend is not run twice. Must be above 0 for slack and teams. |
 
 Technical records: ADR 0145 for Slack, linked as [`../decisions/0145-chat-intake-slack.md`](../decisions/0145-chat-intake-slack.md), and ADR 0146 for Teams, linked as [`../decisions/0146-chat-intake-teams-outgoing-webhook.md`](../decisions/0146-chat-intake-teams-outgoing-webhook.md).

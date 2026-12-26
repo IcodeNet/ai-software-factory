@@ -23,7 +23,12 @@ export interface AppDeps {
   /** Unset means the read-only event routes are not mounted at all. */
   events?: { reader: RunEventReader; readToken: string; jobs?: JobListReader | undefined; scans?: ScanListReader | undefined; queuePausedBy?: () => string | undefined; liveProgress?: () => readonly { runId: string; at: string }[]; metrics?: MetricsSources | undefined; now?: () => Date };
   /** Unset means `POST /sources/:id` is not mounted. Each source checks its own signature. */
-  inbound?: { sources: ReadonlyMap<string, SourcePort>; submit: (event: LabelledWorkEvent) => EnqueueResult };
+  inbound?: {
+    sources: ReadonlyMap<string, SourcePort>;
+    submit: (event: LabelledWorkEvent) => EnqueueResult;
+    /** True when the job ledger already holds this event id inside the delivery-id window; closes the gap between the job row and the receipt. */
+    alreadyRecorded?: (eventId: string) => boolean;
+  };
   /** Mounted as is; the router itself answers nothing when its token is unset. */
   extraRouters?: express.Router[];
   /** Unset, or every field 0 or unset, keeps both webhook routes exactly as before. */
@@ -188,6 +193,12 @@ export function createApp(deps: AppDeps): express.Express {
           return;
         }
         if (delivery === 'duplicate') {
+          answer(200, { status: 'duplicate' }, { status: 'duplicate' });
+          return;
+        }
+        // A body-id source's event id is its message id, so a job row without a receipt (a crash between the two writes) still marks a retry.
+        if (deliveryId !== undefined && source.deliveryId !== undefined && events.length > 0 && events.every((event) => inbound.alreadyRecorded?.(event.id) === true)) {
+          guards.deliveryIds?.remember(source.id, deliveryId, rawBody);
           answer(200, { status: 'duplicate' }, { status: 'duplicate' });
           return;
         }

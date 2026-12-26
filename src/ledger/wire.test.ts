@@ -5,7 +5,7 @@ import { makeMockWorkEvent } from '../workflows/__mocks__/makeMockWorkEvent.mock
 import { buildWriteBacks, afterRun } from '../gateway/write-back';
 import type { TicketPort } from '../ports/ticket';
 import type { WorkItem } from '../ports/work-item';
-import { eventRecord, jobRebuilder, planResumeRecord, wireIntakeDurability, workItemRecord } from './wire';
+import { alreadyRecordedFor, eventRecord, jobRebuilder, planResumeRecord, wireIntakeDurability, workItemRecord } from './wire';
 import { SqliteDeliveryIdStore } from './delivery-ids';
 import { SqliteJobLedger, type JobRow } from './job-ledger';
 import { summariseMetrics } from '../metrics/summary';
@@ -273,5 +273,18 @@ describe('a legacy route item with its tracker address', () => {
     await jobRebuilder({ runWorkItem, runEvent: vi.fn() })(rowWith(JSON.parse(JSON.stringify(workItemRecord(ITEM, 'webhook').payload))))?.();
 
     expect(comment).toHaveBeenCalledWith('SHOP-12', 'Update from the software factory:\n\nResult: no changes were needed.');
+  });
+});
+
+describe('alreadyRecordedFor', () => {
+  it('should look back over the delivery-id window when both stores are on', () => {
+    const hasKeySince = vi.fn(() => true);
+
+    expect(alreadyRecordedFor({ hasKeySince }, 60, () => new Date('2026-10-22T09:00:00.000Z'))?.('teams:1792659500100')).toBe(true);
+    expect(hasKeySince).toHaveBeenCalledWith('teams:1792659500100', '2026-10-22T08:00:00.000Z');
+  });
+
+  it('should give no check when the ledger is off or the window is 0', () => {
+    expect([alreadyRecordedFor(undefined, 60), alreadyRecordedFor({ hasKeySince: () => true }, 0)]).toEqual([undefined, undefined]);
   });
 });

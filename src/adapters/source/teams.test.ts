@@ -108,6 +108,10 @@ describe('teams source', () => {
     });
   });
 
+  it('should keep the 503 and not blame a shutdown when the queue could not take the ticket', () => {
+    expect(source.reply?.(makeMockInboundRequest(), { status: 'closed' })).toEqual({ status: 503, body: { type: 'message', text: 'Nothing was queued: the factory cannot take this right now. Send the message again in a minute.' } });
+  });
+
   it('should answer already received when the delivery is a duplicate', () => {
     expect(source.reply?.(makeMockInboundRequest(), { status: 'duplicate' })).toEqual({ status: 200, body: { type: 'message', text: 'This message was already received; it is not queued again.' } });
   });

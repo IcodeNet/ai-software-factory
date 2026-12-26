@@ -367,6 +367,17 @@ describe('createApp intake guards', () => {
       expect(submit).toHaveBeenCalledTimes(1);
     });
 
+    it('should answer a retry already received and queue nothing when the ledger holds its job but the receipt was never written', async () => {
+      const submit = vi.fn(() => 'accepted' as const);
+      const source = createTeamsSource({ secret: MOCK_TEAMS_TOKEN, tenants: [MOCK_TEAMS_TENANT], logger: makeMockLogger(), now: () => new Date(TEAMS_NOW) });
+      const app = createApp({ logger: makeMockLogger(), webhookSecret: SECRET, bodyLimit: '4kb', isReady: () => true, submit: vi.fn(), inbound: { sources: new Map([['teams', source]]), submit, alreadyRecorded: (id) => id === 'teams:1792659500100' }, intake: { now: () => TEAMS_NOW, deliveryIds: deliveryIds() } });
+
+      const response = await post(app, makeMockTeamsSignedRequest(makeMockTeamsMessage()));
+
+      expect(response.body).toEqual({ type: 'message', text: 'This message was already received; it is not queued again.' });
+      expect(submit).not.toHaveBeenCalled();
+    });
+
     it('should answer that nothing was queued when the tenant is not allowed', async () => {
       const submit = vi.fn(() => 'accepted' as const);
 

@@ -220,6 +220,8 @@ const MAX_CLEAR_REASON_CHARS = 500;
 export interface JobLedgerPort {
   /** Writes a `queued` row and returns its id. Throws when the write fails, so the caller can refuse the job. */
   record(key: string, input: JobRecordInput): string;
+  /** True when a job with this key was recorded at or after `since` (ISO time), in any state. */
+  hasKeySince(key: string, since: string): boolean;
   /** Moves `queued` to `running` and counts the attempt. False means another runner already holds it. */
   claim(id: string): boolean;
   finish(id: string, state: FinalJobState, error?: string, result?: string): void;
@@ -473,6 +475,10 @@ export class SqliteJobLedger implements JobLedgerPort {
       .prepare('INSERT INTO job_ledger (id, job_key, source, summary, payload, state, attempts, recoveries, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)')
       .run(id, key, input.source, redactText(input.summary).slice(0, MAX_SUMMARY_CHARS), JSON.stringify(redactGatePayload(input.payload) ?? null), 'queued', at, at);
     return id;
+  }
+
+  hasKeySince(key: string, since: string): boolean {
+    return this.db.prepare<[string, string], { found: number }>('SELECT 1 AS found FROM job_ledger WHERE job_key = ? AND created_at >= ? LIMIT 1').get(key, since) !== undefined;
   }
 
   /** Internal reservation only. The authenticated fenced ingress must validate the order and its digest before calling this method. */

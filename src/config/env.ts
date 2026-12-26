@@ -527,6 +527,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     if (result.data.SOURCE_SECRETS.slack === undefined) issues.push('SOURCE_SECRETS needs a "slack" entry (the app\'s signing secret) when SOURCE_ADAPTERS includes slack; WEBHOOK_SECRET is never used for it. Fix: export SOURCE_SECRETS=\'{"slack":"<signing secret>"}\' in the shell that starts the gateway');
     if (result.data.CHAT_ALLOWED_WORKSPACES.length === 0) issues.push('CHAT_ALLOWED_WORKSPACES is required when SOURCE_ADAPTERS includes slack. Fix: npm run factory -- config set CHAT_ALLOWED_WORKSPACES=<workspace id>');
     if (result.data.DELIVERY_ID_TTL_MINUTES === 0) issues.push('DELIVERY_ID_TTL_MINUTES must be above 0 when SOURCE_ADAPTERS includes slack, so a resent message does not run again. Fix: npm run factory -- config set DELIVERY_ID_TTL_MINUTES=60');
+    if (!result.data.JOB_LEDGER_ENABLED) issues.push('JOB_LEDGER_ENABLED must be true when SOURCE_ADAPTERS includes slack: a message is remembered as received, so a job kept only in memory would be lost in a restart and its resend refused. Fix: npm run factory -- config set JOB_LEDGER_ENABLED=true');
   }
   if (result.data.SOURCE_ADAPTERS.includes('teams')) {
     const token = result.data.SOURCE_SECRETS.teams;
@@ -534,6 +535,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     else if (!/^[A-Za-z0-9+/]+={0,2}$/.test(token) || Buffer.from(token, 'base64').length < 16) issues.push('SOURCE_SECRETS "teams" entry must be the security token exactly as shown when the webhook was created (base64). Fix: copy it again into SOURCE_SECRETS in the shell that starts the gateway');
     if (result.data.CHAT_ALLOWED_TENANTS.length === 0) issues.push('CHAT_ALLOWED_TENANTS is required when SOURCE_ADAPTERS includes teams. Fix: npm run factory -- config set CHAT_ALLOWED_TENANTS=<tenant id>');
     if (result.data.DELIVERY_ID_TTL_MINUTES === 0) issues.push('DELIVERY_ID_TTL_MINUTES must be above 0 when SOURCE_ADAPTERS includes teams, so a resent message does not run again. Fix: npm run factory -- config set DELIVERY_ID_TTL_MINUTES=60');
+    if (!result.data.JOB_LEDGER_ENABLED) issues.push('JOB_LEDGER_ENABLED must be true when SOURCE_ADAPTERS includes teams: a message is remembered as received, so a job kept only in memory would be lost in a restart and its resend refused. Fix: npm run factory -- config set JOB_LEDGER_ENABLED=true');
   }
   const ticketAdapter = result.data.TICKET_ADAPTER;
   if (TOKEN_TICKET_ADAPTERS.includes(ticketAdapter) && !result.data.TICKET_TOKEN) issues.push(`TICKET_TOKEN is required when TICKET_ADAPTER=${ticketAdapter}`);
