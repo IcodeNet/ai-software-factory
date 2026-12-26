@@ -1080,7 +1080,7 @@ describe('improveProposeCommand earlier changes (ADR 0147, step 6)', () => {
 });
 
 describe('improveProposeCommand earlier changes, plain words (review of #165)', () => {
-  it('should give the meaning of each cause and say a count is not known exactly when its span is older than a year', async () => {
+  it('should give the meaning of each cause and say a span was not read when it is wholly older than a year', async () => {
     const context = contextWithRejectionsAfterLesson();
     const loads = new SqliteInstructionLoadStore(context.env.SQLITE_DB_PATH, { journalMode: 'DELETE', now: () => new Date('2025-11-01T00:00:00.000Z') });
     loads.recordStart([{ target: 'persona:fixer', sha256: 'aa', markers: ['no-progress-1'] }]);
@@ -1090,7 +1090,7 @@ describe('improveProposeCommand earlier changes, plain words (review of #165)', 
     const fixer = lines.findIndex((line) => line.startsWith('  lesson no-progress-1'));
 
     expect(lines.slice(fixer, fixer + 2)).toEqual([
-      '  lesson no-progress-1 in the fixer persona, for NO_PROGRESS: in effect since 2025-11-01T00:00:00.000Z. Before: not known exactly for the 30 days before: that span starts more than 365 days ago, further back than the report reads, so at least 0 tickets. After: not known exactly for the 30 days since: that span starts more than 365 days ago, further back than the report reads, so at least 0 tickets.',
+      '  lesson no-progress-1 in the fixer persona, for NO_PROGRESS: in effect since 2025-11-01T00:00:00.000Z. Before: not read: that span is more than 365 days ago. After: not read: that span is more than 365 days ago.',
       '    NO_PROGRESS means: The same failure came back twice. A person reads the branch and fixes it, then resumes.',
     ]);
   });
