@@ -8,6 +8,7 @@ import { SqliteDedupeStore } from '../dedupe/sqlite-dedupe';
 import { SqliteEventLog } from '../events/sqlite-event-log';
 import { SqliteGateStore } from '../gate/sqlite-gate-store';
 import { SqliteDeliveryIdStore } from '../ledger/delivery-ids';
+import { SqliteInstructionLoadStore } from '../improve/instruction-loads';
 import { SqliteJobLedger } from '../ledger/job-ledger';
 import { makeMockLogger } from '../logging/__mocks__/makeMockLogger.mock';
 import { SQLiteMemoryStore } from '../memory/sqlite-store';
@@ -96,6 +97,10 @@ const TEXT_COLUMNS: Record<string, Redacted | Safe> = {
   'gates.state': { safe: 'enum' },
   'gates.step_id': { safe: 'step id from workflow code' },
   'gates.workflow_id': { safe: 'workflow id from code' },
+  'instruction_loads.loaded_at': { safe: 'timestamp' },
+  'instruction_loads.markers': { safe: 'JSON list of lesson ids from the fixed table and field=value pairs holding only booleans and numbers' },
+  'instruction_loads.sha256': { safe: 'sha256 of the file bytes, never the text' },
+  'instruction_loads.target': { safe: 'persona: and a persona id, or factory.json' },
   'job_ledger.dispatch_key': { safe: 'validated hash of task identity and fence' },
   'job_ledger.dispatch_task_hash': { safe: 'hash of task identity, never raw task ID' },
   'job_ledger.dispatch_pr_attempt_hash': { safe: 'hash of exact one-shot dispatch/job/repository/commit tuple' },
@@ -172,6 +177,7 @@ beforeAll(() => {
     new SqliteJobLedger(dbPath),
     new SqliteDeliveryIdStore(dbPath, { ttlMinutes: 1 }),
     new SqliteRunCostStore(dbPath),
+    new SqliteInstructionLoadStore(dbPath),
   ];
   for (const store of stores) store.close();
   const db = new Database(dbPath, { readonly: true });

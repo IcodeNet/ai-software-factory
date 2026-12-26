@@ -55,6 +55,7 @@ import { resolveEnvFilePath } from '../cli/env-file';
 import { buildNotifyAdapter } from '../adapters/notify';
 import { chatStartupWarnings } from '../adapters/source';
 import { openLedgerJobs, startImproveTimer } from '../improve/timer';
+import { recordInstructionLoads } from '../improve/instruction-loads';
 import type { LabelCache } from '../improve/classify';
 import { scoringFor } from '../scorers/sink';
 
@@ -105,7 +106,7 @@ export function wire(config: Config, logger: Logger) {
     review: config.REVIEWER_ADAPTER === 'persona-agent' ? createAgentReviewGate(config.REVIEW_PANEL.length > 0 ? config.REVIEW_PANEL : ['reviewer'], launchAgent, config.REVIEW_MAX_REASKS) : createReviewGate(decision, { approve: config.DECISION_REVIEW_THRESHOLD, flaw: config.DECISION_FLAW_THRESHOLD }, logger),
     distil: (input) => reflector.distil(input),
   };
-  return { memory, workspace, pipelineDeps, decisionId: decision.id, models, cost };
+  return { memory, workspace, pipelineDeps, decisionId: decision.id, models, cost, personas };
 }
 
 function closeServer(server: Server): Promise<void> {
@@ -155,6 +156,8 @@ function main(): void {
   const { memory, workspace, decisionId, models, cost } = wired;
   const pipelineDeps = definition.state === 'loaded' ? { ...wired.pipelineDeps, configVersion: definition.name } : wired.pipelineDeps;
   const durability = wireIntakeDurability(config, logger);
+  // Off unless IMPROVE_PROPOSE_TARGETS names a target: with it empty no table is made and nothing is written (ADR 0147).
+  const stopInstructionLoads = recordInstructionLoads(config, { personas: wired.personas, definitionFile: definition.state === 'loaded' ? definition.file : undefined }, logger);
   const queue = new JobQueue(logger, { ledger: durability.ledger, scaleSignal: scaleSignalFor(config) });
   const intake = wireIntakeExtras(config, logger);
   const registry = new RunRegistry();
@@ -288,6 +291,7 @@ function main(): void {
     if (aeep.status === 'on') aeep.stop();
     edges.close();
     durability.close();
+    stopInstructionLoads();
     await otel?.close();
     cost.close();
     intake.close();

@@ -45,6 +45,15 @@ const FACTORY_LINE = /^- \[([a-z0-9-]+)\] /;
 const HEADING = /^#{1,2} /;
 const FENCE = /^(```|~~~)/;
 
+/** The table's lesson ids a persona file holds, in file order; a line a person wrote in the same form is not counted. */
+export function lessonIdsIn(source: string): string[] {
+  const tableIds = new Set(PERSONA_LESSONS.map((lesson) => lesson.id));
+  return source.split('\n').flatMap((line) => {
+    const id = FACTORY_LINE.exec(line)?.[1];
+    return id !== undefined && tableIds.has(id) ? [id] : [];
+  });
+}
+
 export type AddLessonRefusal = 'unknown-lesson' | 'wrong-persona' | 'misplaced-section' | 'duplicate' | 'section-full' | 'invalid-persona' | 'widens-default' | 'too-large';
 
 export type AddLessonResult = { ok: true; source: string; added: string } | { ok: false; refusal: AddLessonRefusal; advice: string };

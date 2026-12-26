@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { defaultPersonasDir, loadPersonas, parsePersona } from '../personas/loader';
 import { makeMockFactoryLines, makeMockPersonaFile } from './__mocks__/makeMockPersonaFile.mock';
-import { addLesson, checkPersonaFolders, lessonFor, lessonTableProblems, PERSONA_LESSONS } from './persona-lessons';
+import { addLesson, checkPersonaFolders, lessonFor, lessonIdsIn, lessonTableProblems, PERSONA_LESSONS } from './persona-lessons';
 import { groupFailures } from './propose';
 
 const SECTION = '## Lessons from failures';
@@ -157,6 +157,12 @@ describe('addLesson', () => {
     expect(groups[0]?.code).toBe('REVIEW_REJECTED');
     expect(next.slice(source.trimEnd().length)).toBe(`\n\n${SECTION}\n\n${INTRO}\n\n${REVIEW_LINE}\n`);
     expect(next.includes('push to main')).toBe(false);
+  });
+});
+
+describe('lessonIdsIn', () => {
+  it('should list only ids from the table when a file also holds a line a person wrote in the same form', () => {
+    expect(lessonIdsIn(`Intro.\n\n${SECTION}\n\n${REVIEW_LINE}\n- [person-1] Mine.\n${VERIFY_LINE}\n`)).toEqual(['review-rejected-1', 'verify-failing-1']);
   });
 });
 
