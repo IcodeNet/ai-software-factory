@@ -113,7 +113,7 @@ describe('teams source', () => {
   });
 
   it('should answer 200 with the reason when the message id was used with different content', () => {
-    expect(source.reply?.(makeMockInboundRequest(), { status: 'conflict' })).toEqual({ status: 200, body: { type: 'message', text: 'Nothing was queued: this message id was already used with different content.' } });
+    expect(source.reply?.(makeMockInboundRequest(), { status: 'conflict' })).toEqual({ status: 200, body: { type: 'message', text: 'Nothing was queued: this message id was already used with different content. Write it as a new message.' } });
   });
 
   it('should answer already received when the delivery is a duplicate', () => {
