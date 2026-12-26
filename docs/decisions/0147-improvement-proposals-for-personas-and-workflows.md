@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-26
 
-This record is the design only. No code is built by the pull request that adds it; the build plan below lists the pull requests that will.
+This record was written as the design only (pull request #156). Built so far: step 1 (the setting, pull request #157) and step 2 (the lesson table and the line builder, pull request #158). Nothing reads either yet; the build plan below lists what is still to come.
 
 ## Context
 
@@ -38,7 +38,7 @@ Two facts from the code shape the rest:
 - **Why not (b).** A model that sees only fault codes, their fixed meanings and counts has no more information than the table has. It would add cost, variance (a different line each run, so a different branch each run), and a line no one has reviewed before the pull request. The reviewer would have to judge new prose every time, which is the weak spot named above. A fixed line is judged once, in the code review that adds it, and every pull request that uses it shows the same words. If the table later proves too coarse, (b) can be a separate decision with its own record.
 - **Why not (c) now.** (c) carries all of (b)'s cost with none of its benefit until (a) has run long enough to show where it falls short.
 
-Examples of lessons the first table may hold (the build step writes and reviews the final words):
+Examples of lessons the first table may hold (the words built in step 2 are in `PERSONA_LESSONS`, `src/improve/persona-lessons.ts`, and that table wins over this one):
 
 | Fault code | What the code means | Persona | Lesson id | Line |
 | --- | --- | --- | --- | --- |
@@ -113,6 +113,8 @@ One new setting, off by default: **`IMPROVE_PROPOSE_TARGETS`**, a comma list of 
 
 Each step is one pull request with its tests, running the full check list in AGENTS.md, including `replay:golden`. Each is off unless `IMPROVE_PROPOSE_TARGETS` names its target.
 
+**Step 2 is built.** `src/improve/persona-lessons.ts` holds the table (`PERSONA_LESSONS`: `review-rejected-1` and `verify-failing-1` for the coder, `no-progress-1` for the fixer) and the pure builder `addLesson`. The builder takes the persona file's text, its path, a lesson id and, for a project copy, the default persona. It never takes run text. It adds `- [<lesson id>] <line>` at the end, making the `## Lessons from failures` section (with its fixed intro line) when it is missing. Everything up to the file's last non-blank character stays byte-identical, so no line above the new one can change. It refuses, with advice and nothing changed: a lesson id not in the table; a lesson for another persona; a section that is not the last level 1 or 2 heading or that appears twice ("move the section to the end of the file"; a heading inside a code fence does not count); a lesson already in the file; a section that already has 10 lines in the factory's `- [<id>] ` form; a result over `MAX_PERSONA_FILE_BYTES`; a file with no front matter or with Windows line endings; a result that `parsePersona` refuses or whose front matter or rules differ; and, for a project copy, a result `narrowingViolations` refuses. `checkPersonaFolders` runs `loadPersonas` over the folders a changed file sits in and returns the problem instead of throwing; step 4 runs it on the proposal's worktree. `lessonTableProblems` checks the table (known fault codes, unique ids, one line of at most 300 characters, one lesson per code and persona). The lesson words are drafts until a person approves them in that pull request. The tests are in `src/improve/persona-lessons.test.ts`, including runs whose error text holds instructions: the file gets only the table's line, byte for byte.
+
 **Settled during review** (of the pull request that added this record, 26 Dec 2026):
 
 - **Old `instruction_loads` rows are pruned** with the job ledger's retention (`JOB_LEDGER_RETENTION_DAYS`, by the existing purge timer), but the newest row for each target is always kept, so the activation of a change that has been in place a long time is never lost.
@@ -121,8 +123,8 @@ Each step is one pull request with its tests, running the full check list in AGE
 
 | # | Pull request | What it proves |
 | --- | --- | --- |
-| 1 (built) | `IMPROVE_PROPOSE_TARGETS` in `src/config/env.ts`, `.env.example`, the settings list and the guide; refused in `factory.json`; nothing reads it yet | the default, the two values, an unknown value refused |
-| 2 | `src/improve/persona-lessons.ts`: the lesson table and a pure builder that adds one line to a persona body, with the "additions only, same front matter" check, and the refusal of a `## Lessons from failures` section that is not the last `##` heading | the line comes only from the table; a misplaced section is refused with advice and nothing changed; run text with instructions never reaches the file; the size and count limits; an edit above the section refused |
+| 1 (built, #157) | `IMPROVE_PROPOSE_TARGETS` in `src/config/env.ts`, `.env.example`, the settings list and the guide; refused in `factory.json`; nothing reads it yet | the default, the two values, an unknown value refused |
+| 2 (built, #158) | `src/improve/persona-lessons.ts`: the lesson table and a pure builder that adds one line to a persona body, with the "additions only, same front matter" check, and the refusal of a `## Lessons from failures` section that is not the last `##` heading | the line comes only from the table; a misplaced section is refused with advice and nothing changed; run text with instructions never reaches the file; the size and count limits; an edit above the section refused |
 | 3a | The `instruction_loads` table written at gateway start (explained in `docs/glossary.md` and `docs/architecture/data-model.md`), its pruning with the job ledger's retention, and the activation rule as a pure function | one row per persona file and `factory.json` at start, factory-made values only; rows older than `JOB_LEDGER_RETENTION_DAYS` removed by the existing purge, but the newest row per target always kept; runs before activation do not count; a change with no load row counts no runs |
 | 3b | Persona proposals in the report (dry run only): target file resolution (project copy or default), the same-repository rule, rule-classified runs only, the cool-down from the first-parent `git log`, the activation rule from 3a, "declined" | a model label does not count; a lesson already present is not proposed; the report text holds no run text |
 | 4 | Persona pull requests through `openProposalPr` with the target kind: branch prefix lookup, base bytes check, `loadPersonas` on the worktree, the golden check | the base copy moved is refused before any push; a second open branch gives "already proposed"; no merge; worktree removed |

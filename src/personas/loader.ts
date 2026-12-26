@@ -22,7 +22,8 @@ export class PersonaLoadError extends Error {
   }
 }
 
-const MAX_PERSONA_FILE_BYTES = 64 * 1024;
+/** A persona file larger than this stops startup. */
+export const MAX_PERSONA_FILE_BYTES = 64 * 1024;
 
 function asStringList(value: FrontMatterValue | undefined): FrontMatterValue | undefined {
   return typeof value === 'string' && value === '' ? [] : value;
