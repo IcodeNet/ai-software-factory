@@ -8,10 +8,10 @@ import { definitionToSettings } from '../../definition/to-settings';
 import { buildModels } from '../../adapters/registry';
 import { CLASSIFY_TOTAL_MS, classifyUnclassified, labelsForProposal, type LabelCache, type ModelClassification } from '../../improve/classify';
 import { EvidenceFileError, readEvidence, type Evidence, type FailedJob } from '../../improve/evidence';
-import { gitProposalVcs, LeftoverBranchError, openProposalPr, type CodeHost, type PersonaFolders, type ProposalVcs } from '../../improve/open-pr';
+import { gitProposalVcs, LeftoverBranchError, openProposalPr, ProposalStoppedError, type CodeHost, type PersonaFolders, type ProposalVcs } from '../../improve/open-pr';
 import { goldenOutcomes } from '../../improve/persona-golden';
 import { PERSONA_LESSONS } from '../../improve/persona-lessons';
-import { gitPersonaQuestions, personaBranch, personaDryRun, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
+import { gitPersonaQuestions, personaBranch, personaDryRun, publishHistoryProblem, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
 import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
 import { createLogger } from '../../logging/logger';
@@ -246,7 +246,10 @@ export async function improveProposeCommand(context: CliContext, options: Improv
   // The persona pull request comes after the definition's, and only when `personas` is a target: off, this is the same as before.
   const opened = async (ask: boolean, current: ImproveData, found: Problem[]): Promise<CommandResult<ImproveData>> => {
     const result: CommandResult<ImproveData> = ask ? await openPr(context, current, deps) : { command: 'improve propose', exitCode: found.length > 0 ? 1 : 0, data: current, problems: found };
-    return ask && personaTarget.on ? openPersonaPr(context, result, personaDirs, options, deps) : result;
+    if (!ask || !personaTarget.on) return result;
+    // With persona targets the definition's "nothing to propose" is about factory.json only, so it says so.
+    const scoped = { ...result, ...(result.notes === undefined ? {} : { notes: result.notes.map((note) => (note.message === NO_DEFINITION_CHANGE ? { ...note, message: 'no change to factory.json to propose, so no pull request was opened for it' } : note)) }) };
+    return openPersonaPr(context, scoped, personaDirs, options, deps);
   };
   if (early !== undefined) {
     const done = () => Promise.resolve(early);
@@ -261,11 +264,13 @@ export async function improveProposeCommand(context: CliContext, options: Improv
   return { ...result, data: withStep(result.data, await runStep(), false) };
 }
 
+const NO_DEFINITION_CHANGE = 'no change to propose, so no pull request was opened';
+
 async function openPr(context: CliContext, data: ImproveData, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
   const failed = (problem: Problem): CommandResult<ImproveData> => ({ command: 'improve propose', exitCode: 1, data, problems: [problem] });
   const file = data.definitionFile;
   if (file === undefined) return failed({ message: '--open-pr needs a factory.json in a git repository; none was found', fix: `${CLI} config set FACTORY_DEFINITION=/path/to/repo/factory.json` });
-  if (data.proposal.changes.length === 0) return { command: 'improve propose', exitCode: 0, data, problems: [], notes: [{ message: 'no change to propose, so no pull request was opened', fix: 'nothing to do' }] };
+  if (data.proposal.changes.length === 0) return { command: 'improve propose', exitCode: 0, data, problems: [], notes: [{ message: NO_DEFINITION_CHANGE, fix: 'nothing to do' }] };
   let config: Config;
   try {
     // The model step's settings are checked by the step itself, and a bad value there only skips the step; it must not stop the pull request.
@@ -335,6 +340,10 @@ async function openPersonaPr(context: CliContext, result: CommandResult<ImproveD
   } catch {
     return failed({ message: `${file} is not inside a git repository, so there is nothing to open a pull request on`, fix: `git -C ${shellQuote(path.dirname(file))} status` });
   }
+  // The same boundary as the definition's pull request: a link from the named checkout into another repository is refused.
+  const named = repositoryAbove(path.resolve(path.dirname(file)));
+  if (named === undefined || fs.realpathSync(named) !== repoPath) return failed({ message: `${file} is reached through a link into the repository at ${repoPath}, so no persona pull request was opened`, fix: `${setFix('FACTORY_DEFINITION', path.join(named ?? repoPath, DEFAULT_DEFINITION_FILE))}   # a definition file inside the repository, not a link to another one` });
+  const git = deps.personaGit ?? gitPersonaQuestions(deps.runner, 'HEAD');
   const inWorktree = (dir: string, worktree: string) => {
     const relative = path.relative(repoPath, fs.realpathSync(dir));
     return relative.startsWith('..') || path.isAbsolute(relative) ? dir : path.join(worktree, relative);
@@ -350,6 +359,9 @@ async function openPersonaPr(context: CliContext, result: CommandResult<ImproveD
         baseSha256: chosen.sha256,
         foldersIn: (worktree) => ({ defaultsDir: inWorktree(personasDir, worktree), ...(projectDir === undefined || !fs.existsSync(projectDir) ? {} : { projectDir: inWorktree(projectDir, worktree) }) }),
         goldenOutcomes: deps.personaGolden ?? goldenOutcomes,
+        // The worktree holds the base as just fetched, which the dry run's cached ref may not have caught up with.
+        historyProblem: (worktree) => publishHistoryProblem(git, worktree, chosen.file ?? '', lesson.id, deps.now()),
+        beforePush: () => options.stillIdle?.() !== false,
         title: `Factory improvement: lesson ${lesson.id} for the ${lesson.persona} persona`,
         body: personaPrBody(result.data, chosen),
       },
@@ -357,6 +369,7 @@ async function openPersonaPr(context: CliContext, result: CommandResult<ImproveD
     );
     return { ...result, data: { ...withNotes(result.data), personaPullRequest: { lessonId: lesson.id, pullRequest: outcome.pullRequest, alreadyProposed: outcome.status === 'already_proposed' } } };
   } catch (error) {
+    if (error instanceof ProposalStoppedError) return { ...result, data: withNotes(result.data, [`no pull request for lesson ${chosen.lessonId}: ${error.message}; nothing was pushed, and the next run tries again`]) };
     if (error instanceof LeftoverBranchError) return failed({ message: `${error.message}, so the proposal was declined. Delete it to propose the lesson again; first check it holds nothing you want to keep`, fix: `git -C ${shellQuote(repoPath)} push origin --delete ${error.branch}` });
     return failed({ message: `could not open the persona pull request: ${error instanceof Error ? (error.message.split('\n')[0] ?? '') : 'unknown error'}`, fix: `${CLI} improve propose   # read the dry-run report, fix the cause, then add --open-pr again` });
   }
@@ -462,7 +475,7 @@ export function formatImprove(data: ImproveData): string {
     lines.push('Lessons whose runs were held more often than helped (lessons are not in factory.json; read or reset them in the lesson store):');
     lines.push(...proposal.lessons.map((lesson) => `  lesson ${lesson.id} (${lesson.category}): ${lesson.status}, helped ${lesson.helped}, missed ${lesson.missed}`));
   }
-  if (data.personaProposals !== undefined) lines.push(...formatPersonaProposals(data.personaProposals));
+  if (data.personaProposals !== undefined) lines.push(...formatPersonaProposals(data.personaProposals, data.personaPullRequest !== undefined));
   if (data.modelClassification !== undefined) lines.push(...formatModelClassification(data.modelClassification, data.modelLabelsCounted === true));
   if (data.personaPullRequest !== undefined) lines.push(data.personaPullRequest.alreadyProposed ? `Already proposed: lesson ${data.personaPullRequest.lessonId} is waiting for review in ${pullRequestName(data.personaPullRequest.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.personaPullRequest.pullRequest)} for lesson ${data.personaPullRequest.lessonId}`);
   if (data.pullRequest !== undefined) lines.push(data.alreadyProposed === true ? `Already proposed: this change is waiting for review in ${pullRequestName(data.pullRequest)}. Nothing was pushed.` : `Opened ${pullRequestName(data.pullRequest)}`);
@@ -474,8 +487,8 @@ export function formatImprove(data: ImproveData): string {
 export const DRAFT_WORDING = 'draft wording, awaiting approval';
 
 /** Only factory-made values: lesson ids and the table's fixed line, fault codes with their fixed meaning, paths, dates, counts and evidence ids; never run text. */
-function formatPersonaProposals(proposals: readonly PersonaProposal[]): string[] {
-  const lines = ['Lessons for the agents\' instructions (IMPROVE_PROPOSE_TARGETS=personas; a dry run: no file is written and no pull request is opened):'];
+function formatPersonaProposals(proposals: readonly PersonaProposal[], prOpened: boolean): string[] {
+  const lines = [`Lessons for the agents' instructions (IMPROVE_PROPOSE_TARGETS=personas; ${prOpened ? 'one pull request was asked for, named below; no other file is written' : 'a dry run: no file is written and no pull request is opened'}):`];
   if (proposals.length === 0) lines.push(`  none: no cause with a lesson in the fixed table repeated on ${MIN_REPEATS} or more tickets`);
   for (const item of proposals) {
     lines.push(`  ${item.lessonId} for the ${item.persona} persona, for ${item.code}. What it means: ${item.meaning}`);

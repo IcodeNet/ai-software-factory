@@ -4,9 +4,11 @@ import path from 'node:path';
 import { defaultPersonasDir } from '../../personas/loader';
 import type { FailedJob } from '../evidence';
 
-/** A folder standing in for a repository: factory.json and a copy of the shipped personas. */
+/** A folder standing in for a repository: `.git`, factory.json and a copy of the shipped personas. */
 export function makeMockPersonaRepo(): { repo: string; personasDir: string; definitionFile: string } {
   const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'persona-dry-run-')));
+  // A `.git` folder, so the named-checkout check finds this folder as the repository.
+  fs.mkdirSync(path.join(repo, '.git'));
   const personasDir = path.join(repo, 'personas');
   fs.cpSync(defaultPersonasDir(), personasDir, { recursive: true });
   const definitionFile = path.join(repo, 'factory.json');

@@ -71,11 +71,13 @@ COPY --from=builder --chown=node:node /app/scripts ./scripts
 COPY --from=builder --chown=node:node /app/src ./src
 COPY --from=builder --chown=node:node /app/tsconfig.json ./tsconfig.json
 # Files the gateway reads at runtime when the matching setting points at them: PERSONAS_DIR=./personas,
-# TICKET_TEMPLATE_DIR=./templates, and the sample risk taxonomy and price list. Golden tickets are dev-only.
+# TICKET_TEMPLATE_DIR=./templates, and the sample risk taxonomy and price list. The golden tickets are read before a
+# persona pull request is pushed (ADR 0147, step 4).
 COPY --chown=node:node personas ./personas
 COPY --chown=node:node templates ./templates
 COPY --chown=node:node examples/risk ./examples/risk
 COPY --chown=node:node examples/cost ./examples/cost
+COPY --chown=node:node examples/golden ./examples/golden
 
 RUN mkdir -p /data /repos && chown node:node /data /repos
 VOLUME ["/data"]

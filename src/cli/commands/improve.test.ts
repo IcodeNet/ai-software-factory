@@ -786,3 +786,48 @@ describe('gatewayPersonaDirs', () => {
     expect(gatewayPersonaDirs(context, {}, undefined)).toEqual({});
   });
 });
+
+describe('improveProposeCommand persona pull request guards (review of #161)', () => {
+  const sameGolden = () => Promise.resolve(['gold-1: same']);
+  const env = { IMPROVE_PROPOSE_TARGETS: 'personas', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' };
+  const coderFake = (repo: string) => makeMockProposalVcs({ relativeFile: 'personas/coder.md', baseFile: fs.readFileSync(path.join(repo, 'personas', 'coder.md'), 'utf8'), baseDir: repo });
+
+  it('should open no persona pull request when the definition is reached through a link into the repository', async () => {
+    const context = contextWithPersonaRuns(env);
+    const linked = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'acme-link-')), 'checkout');
+    fs.symlinkSync(context.cwd, linked);
+    const fake = coderFake(context.cwd);
+    const result = await improveProposeCommand({ ...context, cwd: linked }, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden }));
+
+    expect({ problem: result.problems.at(-1)?.message.endsWith('so no persona pull request was opened'), calls: fake.calls }).toEqual({ problem: true, calls: [] });
+  });
+
+  it('should refuse when the base fetched for the pull request shows the lesson was taken out since the dry run', async () => {
+    const context = contextWithPersonaRuns(env);
+    const fake = coderFake(context.cwd);
+    const git = { ...personaGit(context.cwd), triedBefore: (repo: string) => Promise.resolve(repo !== context.cwd) };
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: git, personaGolden: sameGolden }));
+
+    expect({ problem: result.problems[0]?.message, pushed: fake.calls.some((call) => call.startsWith('push')) }).toEqual({ problem: 'could not open the persona pull request: refused: lesson review-rejected-1 was in personas/coder.md on the base branch before and was taken out, so it is not proposed again', pushed: false });
+  });
+
+  it('should push nothing and say so when a ticket starts while the pull request is being made', async () => {
+    const context = contextWithPersonaRuns(env);
+    const fake = coderFake(context.cwd);
+    const answers = [true, false];
+    const result = await improveProposeCommand(context, { openPr: true, stillIdle: () => answers.shift() ?? false }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden }));
+
+    expect({ pushed: fake.calls.some((call) => call.startsWith('push')), note: result.data.notes.at(-1) }).toEqual({ pushed: false, note: 'no pull request for lesson review-rejected-1: stopped before the push: a ticket or scan started, or the gateway is shutting down; nothing was pushed, and the next run tries again' });
+  });
+
+  it('should say the factory.json note is about that file only, and name the opened pull request in the persona heading', async () => {
+    const context = contextWithPersonaRuns(env);
+    const fake = coderFake(context.cwd);
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden }));
+
+    expect({ notes: result.notes?.map((note) => note.message), heading: formatText(result).split('\n').find((line) => line.startsWith("Lessons for the agents' instructions")) }).toEqual({
+      notes: ['no change to factory.json to propose, so no pull request was opened for it'],
+      heading: "Lessons for the agents' instructions (IMPROVE_PROPOSE_TARGETS=personas; one pull request was asked for, named below; no other file is written):",
+    });
+  });
+});

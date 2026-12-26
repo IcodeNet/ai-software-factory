@@ -12,7 +12,8 @@ const withoutPaths = (text: string) => text.replace(/(?:[A-Za-z]:)?[\\/][^\s:'",
  * line helps.
  */
 export async function goldenOutcomes(folders: PersonaFolders, dir: string = GOLDEN_DIR): Promise<string[]> {
-  const settings = { PERSONAS_DIR: folders.defaultsDir, ...(folders.projectDir === undefined ? {} : { PERSONAS_PROJECT_DIR: folders.projectDir }) };
+  // Silent for this replay only: its log lines would land on stdout and break `improve propose --json`; `factory bench` keeps its own level.
+  const settings = { LOG_LEVEL: 'silent', PERSONAS_DIR: folders.defaultsDir, ...(folders.projectDir === undefined ? {} : { PERSONAS_PROJECT_DIR: folders.projectDir }) };
   const lines: string[] = [];
   for (const file of readGoldenDir(dir)) {
     if ('problems' in file) {

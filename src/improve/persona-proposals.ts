@@ -182,6 +182,17 @@ export async function personaDryRun(input: PersonaDryRunInput, git: PersonaGit):
 }
 
 /**
+ * The withdrawal and cool-down rules again, asked of the base as the pull request will see it (the proposal's worktree,
+ * just fetched), so a lesson a person took out since the last fetch is not put back. A reason, or undefined when clear.
+ */
+export async function publishHistoryProblem(git: Pick<PersonaGit, 'landedAt' | 'triedBefore'>, worktree: string, relativeFile: string, lessonId: string, now: Date): Promise<string | undefined> {
+  if (await git.triedBefore(worktree, relativeFile, lessonId)) return `lesson ${lessonId} was in ${relativeFile} on the base branch before and was taken out, so it is not proposed again`;
+  const landed = await git.landedAt(worktree, relativeFile);
+  if (landed !== undefined && now.getTime() - Date.parse(landed) < PROPOSAL_COOLDOWN_DAYS * DAY_MS) return `${relativeFile} last changed on the base branch at ${landed}; no new proposal for it until ${PROPOSAL_COOLDOWN_DAYS} days after that`;
+  return undefined;
+}
+
+/**
  * The dry run's git questions, asked with plain read commands against `baseRef` (such as `origin/main`, as last
  * fetched; the dry run never fetches). `findOpen` asks the code host, when one is set, whether a branch has an open
  * pull request; without it a branch on the remote is reported as waiting or declined.

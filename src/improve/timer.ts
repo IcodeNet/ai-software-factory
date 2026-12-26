@@ -123,6 +123,21 @@ function personaNotice(opened: { lessonId: string; pullRequest: string }): Notif
 export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveTimerDeps): { tick: () => Promise<void>; idle: () => Promise<void>; halt: () => void } {
   let running: Promise<void> | undefined;
   let lastAnnounced: string | undefined;
+  /**
+   * Persona notices not delivered yet, by pull request. A later run finds that pull request already proposed and would
+   * not announce it, so a notice is kept until the notify adapter takes it. Kept in the process only (ADR 0147, step 4).
+   */
+  const pendingPersona = new Map<string, Notification>();
+  const sendPending = async (): Promise<void> => {
+    for (const [pullRequest, pending] of pendingPersona) {
+      try {
+        if ((await deps.notify.send(pending)).delivered) pendingPersona.delete(pullRequest);
+        else deps.logger.warn({ pullRequest }, 'timed improvement persona notice not delivered; kept to send again at the next tick');
+      } catch (error) {
+        deps.logger.warn({ pullRequest, reason: error instanceof Error ? error.message : 'unknown' }, 'timed improvement persona notice not sent; kept to send again at the next tick');
+      }
+    }
+  };
   let halted = false;
   // A model step before the pull request can outlast the shutdown wait, so a stopping gateway opens no worktree after it.
   const stillIdle = (): boolean => {
@@ -131,6 +146,7 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
     return false;
   };
   const runOnce = async (): Promise<void> => {
+    await sendPending();
     if (settings.openPr && !queueIsIdle(deps)) return;
     const result = await deps.run(settings.openPr, stillIdle);
     if (result.skipped === 'busy') {
@@ -150,13 +166,13 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
       ...(data.pullRequest === undefined ? {} : { pullRequest: data.pullRequest, alreadyProposed: data.alreadyProposed === true }),
       ...(data.personaPullRequest === undefined ? {} : { personaPullRequest: data.personaPullRequest }),
     };
+    // Each pull request is announced on its own: a problem on one path never silences a pull request the other opened.
+    if (data.personaPullRequest !== undefined && !data.personaPullRequest.alreadyProposed) pendingPersona.set(data.personaPullRequest.pullRequest, personaNotice(data.personaPullRequest));
+    await sendPending();
     if (result.problems.length > 0) {
       deps.logger.warn({ ...summary, problems: result.problems.map((problem) => problem.message) }, 'timed improvement report found problems');
-      return;
-    }
-    deps.logger.info(summary, 'timed improvement report ran');
-    // A persona pull request is announced once, when it opens; the next run finds it already proposed (ADR 0147, step 4).
-    if (data.personaPullRequest !== undefined && !data.personaPullRequest.alreadyProposed) await deps.notify.send(personaNotice(data.personaPullRequest));
+      if (data.pullRequest === undefined || data.alreadyProposed === true) return;
+    } else deps.logger.info(summary, 'timed improvement report ran');
     const key = proposalKey(data);
     if (key === '') lastAnnounced = undefined;
     if (key === '' || key === lastAnnounced || data.alreadyProposed === true) return;

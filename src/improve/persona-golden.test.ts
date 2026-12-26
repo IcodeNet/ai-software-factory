@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,5 +35,13 @@ describe('goldenOutcomes', () => {
     fs.rmSync(path.join(dir, 'fixer.md'));
 
     expect(JSON.stringify(await goldenOutcomes({ defaultsDir: dir })) === JSON.stringify(before)).toBe(false);
+  }, 120_000);
+
+  it('should print nothing on stdout when LOG_LEVEL is info, so --json stays valid', () => {
+    const root = path.join(__dirname, '..', '..');
+    const code = `import { goldenOutcomes } from ${JSON.stringify(path.join(__dirname, 'persona-golden.ts'))}; goldenOutcomes({ defaultsDir: ${JSON.stringify(defaultPersonasDir())} }).then(() => undefined);`;
+    const stdout = execFileSync(path.join(root, 'node_modules', '.bin', 'tsx'), ['-e', code], { cwd: root, env: { ...process.env, LOG_LEVEL: 'info' }, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+
+    expect(stdout).toBe('');
   }, 120_000);
 });

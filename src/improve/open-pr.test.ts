@@ -1,11 +1,14 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { loadConfig } from '../config/env';
+import { runCommand } from '../lib/run-command';
 import { defaultPersonasDir } from '../personas/loader';
 import { makeMockProposalVcs } from './__mocks__/makeMockProposalVcs.mock';
-import { openProposalPr, proposalBranch, type PersonaProposalInput } from './open-pr';
+import { gitProposalVcs, openProposalPr, ProposalStoppedError, proposalBranch, type PersonaProposalInput } from './open-pr';
 import type { Proposal } from './propose';
 
 const proposal: Proposal = { repeated: [], rare: [], lessons: [], problems: [], localAdvice: [], changes: [{ field: 'agents.timeoutMs', label: 'agent time limit', plain: '15 minutes to 30 minutes', from: 900000, to: 1800000, cause: 'AGENT_TIMED_OUT', why: 'more time' }] };
@@ -159,5 +162,52 @@ describe('openProposalPr for a persona lesson (ADR 0147, step 4)', () => {
     const fake = makeMockProposalVcs({ relativeFile: 'personas/coder.md', baseFile: coder, remoteBranch: true });
 
     await expect(openProposalPr(personaInput(), fake.vcs)).rejects.toThrow(`branch ${PERSONA_BRANCH} is already on the remote with no open pull request`);
+  });
+
+  it('should stop before the push and remove the worktree when the last check says a ticket started', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'personas/coder.md', baseFile: coder, baseDir: shipped() });
+
+    await expect(openProposalPr(personaInput({ beforePush: () => false }), fake.vcs)).rejects.toBeInstanceOf(ProposalStoppedError);
+    expect(fake.calls).toEqual([`find ${PERSONA_BRANCH}`, `create ${PERSONA_BRANCH}`, 'commit Factory improvement: lesson review-rejected-1 for the coder persona', 'remove', `delete ${PERSONA_BRANCH}`]);
+  });
+
+  it('should refuse before any push when the freshly fetched base shows the lesson was taken out', async () => {
+    const fake = makeMockProposalVcs({ relativeFile: 'personas/coder.md', baseFile: coder, baseDir: shipped() });
+
+    await expect(openProposalPr(personaInput({ historyProblem: () => Promise.resolve('lesson review-rejected-1 was in personas/coder.md on the base branch before and was taken out, so it is not proposed again') }), fake.vcs)).rejects.toThrow('refused: lesson review-rejected-1 was in personas/coder.md on the base branch before and was taken out');
+    expect(fake.calls.some((call) => call.startsWith('push'))).toBe(false);
+  });
+});
+
+describe('gitProposalVcs with real git', () => {
+  it('should push the commit from a local branch of its own run and remove that branch', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'proposal-vcs-')));
+    const env = { ...process.env, GIT_AUTHOR_NAME: 'Acme Bot', GIT_AUTHOR_EMAIL: 'bot@example.com', GIT_COMMITTER_NAME: 'Acme Bot', GIT_COMMITTER_EMAIL: 'bot@example.com' };
+    const git = (args: string[], cwd: string) => execFileSync('git', args, { cwd, env, stdio: 'pipe' }).toString();
+    const origin = path.join(root, 'origin.git');
+    const work = path.join(root, 'work');
+    git(['init', '--bare', '-b', 'main', origin], root);
+    git(['clone', origin, work], root);
+    fs.writeFileSync(path.join(work, 'factory.json'), BASE);
+    git(['add', '.'], work);
+    git(['commit', '-m', 'base'], work);
+    git(['push', 'origin', 'main'], work);
+    const config = loadConfig({ WEBHOOK_SECRET: 'test-not-a-real-webhook-value', VCS_PROVIDER: 'github', REPO_PATH: work, COMMIT_AUTHOR_NAME: 'Acme Bot', COMMIT_AUTHOR_EMAIL: 'bot@example.com' });
+    const vcs = gitProposalVcs(config, 'github', work, runCommand);
+    const worktree = path.join(root, 'proposal');
+    await vcs.create(worktree, 'factory-improve/persona-coder/review-rejected-1');
+    const localBranch = git(['rev-parse', '--abbrev-ref', 'HEAD'], worktree).trim();
+    fs.writeFileSync(path.join(worktree, 'factory.json'), `${BASE}\n`);
+    await vcs.commit(worktree, 'Factory improvement');
+    await vcs.push(worktree, 'factory-improve/persona-coder/review-rejected-1');
+    await vcs.remove(worktree);
+    await vcs.deleteLocalBranch('factory-improve/persona-coder/review-rejected-1');
+
+    expect({
+      local: /^factory-improve\/persona-coder\/review-rejected-1-run-[0-9a-f]{8}$/.test(localBranch),
+      remote: git(['ls-remote', '--heads', 'origin', 'refs/heads/factory-improve/*'], work).trim().split('\t')[1],
+      leftLocal: git(['branch', '--list', 'factory-improve/*'], work).trim(),
+    }).toEqual({ local: true, remote: 'refs/heads/factory-improve/persona-coder/review-rejected-1', leftLocal: '' });
+    fs.rmSync(root, { recursive: true, force: true });
   });
 });

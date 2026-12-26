@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +34,9 @@ export interface ProposalVcs {
 
 /** `provider` is the code host from VCS_PROVIDER; the caller refuses `none`, which cannot open a pull request. */
 export function gitProposalVcs(config: Config, provider: CodeHost, repoPath: string, runner: CommandRunner): ProposalVcs {
+  // A local branch of this run's own, so two runs that overlap (typed and timed) never share one and push each other's commit; the remote name is unchanged.
+  const runId = randomBytes(4).toString('hex');
+  const local = (branch: string) => `${branch}-run-${runId}`;
   const settings = { repoPath, baseBranch: config.BASE_BRANCH, provider, token: config.VCS_TOKEN, author: { name: config.COMMIT_AUTHOR_NAME, email: config.COMMIT_AUTHOR_EMAIL } };
   const workspace = new GitWorkspace(settings, runner);
   const host = { provider, baseBranch: config.BASE_BRANCH, timeoutMs: 120_000, token: config.VCS_TOKEN, orgUrl: config.VCS_ORG_URL, project: config.VCS_PROJECT, repository: config.VCS_REPOSITORY };
@@ -43,19 +46,19 @@ export function gitProposalVcs(config: Config, provider: CodeHost, repoPath: str
   return {
     findOpenPullRequest: (branch) => finder({ workspacePath: repoPath, branchName: branch }),
     remoteBranchExists: async (branch) => (await git(['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], repoPath)).stdout.trim() !== '',
-    create: (worktree, branch) => workspace.create(worktree, branch),
+    create: (worktree, branch) => workspace.create(worktree, local(branch)),
     changedFiles: async (worktree) => {
       const status = await git(['status', '--porcelain', '--untracked-files=all'], worktree);
       return status.stdout.split('\n').filter((line) => line.trim() !== '').map((line) => line.slice(3));
     },
     commit: (worktree, message) => workspace.commitAll(worktree, message),
     push: async (worktree, branch) => {
-      await git(['push', 'origin', `${branch}:refs/heads/${branch}`], worktree);
+      await git(['push', 'origin', `${local(branch)}:refs/heads/${branch}`], worktree);
     },
     openPullRequest: opener,
     remove: (worktree) => workspace.remove(worktree),
     deleteLocalBranch: async (branch) => {
-      await git(['branch', '-D', branch], repoPath);
+      await git(['branch', '-D', local(branch)], repoPath);
     },
   };
 }
@@ -71,6 +74,14 @@ export class LeftoverBranchError extends Error {
   constructor(readonly branch: string) {
     super(`branch ${branch} is already on the remote with no open pull request (a closed proposal?), and the factory never overwrites it`);
     this.name = 'LeftoverBranchError';
+  }
+}
+
+/** The caller's last check before the push said no (a ticket or scan started, or the gateway is stopping); nothing was pushed. */
+export class ProposalStoppedError extends Error {
+  constructor() {
+    super('stopped before the push: a ticket or scan started, or the gateway is shutting down');
+    this.name = 'ProposalStoppedError';
   }
 }
 
@@ -103,6 +114,10 @@ export interface PersonaProposalInput {
   foldersIn: (worktree: string) => PersonaFolders;
   /** The golden replay's outcomes, one line per ticket, against the given folders; compared before and after the change. */
   goldenOutcomes: (folders: PersonaFolders) => Promise<string[]>;
+  /** The withdrawal and cool-down checks asked again of the worktree, which holds the base branch as just fetched; a reason refuses. */
+  historyProblem?: (worktree: string) => Promise<string | undefined>;
+  /** Asked just before the push; false stops the run with ProposalStoppedError and nothing is pushed. */
+  beforePush?: () => boolean;
   title: string;
   body: string;
 }
@@ -127,6 +142,7 @@ export async function openProposalPr(input: DefinitionProposalInput | PersonaPro
     const changed = await vcs.changedFiles(worktree);
     if (changed.some((name) => name !== input.relativeFile)) throw new Error(`refused: the change touches files other than ${input.relativeFile}: ${changed.join(', ')}`);
     if (!(await vcs.commit(worktree, input.title))) throw new Error(`${input.relativeFile} on the base branch already has ${input.kind === 'persona' ? 'this lesson' : 'these values'}; nothing to propose`);
+    if (input.kind === 'persona' && input.beforePush?.() === false) throw new ProposalStoppedError();
     await vcs.push(worktree, branch);
     return { status: 'opened', pullRequest: await vcs.openPullRequest({ workspacePath: worktree, branchName: branch, title: input.title, body: input.body }) };
   } finally {
@@ -162,6 +178,8 @@ async function applyLesson(worktree: string, input: PersonaProposalInput): Promi
   const bytes = fs.readFileSync(file);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   if (sha256 !== input.baseSha256) throw new Error(`${input.relativeFile} on the base branch is not the file this proposal was built on (SHA-256 ${sha256}, not ${input.baseSha256}); run the report again`);
+  const history = await input.historyProblem?.(worktree);
+  if (history !== undefined) throw new Error(`refused: ${history}`);
   const folders = input.foldersIn(worktree);
   const fallback = path.join(folders.defaultsDir, path.basename(input.relativeFile));
   const isProjectCopy = folders.projectDir !== undefined && path.resolve(path.dirname(file)) === path.resolve(folders.projectDir);
