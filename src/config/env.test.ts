@@ -415,6 +415,18 @@ describe('loadConfig intake durability settings', () => {
     expect(() => loadConfig({ ...BASE, IMPROVE_CLASSIFY_OPEN_PR: 'maybe' })).toThrow(/IMPROVE_CLASSIFY_OPEN_PR/);
   });
 
+  it('should propose no persona or workflow changes when IMPROVE_PROPOSE_TARGETS is unset', () => {
+    expect(loadConfig(BASE).IMPROVE_PROPOSE_TARGETS).toEqual([]);
+  });
+
+  it('should read both targets when IMPROVE_PROPOSE_TARGETS is personas,workflows', () => {
+    expect(loadConfig({ ...BASE, IMPROVE_PROPOSE_TARGETS: 'personas, workflows' }).IMPROVE_PROPOSE_TARGETS).toEqual(['personas', 'workflows']);
+  });
+
+  it('should reject IMPROVE_PROPOSE_TARGETS when it names an unknown target', () => {
+    expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_TARGETS: 'personas,gates' })).toThrow(/IMPROVE_PROPOSE_TARGETS/);
+  });
+
   it('should refuse IMPROVE_PROPOSE_OPEN_PR when the timer is on and VCS_PROVIDER is none', () => {
     expect(() => loadConfig({ ...BASE, IMPROVE_PROPOSE_HOURS: '24', IMPROVE_PROPOSE_OPEN_PR: 'true', VCS_PROVIDER: 'none' })).toThrow(/VCS_PROVIDER must name a code host when IMPROVE_PROPOSE_OPEN_PR=true/);
   });

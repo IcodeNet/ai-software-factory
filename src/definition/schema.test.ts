@@ -11,6 +11,10 @@ describe('factoryDefinitionSchema', () => {
     expect(factoryDefinitionSchema.safeParse({ schemaVersion: 1, name: 'acme-widgets' }).success).toBe(true);
   });
 
+  it('should reject improvement targets when the definition tries to set them', () => {
+    expect(issuePaths({ schemaVersion: 1, name: 'acme-widgets', automations: { improveProposeTargets: ['personas'] } })).toEqual(['automations']);
+  });
+
   it('should reject the file when schemaVersion is not 1', () => {
     expect(issuePaths({ schemaVersion: 2, name: 'acme-widgets' })).toEqual(['schemaVersion']);
   });

@@ -277,6 +277,9 @@ const scanSchema = {
   SELF_IMPROVE_MODE: z.enum(SELF_IMPROVE_MODES).default('draft'),
 };
 
+/** What the improvement report may change besides the factory.json rule table: persona lesson lines and workflow fields (ADR 0147). */
+export const IMPROVE_PROPOSE_TARGET_IDS = ['personas', 'workflows'] as const;
+
 /** The improvement report (`improve propose`) on a gateway timer (ADR 0135, Amendment 1). Off unless the hours are above 0. */
 const improveTimerSchema = {
   /** Hours between runs of the report inside the gateway; 0 is off. Capped at a week. */
@@ -287,6 +290,8 @@ const improveTimerSchema = {
   IMPROVE_CLASSIFY_MAX_RUNS: z.coerce.number().int().min(0).max(50).default(0),
   /** `true` lets the model's labels count towards a proposed change for a code with a rule, so a pull request may follow (ADR 0135, Amendment 4). */
   IMPROVE_CLASSIFY_OPEN_PR: optionalText.pipe(z.stringbool().optional()).transform((value) => value ?? false),
+  /** Extra targets the report may propose changes to, beyond the factory.json rule table; empty is today's behaviour. Read by nothing yet (ADR 0147, build step 1). */
+  IMPROVE_PROPOSE_TARGETS: csv('').pipe(z.array(z.enum(IMPROVE_PROPOSE_TARGET_IDS))),
 };
 
 /** Agent idle limit and the heal loop's no-progress stop. Kept apart so other helpers can add blocks beside it. */
