@@ -65,6 +65,15 @@ By default the model's labels are only suggestions. You can let them count as ev
 
 Set `IMPROVE_CLASSIFY_OPEN_PR=false` (the default) to turn it off. The report is then exactly as it was before.
 
+## Agents' instructions and workflows (planned, not working yet)
+
+A later version will let the report also propose two more kinds of change, each as a pull request a person reviews:
+
+- **`personas`**: one fixed lesson line, written and reviewed in advance, added to an agent's written instructions (a persona file in `personas/`) when one cause keeps repeating. No text from a failed run is ever copied in.
+- **`workflows`**: a field in the `workflows` section of `factory.json`, and only a change that adds care, such as giving a person longer to answer the plan gate.
+
+You pick them with `IMPROVE_PROPOSE_TARGETS`, for example `IMPROVE_PROPOSE_TARGETS=personas`. Empty (the default) keeps the report exactly as it is today. **Today the setting does nothing**: the gateway checks its value (an unknown name, such as `gates`, stops it at start), but nothing reads it until the later build steps of ADR 0147 land. `factory.json` cannot set it, so a file the report may change can never widen what the report may change.
+
 ## What happens, step by step
 
 1. The command opens the gateway's database file (`SQLITE_DB_PATH`) read-only and reads the failed and held runs from the window, and the lessons whose runs were held more often than they helped. When the gateway is stopped and the database is in WAL mode (SQLite's write-ahead log, the gateway's default), it reads a temporary copy, so the only files SQLite may add next to the database (`-wal` and `-shm`) are ones the running gateway has anyway.
@@ -100,6 +109,7 @@ Set `IMPROVE_CLASSIFY_OPEN_PR=false` (the default) to turn it off. The report is
 | `IMPROVE_PROPOSE_OPEN_PR` | `false` | With the timer on, open the pull request instead of only sending a notice. Needs `VCS_PROVIDER`. |
 | `IMPROVE_CLASSIFY_MAX_RUNS` | `0` (off) | The most runs with no known cause (`UNCLASSIFIED`) one report sends to the low-tier model to sort, up to 50. Its labels are suggestions unless `IMPROVE_CLASSIFY_OPEN_PR` is on. |
 | `IMPROVE_CLASSIFY_OPEN_PR` | `false` | Let the model's labels count towards a change, only for a cause with a fix (today AGENT_TIMED_OUT) on 3 or more tickets, so a pull request may open. Marked lines show which runs the model sorted. |
+| `IMPROVE_PROPOSE_TARGETS` | (blank, off) | Extra things the report may propose changes to: `personas`, `workflows`, or both, comma-separated. Does nothing yet (ADR 0147). |
 | `NOTIFY_ADAPTER` | `file` | Where the timer's notice goes: `file` (under `NOTIFY_DIR`) or `stdout`. |
 
-Technical record: ADR 0135, linked as [`../decisions/0135-improvement-proposals-against-the-definition.md`](../decisions/0135-improvement-proposals-against-the-definition.md).
+Technical record: ADR 0135, linked as [`../decisions/0135-improvement-proposals-against-the-definition.md`](../decisions/0135-improvement-proposals-against-the-definition.md). The planned persona and workflow proposals: ADR 0147, linked as [`../decisions/0147-improvement-proposals-for-personas-and-workflows.md`](../decisions/0147-improvement-proposals-for-personas-and-workflows.md).

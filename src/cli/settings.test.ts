@@ -10,7 +10,7 @@ describe('listSettings', () => {
   });
 
   it('should report every setting when read from the current schema', () => {
-    expect(listSettings()).toHaveLength(151);
+    expect(listSettings()).toHaveLength(152);
   });
 
   it('should mark WEBHOOK_SECRET required and secret when the schema has no default for it', () => {
