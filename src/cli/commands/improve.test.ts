@@ -1002,10 +1002,11 @@ describe('improveProposeCommand rule W1 (ADR 0147, step 5b)', () => {
       opened: result.data.workflowPullRequest?.rule,
       pushed: fake.calls.filter((call) => call.startsWith('push')),
       written: fake.written()?.includes('"enabled": true'),
-      means: body.includes('**Every new ticket from the webhook will wait for a person to approve its plan.**'),
+      means: body.includes("**Every new ticket sent to the gateway's ticket webhook (the `/webhooks/jira-or-ado` route) will wait for a person to approve its plan.** Tickets from chat intake and other routed sources (`POST /sources/:id`), scan tickets, defect fixes, pull-request feedback runs and resumed runs do not plan (ADR 0130)."),
       lesson: body.includes('lesson `review-rejected-1` is in the agent\'s instructions, and the failure kept repeating after it took effect'),
       leaked: body.includes('ignore the rules') || body.includes('review off'),
-    }).toEqual({ opened: 'W1', pushed: ['push factory-improve/workflow-w1-plan-on'], written: true, means: true, lesson: true, leaked: false });
+      tokenShown: [body, result.data.notes.join('\n'), formatText(result)].some((text) => text.includes('test-not-a-real-gate-token-value')),
+    }).toEqual({ opened: 'W1', pushed: ['push factory-improve/workflow-w1-plan-on'], written: true, means: true, lesson: true, leaked: false, tokenShown: false });
   });
 
   it('should open nothing from a typed run, because the plan stage needs settings only the gateway has', async () => {
@@ -1051,5 +1052,29 @@ describe('improveProposeCommand rule W1 on the fetched base (review of #164)', (
     const result = await improveProposeCommand(context, { openPr: false }, deps({ personaGit: makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00.000Z' }) }));
 
     expect(formatText(result).split('\n').find((line) => line.startsWith('    runs count from'))).toBe('    runs count from 2026-12-01T00:00:00.000Z (the latest of four: when the gateway first loaded factory.json as it is now, when it last landed on the base branch, when the gateway first loaded lesson review-rejected-1, and when personas/coder.md last landed): 3 tickets');
+  });
+});
+
+describe('improveProposeCommand earlier changes (ADR 0147, step 6)', () => {
+  it('should list the lesson in effect with its cause before and after, and no run text', async () => {
+    const context = contextWithRejectionsAfterLesson();
+    const result = await improveProposeCommand(context, { openPr: false }, deps({ personaGit: makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00.000Z' }) }));
+    const lines = formatText(result).split('\n');
+    const start = lines.findIndex((line) => line.startsWith('Earlier changes in effect'));
+
+    expect({ lines: lines.slice(start, start + 2), leaked: formatText(result).includes('ignore the rules') }).toEqual({
+      lines: [
+        'Earlier changes in effect (how often their causes came back before and after each took effect; small counts prove little, and other changes land too, so a drop is not proof that a change helped):',
+        '  lesson review-rejected-1 in the coder persona, for REVIEW_REJECTED: in effect since 2026-12-01T00:00:00.000Z. Before: 0 tickets in the 30 days before. After: 3 tickets in the 14 days since.',
+      ],
+      leaked: false,
+    });
+  });
+
+  it('should add no earlier changes when IMPROVE_PROPOSE_TARGETS is blank', async () => {
+    const context = contextWithRejectionsAfterLesson({ IMPROVE_PROPOSE_TARGETS: '' });
+    const result = await improveProposeCommand(context, { openPr: false }, deps({ personaGit: noGit() }));
+
+    expect('earlierChanges' in result.data).toBe(false);
   });
 });

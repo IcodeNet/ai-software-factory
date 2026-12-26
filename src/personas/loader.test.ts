@@ -1,6 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { defaultPersonasDir, loadPersonas, parsePersona, PersonaLoadError } from './loader';
+import { defaultPersonasDir, loadedPersonaFile, loadPersonas, parsePersona, PersonaLoadError } from './loader';
 
 const FIXTURES = path.join(__dirname, '__fixtures__');
 const DEFAULTS = defaultPersonasDir();
@@ -117,5 +119,36 @@ describe('parsePersona', () => {
 
   it('should reject the file when write-file has no allow glob', () => {
     expect(() => parsePersona(VALID.replace('[read-file]', '[write-file]').replace('["src/**"]', '[]'), 'helper.md')).toThrow('write-file needs at least one allow glob');
+  });
+});
+
+describe('loadedPersonaFile', () => {
+  const folders = () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loaded-persona-'));
+    fs.mkdirSync(path.join(root, 'defaults'));
+    fs.mkdirSync(path.join(root, 'project'));
+    fs.writeFileSync(path.join(root, 'defaults', 'coder.md'), 'default');
+    fs.writeFileSync(path.join(root, 'elsewhere.md'), 'elsewhere');
+    return root;
+  };
+
+  it('should give the default when the project copy is a link', () => {
+    const root = folders();
+    fs.symlinkSync(path.join(root, 'elsewhere.md'), path.join(root, 'project', 'coder.md'));
+
+    expect(loadedPersonaFile('coder', { defaultsDir: path.join(root, 'defaults'), projectDir: path.join(root, 'project') })).toBe(path.join(root, 'defaults', 'coder.md'));
+  });
+
+  it('should give the project file when the project copy is a regular file', () => {
+    const root = folders();
+    fs.writeFileSync(path.join(root, 'project', 'coder.md'), 'project');
+
+    expect(loadedPersonaFile('coder', { defaultsDir: path.join(root, 'defaults'), projectDir: path.join(root, 'project') })).toBe(path.join(root, 'project', 'coder.md'));
+  });
+
+  it('should give the default when the project folder does not exist', () => {
+    const root = folders();
+
+    expect(loadedPersonaFile('coder', { defaultsDir: path.join(root, 'defaults'), projectDir: path.join(root, 'no-such-folder') })).toBe(path.join(root, 'defaults', 'coder.md'));
   });
 });

@@ -78,6 +78,10 @@ Implementation status: built, and read from config. `PERSONAS_PROJECT_DIR` point
 
 Defaults ship with the gateway. A project can add a directory of persona files. A file with the same `id` replaces the default, but it may only **narrow** it: fewer tools, fewer allow globs, more deny globs. It may not add a tool, drop a default deny, raise the tier from low to high, change the output schema, or add a new id. At run time a path must pass both the default and the project policy. `PersonaRegistry.originOf(id)` says which one is in use, so a reviewer can see when a project changed a default.
 
+## Lessons the factory may add
+
+With `personas` in `IMPROVE_PROPOSE_TARGETS`, the improvement report may propose one fixed lesson line for a persona, as a pull request a person reviews ([ADR 0147](../decisions/0147-improvement-proposals-for-personas-and-workflows.md)). The line comes only from the reviewed table in `src/improve/persona-lessons.ts`, never from run text, and goes at the end of a `## Lessons from failures` section. The front matter (tools, file policy, tier, output schema) never changes, and the narrowing rule above is checked again on the result. The file changed is the one the loader uses: the project copy when it is a regular file (a link is skipped, as the loader skips it), else the default (`loadedPersonaFile` in `src/personas/loader.ts`). A lesson the owner has not approved (`approved: false`) gets no pull request.
+
 ## Open questions
 
 1. ~~What is the override directory path inside a project repo?~~ Any folder, set by `PERSONAS_PROJECT_DIR`.

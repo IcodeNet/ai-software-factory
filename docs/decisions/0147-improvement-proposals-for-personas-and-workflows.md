@@ -1,9 +1,9 @@
 # 0147. Improvement proposals for personas and workflows (ADR 0135 part 2b, the rest)
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-26
 
-This record was written as the design only (pull request #156). Built so far: step 1 (the setting, pull request #157), step 2 (the lesson table and the line builder, pull request #158), step 3a (the `instruction_loads` table and the activation rule, pull request #159), step 3b (the persona dry run in the report, pull request #160), step 4 (persona pull requests, pull request #161), step 5a (workflow rule W2, pull request #163), and step 5b (workflow rule W1, pull request #164). Step 6 is still to come; the build plan below lists it.
+This record was written as the design only (pull request #156). Built so far: step 1 (the setting, pull request #157), step 2 (the lesson table and the line builder, pull request #158), step 3a (the `instruction_loads` table and the activation rule, pull request #159), step 3b (the persona dry run in the report, pull request #160), step 4 (persona pull requests, pull request #161), step 5a (workflow rule W2, pull request #163), step 5b (workflow rule W1, pull request #164), and step 6 (the "Earlier changes" section and the docs, pull request #165). Every build step is built; what was not checked against a real run is listed under "Not yet verified".
 
 ## Context
 
@@ -106,7 +106,7 @@ One new setting, off by default: **`IMPROVE_PROPOSE_TARGETS`**, a comma list of 
 ### 6. Evaluation: did it help?
 
 - **Before and after in the report.** A new report section, "Earlier changes", lists each factory lesson found in an active persona file and each workflow field a rule can set. For each it gives the fault code it targets, and the number of tickets with that code per 30 days before and after the change became active (item 3), with both dates. Only factory-made values: codes, counts, dates. The section says plainly that a small count proves little and that a drop is not proof of cause, because other changes land too.
-- **An offline check before the push.** Before pushing a persona change, the factory runs the golden tickets in process (`replayGolden` in `src/bench/golden.ts`, the code behind `npm run replay:golden`) with `PERSONAS_DIR` and `PERSONAS_PROJECT_DIR` pointing at the worktree's folders. The outcomes before and after the change must be the same, ticket by ticket, or the factory refuses (`goldenOutcomes` in `src/improve/persona-golden.ts`; step 4 explains why it compares before with after, not with the golden files). As the Context says, the scripted runner ignores the persona text, so this proves the persona folder still loads and nothing else broke, not that the line helps. For a workflow change, the same run's table goes into the pull request body as information; whether the golden run takes the plan stage at all is **unverified** (no plan option was found in `src/bench/golden.ts`), and the build step must find out.
+- **An offline check before the push.** Before pushing a persona change, the factory runs the golden tickets in process (`replayGolden` in `src/bench/golden.ts`, the code behind `npm run replay:golden`) with `PERSONAS_DIR` and `PERSONAS_PROJECT_DIR` pointing at the worktree's folders. The outcomes before and after the change must be the same, ticket by ticket, or the factory refuses (`goldenOutcomes` in `src/improve/persona-golden.ts`; step 4 explains why it compares before with after, not with the golden files). As the Context says, the scripted runner ignores the persona text, so this proves the persona folder still loads and nothing else broke, not that the line helps. For a workflow change no replay runs (step 5a): the golden replay never opens a plan gate (no plan option is passed in `src/bench/golden.ts`), so it would show nothing.
 - **The reviewer's own judgement** stays the real check: is this fixed line right for this project?
 
 ### 7. Build plan
@@ -201,6 +201,10 @@ The review of this step (CodeRabbit on #164) added the fetched-base window check
 
 The tests are in `src/improve/workflow-proposals.test.ts` (W1 proposed after the lesson, the lesson missing, not yet active, runs counted only after it, the plan stage already on, no run text) and `src/cli/commands/improve.test.ts` (the pull request from the gateway timer with its body, a typed run opening nothing, a gateway with no token opening nothing, and the lesson missing from the fetched base). Not run against a real code host or a live gateway timer: **unverified**.
 
+**Step 6 is built.** With a target in `IMPROVE_PROPOSE_TARGETS`, the report adds the section "Earlier changes in effect" and the field `earlierChanges` in `--json` (`earlierChanges` in `src/improve/earlier-changes.ts`). A change is listed when the newest gateway start holds it: a lesson from the fixed table in a persona file (by its exact line), or a workflow value a rule may set in factory.json (`plan.enabled=true`, or a plan gate expiry). For each it gives the fault codes it targets, when it became active (`activationOf`), and the different tickets those codes hit, by the fixed rules only, in the 30 days before and in the time since (at most 30 days). For this the ledger is read again from 30 days before the oldest activation, at most a year back. The section says that small counts prove little and that a drop is not proof the change helped, because other changes land too. Only factory-made values. Without a target nothing is read and the report is as before.
+
+The reviewer's optional points from #164 are folded in: the settings texts name both W1 triggers (repeated rejected reviews, or repeated failed repairs, that an active lesson did not stop); the W1 body names the route that plans (`/webhooks/jira-or-ado`) and those that do not (tickets from chat intake and other routed sources through `POST /sources/:id`, scan tickets, defect fixes, pull-request feedback runs and resumed runs), checked against `src/gateway/index.ts`; `loadedPersonaFile` has its own loader tests; and the W1 test checks the gate token's value is in neither the body, the notes nor the report.
+
 **Settled during review** (of the pull request that added this record, 26 Dec 2026):
 
 - **Old `instruction_loads` rows are pruned** with the job ledger's retention (`JOB_LEDGER_RETENTION_DAYS`, by the existing purge timer), but the newest row for each target is always kept, so the activation of a change that has been in place a long time is never lost.
@@ -215,7 +219,7 @@ The tests are in `src/improve/workflow-proposals.test.ts` (W1 proposed after the
 | 3b (built, #160) | Persona proposals in the report (dry run only): target file resolution (project copy or default), the same-repository rule, rule-classified runs only, the cool-down from the first-parent `git log`, the activation rule from 3a, "declined" | a model label does not count; a lesson already present is not proposed; the report text holds no run text |
 | 4 (built, #161) | Persona pull requests through `openProposalPr` with the target kind, refusing any lesson whose `approved` flag is false: branch prefix lookup, base bytes check, `loadPersonas` on the worktree, the golden check | the base copy moved is refused before any push; a second open branch gives "already proposed"; no merge; worktree removed |
 | 5a (built, #163: W2) and 5b (built, #164: W1) | Workflow rules W2 then W1 (the owner said yes to W1, question 2 below), with the direction allow-list, deeper field paths and booleans in the base-value check, the startup check, "lesson first" | a change outside the allow-list or in the wrong direction is refused; W1 waits for the lesson to be active and counts only runs after it; a missing gate token gives advice only |
-| 6 | The "Earlier changes" section of the report; the guide `docs/guide/improvement-proposals.md`, `docs/architecture/personas.md` and this record moved to `accepted` | counts before and after a change; the docs tests |
+| 6 (built, #165) | The "Earlier changes" section of the report; the guide `docs/guide/improvement-proposals.md`, `docs/architecture/personas.md` and this record moved to `accepted` | counts before and after a change; the docs tests |
 
 ## Consequences
 
@@ -242,19 +246,26 @@ The tests are in `src/improve/workflow-proposals.test.ts` (W1 proposed after the
 3. **Cool-down length.** Default: 14 days per target, fixed in code.
 4. **The lesson wording.** `review-rejected-1` **approved by the owner on 26 Dec 2026 (16:55 Athens time)**, exactly as written. `verify-failing-1` and `no-progress-1` are waiting for the owner's answer and stay `approved: false`.
 
+## Not yet verified
+
+Everything above is covered by unit tests with fakes, plus real git in a few tests (a bare origin and a clone). Not checked against a real run:
+
+- **A real code host.** Opening, finding and naming pull requests (`gh` and `az`) for persona and workflow proposals was run only against a fake code host.
+- **A live gateway timer.** The timed path (`IMPROVE_PROPOSE_HOURS`, `IMPROVE_PROPOSE_OPEN_PR`, `fromGateway`, the notices and their retry) was run only with fake timers.
+- **A long-running gateway's `instruction_loads`.** The rows, their pruning and the activation rule were tested on SQLite files made by the tests, not on a gateway that restarted over weeks.
+- **Whether a lesson helps.** The golden replay proves only that the persona folders load; the "Earlier changes" counts are for a person to read, not proof.
+- **The gateway image.** The golden tickets are copied into it (step 4), and the `container` CI job builds it, but no persona proposal was run inside a container.
+
 ## Where it lives in code
 
-Nothing is built yet. The code this design changes or reads:
-
-- `src/improve/propose.ts`: `RULES`, `buildProposal`, `MIN_REPEATS`.
-- `src/improve/open-pr.ts`: `openProposalPr`, `proposalBranch`, the base-value check.
-- `src/improve/timer.ts`: the queue-idle guard and `stillIdle`.
-- `src/personas/loader.ts`: `loadPersonas`, `parsePersona`, `MAX_PERSONA_FILE_BYTES`.
-- `src/personas/policy.ts`: `narrowingViolations`.
-- `src/adapters/agent/persona-guard.ts`: `withPersonaPrompt`.
-- `src/definition/schema.ts`: the `workflows` section.
-- `src/definition/plan-section.ts`: `planStageStartupProblems`.
-- `src/fault/taxonomy.ts`: the fault codes and their fixed sentences.
-- `src/bench/golden.ts`: `replayGolden`.
-- `src/config/env.ts`: the `IMPROVE_*` settings.
-- `src/gateway/index.ts`: `wirePersonasAndHooks` and the start-up definition read, where `instruction_loads` rows would be written.
+- `src/config/env.ts`: `IMPROVE_PROPOSE_TARGETS` and `IMPROVE_PROPOSE_TARGET_IDS` (step 1).
+- `src/improve/persona-lessons.ts`: `PERSONA_LESSONS` with the `approved` flags, `addLesson`, `lessonIdsIn`, `checkPersonaFolders` (step 2).
+- `src/improve/instruction-loads.ts`: `SqliteInstructionLoadStore`, `instructionLoadRecorder`, `activationOf` (step 3a); recorded from `src/gateway/index.ts`.
+- `src/improve/persona-proposals.ts`: `personaDryRun`, `gitPersonaQuestions`, `publishHistoryProblem`, `PROPOSAL_COOLDOWN_DAYS` (step 3b).
+- `src/improve/open-pr.ts`: `openProposalPr` with the `persona` and `workflow` kinds, the per-run local branch, `ProposalStoppedError` and the clean-up warning (steps 4 and 5).
+- `src/improve/persona-golden.ts`: `goldenOutcomes` and `goldenSummary` (step 4).
+- `src/improve/workflow-proposals.ts`: `WORKFLOW_RULES` (W1, W2), `workflowChangeProblems` (the allow-list), `workflowDryRun`, `windowProblem`, `gateExpiryInEffect` (step 5).
+- `src/improve/earlier-changes.ts`: `earlierChanges` (step 6).
+- `src/personas/loader.ts`: `loadedPersonaFile`, `fileSha256Of`, `MAX_PERSONA_FILE_BYTES`.
+- `src/cli/commands/improve.ts`: the report sections, `gatewayPersonaDirs`, `publishPlace`, the persona and workflow pull requests and their bodies.
+- `src/improve/timer.ts`: the notices, kept until delivered, and the summary line.
