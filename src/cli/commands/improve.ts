@@ -13,7 +13,7 @@ import { gitProposalVcs, LeftoverBranchError, openProposalPr, ProposalStoppedErr
 import { goldenOutcomes, goldenSummary } from '../../improve/persona-golden';
 import { lessonIdsIn, PERSONA_LESSONS } from '../../improve/persona-lessons';
 import { gitPersonaQuestions, personaBranch, personaDryRun, PROPOSAL_COOLDOWN_DAYS, publishHistoryProblem, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
-import { currentGateExpiry, describeGateExpirySource, describeWorkflowChange, MAX_GATE_EXPIRY_HOURS, WORKFLOW_RULES, workflowBranch, workflowDryRun, type WorkflowProposal } from '../../improve/workflow-proposals';
+import { currentGateExpiry, describeGateExpirySource, describeWorkflowChange, MAX_GATE_EXPIRY_HOURS, windowProblem, WORKFLOW_RULES, workflowBranch, workflowDryRun, type WorkflowProposal } from '../../improve/workflow-proposals';
 import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
 import { createLogger } from '../../logging/logger';
@@ -272,7 +272,7 @@ export async function improveProposeCommand(context: CliContext, options: Improv
     // With persona or workflow targets the definition's "nothing to propose" is about its rule table only, so it says so.
     const scoped = { ...result, ...(result.notes === undefined ? {} : { notes: result.notes.map((note) => (note.message === NO_DEFINITION_CHANGE ? { ...note, message: 'no change to factory.json to propose, so no pull request was opened for it' } : note)) }) };
     const afterPersona = targets.personas ? await openPersonaPr(context, scoped, personaDirs, options, deps) : scoped;
-    return targets.workflows ? openWorkflowPr(context, afterPersona, local.GATE_EXPIRY_HOURS, options, deps) : afterPersona;
+    return targets.workflows ? openWorkflowPr(context, afterPersona, local.GATE_EXPIRY_HOURS, evidence.jobs, options, deps) : afterPersona;
   };
   if (early !== undefined) {
     const done = () => Promise.resolve(early);
@@ -364,7 +364,7 @@ async function publishPlace(context: CliContext, file: string | undefined, kind:
  * Opens one pull request for the first workflow change the dry run would propose (ADR 0147, step 5), through
  * openProposalPr: base bytes checked, the cool-down asked again of the fetched base, the allow-list, no merge.
  */
-async function openWorkflowPr(context: CliContext, result: CommandResult<ImproveData>, gateExpiryHours: string | undefined, options: ImproveOptions, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
+async function openWorkflowPr(context: CliContext, result: CommandResult<ImproveData>, gateExpiryHours: string | undefined, jobs: readonly FailedJob[], options: ImproveOptions, deps: ImproveDeps): Promise<CommandResult<ImproveData>> {
   const chosen = (result.data.workflowProposals ?? []).find((item) => item.status === 'would-propose');
   const rule = chosen === undefined ? undefined : WORKFLOW_RULES.find((candidate) => candidate.id === chosen.rule);
   if (chosen === undefined || rule === undefined || chosen.file === undefined || chosen.sha256 === undefined || chosen.to === undefined) return result;
@@ -401,7 +401,8 @@ async function openWorkflowPr(context: CliContext, result: CommandResult<Improve
           // W1 is lesson first: the lesson's exact line must be on the base branch as just fetched, not only in a local copy.
           const lessonCopy = lesson === undefined ? undefined : path.join(worktree, lesson.file);
           if (lesson !== undefined && (lessonCopy === undefined || !fs.existsSync(lessonCopy) || !lessonIdsIn(fs.readFileSync(lessonCopy, 'utf8')).includes(lesson.id))) return `lesson ${lesson.id} is not in ${lesson.file} on the base branch, and the plan stage is proposed only after the lesson was tried`;
-          return undefined;
+          // The landing dates on the fetched base can be later than the cached ones, so the window and the count are checked again.
+          return windowProblem(git, worktree, chosen, jobs);
         },
         beforePush: () => options.stillIdle?.() !== false,
         // Another run (typed or timed) may have opened a factory.json proposal since the dry run looked.
@@ -633,7 +634,10 @@ function formatWorkflowProposals(proposals: readonly WorkflowProposal[], prOpene
   for (const item of proposals) {
     lines.push(`  rule ${item.rule} for ${item.code}: ${item.to === undefined ? item.field : describeWorkflowChange(item)}. What it means: ${item.meaning}`);
     lines.push(`    ${item.status === 'would-propose' ? 'would propose' : `not proposed (${item.status})`}: ${item.detail}`);
-    if (item.countsFrom !== undefined) lines.push(`    runs count from ${item.countsFrom} (the later of when the gateway first loaded the file as it is now and when it last landed on the base branch): ${item.tickets ?? 0} tickets`);
+    const window = item.lesson === undefined
+      ? 'the later of when the gateway first loaded the file as it is now and when it last landed on the base branch'
+      : `the latest of four: when the gateway first loaded ${item.file ?? 'factory.json'} as it is now, when it last landed on the base branch, when the gateway first loaded lesson ${item.lesson.id}, and when ${item.lesson.file} last landed`;
+    if (item.countsFrom !== undefined) lines.push(`    runs count from ${item.countsFrom} (${window}): ${item.tickets ?? 0} tickets`);
     lines.push(...(item.runs ?? []).map((run) => `    evidence: job ${run.jobId}, ticket ${run.ticket}, ${run.state} at ${run.at}${run.branch === undefined ? '' : `, kept on ${run.branch}`}`));
   }
   return lines;

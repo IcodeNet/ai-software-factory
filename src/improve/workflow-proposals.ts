@@ -4,6 +4,7 @@ import type { FactoryDefinition } from '../definition/schema';
 import { faultForCode } from '../fault/taxonomy';
 import type { FailedJob } from './evidence';
 import { activationOf, DEFINITION_TARGET, holdsHash, holdsMarker, personaTarget, type InstructionLoad } from './instruction-loads';
+import { loadedPersonaFile } from '../personas/loader';
 import { lessonIdsIn, PERSONA_LESSONS } from './persona-lessons';
 import { PROPOSAL_COOLDOWN_DAYS, type PersonaGit } from './persona-proposals';
 import { groupFailures, MIN_REPEATS, type EvidenceRun } from './propose';
@@ -95,6 +96,8 @@ export interface WorkflowProposal {
   to?: number | boolean;
   /** W1: the persona lesson that had to be active first, and the persona file it is in. */
   lesson?: { id: string; file: string };
+  /** When the gateway first ran with factory.json as it is now, and (W1) with the lesson; the publisher recomputes the window from these and the fetched base. */
+  activeSince?: { definition: string; lesson?: string };
   file?: string;
   countsFrom?: string;
   tickets?: number;
@@ -152,10 +155,7 @@ const later = (a: string | undefined, b: string | undefined) => (a === undefined
 
 /** The persona file the gateway loads for a persona: the project copy when there is one, else the default. */
 function personaFile(personaId: string, input: WorkflowDryRunInput): string | undefined {
-  const project = input.projectDir === undefined ? undefined : path.join(input.projectDir, `${personaId}.md`);
-  if (project !== undefined && fs.existsSync(project)) return project;
-  const fallback = input.personasDir === undefined ? undefined : path.join(input.personasDir, `${personaId}.md`);
-  return fallback !== undefined && fs.existsSync(fallback) ? fallback : undefined;
+  return loadedPersonaFile(personaId, { defaultsDir: input.personasDir, projectDir: input.projectDir });
 }
 
 const stop = (proposal: WorkflowProposal): Own => ({ stop: proposal });
@@ -250,9 +250,26 @@ export async function workflowDryRun(input: WorkflowDryRunInput, git: PersonaGit
       results.push(result('too-few-tickets', `${code} hit ${tickets} different ${tickets === 1 ? 'ticket' : 'tickets'} after ${countsFrom}; it needs ${MIN_REPEATS}${keep.lesson === undefined ? '' : `, so lesson ${keep.lesson.id} may be enough`}`, { ...keep, countsFrom, tickets }));
       continue;
     }
-    results.push(result('would-propose', `would ${describeWorkflowChange({ ...keep, rule: rule.id, field: rule.field })} in ${relative} on branch ${branch}`, { ...keep, countsFrom, tickets, runs: group?.runs ?? [], sha256 }));
+    const activeSince = { definition: activation.since, ...(lessonSince === undefined ? {} : { lesson: lessonSince }) };
+    results.push(result('would-propose', `would ${describeWorkflowChange({ ...keep, rule: rule.id, field: rule.field })} in ${relative} on branch ${branch}`, { ...keep, countsFrom, tickets, runs: group?.runs ?? [], sha256, activeSince }));
   }
   return results;
+}
+
+/**
+ * The counting window again, with the landing dates read from the base as the pull request will see it (the
+ * worktree, just fetched). A reason when the cut-off moved or fewer than MIN_REPEATS tickets remain after it, so the
+ * evidence in the pull request is always the evidence for the fetched base; undefined when it still holds.
+ */
+export async function windowProblem(git: Pick<PersonaGit, 'landedAt'>, worktree: string, item: WorkflowProposal, jobs: readonly FailedJob[]): Promise<string | undefined> {
+  if (item.activeSince === undefined || item.countsFrom === undefined || item.file === undefined) return 'the proposal has no counting window; run the report again';
+  const landed = await git.landedAt(worktree, item.file);
+  const lessonLanded = item.lesson === undefined ? undefined : await git.landedAt(worktree, item.lesson.file);
+  const countsFrom = [item.activeSince.definition, landed, item.activeSince.lesson, lessonLanded].reduce<string | undefined>((a, b) => later(a, b), undefined) ?? item.activeSince.definition;
+  const tickets = groupFailures(jobs.filter((job) => Date.parse(job.createdAt) > Date.parse(countsFrom))).find((group) => group.code === item.code)?.tickets ?? 0;
+  if (tickets < MIN_REPEATS) return `on the base branch as just fetched, runs count from ${countsFrom}, and ${item.code} hit only ${tickets} different ${tickets === 1 ? 'ticket' : 'tickets'} after that; it needs ${MIN_REPEATS}`;
+  if (Date.parse(countsFrom) !== Date.parse(item.countsFrom)) return `on the base branch as just fetched, runs count from ${countsFrom}, not ${item.countsFrom}; run the report again so the evidence matches`;
+  return undefined;
 }
 
 /** The change in plain words, with the same source wording as the pull request body. */

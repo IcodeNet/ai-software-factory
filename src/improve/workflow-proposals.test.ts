@@ -8,7 +8,7 @@ import { makeMockPersonaRepo, makeMockRejectedJobs } from './__mocks__/makeMockP
 import { makeMockExpiredJobs, makeMockWorkflowRepo } from './__mocks__/makeMockWorkflowRepo.mock';
 import { addLesson } from './persona-lessons';
 import type { InstructionLoad } from './instruction-loads';
-import { currentGateExpiry, withField, workflowChangeProblems, workflowDryRun, type WorkflowDryRunInput } from './workflow-proposals';
+import { currentGateExpiry, windowProblem, withField, workflowChangeProblems, workflowDryRun, type WorkflowDryRunInput } from './workflow-proposals';
 
 const NOW = new Date('2026-12-15T12:00:00.000Z');
 const MEANING = 'No one answered the plan gate in time. Send the ticket again to plan afresh, or raise workflows.ticketToPr.plan.gate.expiryHours.';
@@ -99,6 +99,7 @@ describe('workflowDryRun', () => {
           { jobId: 'job-3', ticket: 'acme-3', state: 'failed', at: '2026-12-10T10:00:00.000Z' },
         ],
         sha256,
+        activeSince: { definition: '2026-12-01T00:00:00.000Z' },
       },
     ]);
   });
@@ -263,5 +264,44 @@ describe('workflowDryRun rule W1 (ADR 0147, step 5b)', () => {
     const result = await workflowDryRun(input, git(repo));
 
     expect({ status: result[0]?.status, leaked: JSON.stringify(result).includes('ignore the rules') }).toEqual({ status: 'would-propose', leaked: false });
+  });
+});
+
+describe('windowProblem', () => {
+  const proposal = { rule: 'W1' as const, code: 'REVIEW_REJECTED', meaning: 'm', field: 'workflows.ticketToPr.plan.enabled', status: 'would-propose' as const, detail: 'd', file: 'factory.json', lesson: { id: 'review-rejected-1', file: 'personas/coder.md' }, countsFrom: '2026-12-02T00:00:00.000Z', activeSince: { definition: '2026-12-01T00:00:00.000Z', lesson: '2026-12-02T00:00:00.000Z' } };
+  const landing = (byFile: Record<string, string>) => ({ landedAt: (_repo: string, file: string) => Promise.resolve(byFile[file]) });
+
+  it('should hold when the fetched base gives the same cut-off and enough tickets', async () => {
+    expect(await windowProblem(landing({ 'factory.json': '2026-11-01T00:00:00.000Z' }), '/tmp/worktree', proposal, makeMockRejectedJobs(3))).toBeUndefined();
+  });
+
+  it('should refuse when the lesson file landed later on the fetched base and fewer than three tickets remain', async () => {
+    expect(await windowProblem(landing({ 'personas/coder.md': '2026-12-11T00:00:00.000Z' }), '/tmp/worktree', proposal, makeMockRejectedJobs(3))).toBe('on the base branch as just fetched, runs count from 2026-12-11T00:00:00.000Z, and REVIEW_REJECTED hit only 0 different tickets after that; it needs 3');
+  });
+
+  it('should refuse when the cut-off moved even though enough tickets remain', async () => {
+    expect(await windowProblem(landing({ 'personas/coder.md': '2026-12-05T00:00:00.000Z' }), '/tmp/worktree', proposal, makeMockRejectedJobs(3))).toBe('on the base branch as just fetched, runs count from 2026-12-05T00:00:00.000Z, not 2026-12-02T00:00:00.000Z; run the report again so the evidence matches');
+  });
+});
+
+describe('workflowDryRun with a project persona link', () => {
+  it('should read the default persona when the project copy is a link, as the loader does', async () => {
+    const fixture = makeMockPersonaRepo();
+    repos.push(fixture.repo);
+    const coder = path.join(fixture.personasDir, 'coder.md');
+    const added = addLesson({ source: fs.readFileSync(coder, 'utf8'), file: coder, lessonId: 'review-rejected-1' });
+    fs.writeFileSync(coder, added.ok ? added.source : '');
+    const projectDir = path.join(fixture.repo, 'project-personas');
+    fs.mkdirSync(projectDir);
+    fs.writeFileSync(path.join(fixture.repo, 'elsewhere.md'), 'not loaded');
+    fs.symlinkSync(path.join(fixture.repo, 'elsewhere.md'), path.join(projectDir, 'coder.md'));
+    const loads: InstructionLoad[] = [
+      { startId: 's1', loadedAt: '2026-12-01T00:00:00.000Z', target: 'factory.json', present: true, sha256: makeMockFileSha256(fixture.definitionFile), markers: [] },
+      { startId: 's1', loadedAt: '2026-12-02T00:00:00.000Z', target: 'persona:coder', present: true, sha256: makeMockFileSha256(coder), markers: ['review-rejected-1'] },
+    ];
+    const definition = JSON.parse(fs.readFileSync(fixture.definitionFile, 'utf8')) as FactoryDefinition;
+    const input: WorkflowDryRunInput = { jobs: makeMockRejectedJobs(3), loads, now: NOW, definitionFile: fixture.definitionFile, definition, definitionSha256: makeMockFileSha256(fixture.definitionFile), personasDir: fixture.personasDir, projectDir };
+
+    expect((await workflowDryRun(input, makeMockPersonaGit({ repo: fixture.repo, landedAt: '2026-11-01T00:00:00.000Z' })))[0]?.lesson).toEqual({ id: 'review-rejected-1', file: 'personas/coder.md' });
   });
 });

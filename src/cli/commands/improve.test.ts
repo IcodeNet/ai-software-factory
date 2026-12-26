@@ -1033,3 +1033,23 @@ describe('improveProposeCommand rule W1 (ADR 0147, step 5b)', () => {
     expect({ problem: result.problems[0]?.message, pushed: fake.calls.some((call) => call.startsWith('push')) }).toEqual({ problem: 'could not open the workflow pull request: refused: lesson review-rejected-1 is not in personas/coder.md on the base branch, and the plan stage is proposed only after the lesson was tried', pushed: false });
   });
 });
+
+describe('improveProposeCommand rule W1 on the fetched base (review of #164)', () => {
+  const token = { GATE_APPROVE_TOKEN: 'test-not-a-real-gate-token-value' };
+
+  it('should refuse before the push when the lesson file landed later on the fetched base than the dry run saw', async () => {
+    const context = contextWithRejectionsAfterLesson(token);
+    const fake = makeMockProposalVcs({ relativeFile: 'factory.json', baseFile: fs.readFileSync(path.join(context.cwd, 'factory.json'), 'utf8'), baseDir: context.cwd });
+    const git = { ...makeMockPersonaGit({ repo: context.cwd }), landedAt: (repo: string, file: string) => Promise.resolve(repo !== context.cwd && file === 'personas/coder.md' ? '2026-12-11T00:00:00.000Z' : '2026-11-01T00:00:00.000Z') };
+    const result = await improveProposeCommand(context, { openPr: true, fromGateway: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: git }));
+
+    expect({ problem: result.problems[0]?.message, pushed: fake.calls.some((call) => call.startsWith('push')) }).toEqual({ problem: 'could not open the workflow pull request: refused: on the base branch as just fetched, runs count from 2026-12-11T00:00:00.000Z, and REVIEW_REJECTED hit only 0 different tickets after that; it needs 3', pushed: false });
+  });
+
+  it('should name all four start points of the window in the report', async () => {
+    const context = contextWithRejectionsAfterLesson(token);
+    const result = await improveProposeCommand(context, { openPr: false }, deps({ personaGit: makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00.000Z' }) }));
+
+    expect(formatText(result).split('\n').find((line) => line.startsWith('    runs count from'))).toBe('    runs count from 2026-12-01T00:00:00.000Z (the latest of four: when the gateway first loaded factory.json as it is now, when it last landed on the base branch, when the gateway first loaded lesson review-rejected-1, and when personas/coder.md last landed): 3 tickets');
+  });
+});

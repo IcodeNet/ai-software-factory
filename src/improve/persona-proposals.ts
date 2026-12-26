@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { faultForCode } from '../fault/taxonomy';
 import { runOrThrow, type CommandRunner } from '../lib/run-command';
-import { parsePersona } from '../personas/loader';
+import { loadedPersonaFile, parsePersona } from '../personas/loader';
 import type { FailedJob } from './evidence';
 import { activationOf, holdsHash, personaTarget, type InstructionLoad } from './instruction-loads';
 import { addLesson, lessonLine, PERSONA_LESSONS, type PersonaLesson } from './persona-lessons';
@@ -85,10 +85,7 @@ const later = (a: string | undefined, b: string | undefined) => (a === undefined
 
 /** The project copy when there is one, else the default; never a new project copy (ADR 0147, item 2). */
 function resolveFile(lesson: PersonaLesson, input: PersonaDryRunInput): string | undefined {
-  const project = input.projectDir === undefined ? undefined : path.join(input.projectDir, `${lesson.persona}.md`);
-  if (project !== undefined && fs.existsSync(project)) return project;
-  const fallback = input.personasDir === undefined ? undefined : path.join(input.personasDir, `${lesson.persona}.md`);
-  return fallback !== undefined && fs.existsSync(fallback) ? fallback : undefined;
+  return loadedPersonaFile(lesson.persona, { defaultsDir: input.personasDir, projectDir: input.projectDir });
 }
 
 function isInside(repo: string, file: string): boolean {
