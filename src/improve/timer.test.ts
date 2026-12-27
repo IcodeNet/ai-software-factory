@@ -559,3 +559,24 @@ describe('createImproveTick persona summary (review of #168)', () => {
     });
   });
 });
+
+describe('createImproveTick persona summary for another proposal on the remote (review of #169)', () => {
+  it('should name the branch once, make no claim about its pull request and give no delete advice', async () => {
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const base = report({ changes: false });
+    const lesson = { persona: 'coder', code: 'REVIEW_REJECTED', meaning: 'm', line: 'l', approved: true, detail: 'd', status: 'on-remote' as const, branches: ['factory-improve/persona-coder/verify-failing-1'] };
+    const personaProposals = [
+      { ...lesson, lessonId: 'review-rejected-1' },
+      { ...lesson, lessonId: 'verify-failing-1', code: 'VERIFY_FAILING' },
+    ];
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve({ ...base, data: { ...base.data, personaProposals } }), notify: fakeNotify(), logger, workInProgress: idle });
+
+    await tick();
+
+    expect(info.mock.calls.find((call) => call[1] === 'timed improvement report ran')?.[0]).toMatchObject({
+      personaChanges: ['review-rejected-1 on-remote', 'verify-failing-1 on-remote'],
+      personaBranchesToCheck: ['branch factory-improve/persona-coder/verify-failing-1, another proposal for the coder persona, is on the remote; lessons review-rejected-1 and verify-failing-1 wait until it is merged, closed or deleted'],
+    });
+  });
+});

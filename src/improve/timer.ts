@@ -115,13 +115,27 @@ function personaNotice(opened: { lessonId: string; pullRequest: string }): Notif
 }
 
 /**
- * A plain sentence for each persona proposal branch that holds a lesson back with no open pull request: a person closed
- * it, or opening the pull request failed after the push. The factory never reuses or deletes such a branch; a person checks it.
+ * One plain sentence per proposal branch that holds a persona lesson back, once per branch however many lessons it
+ * holds. `declined` is the lesson's own branch, and the factory checked it has no open pull request: a person closed
+ * it, or opening the pull request failed after the push. `on-remote` is another proposal branch for the same persona,
+ * whose pull request was not checked and may be waiting for review, so its sentence gives no delete advice.
  */
 function personaBranchesToCheck(data: ImproveData): string[] {
-  return (data.personaProposals ?? [])
-    .filter((item) => item.status === 'declined' || item.status === 'on-remote')
-    .flatMap((item) => (item.branches ?? []).map((branch) => `branch ${branch} is waiting to be checked: it holds back lesson ${item.lessonId}, and it has no open pull request (a person closed it, or opening the pull request failed after the push). Delete it to allow the lesson again, or keep it to keep the lesson out`));
+  const byBranch = new Map<string, { persona: string; declinedFor: string[]; waiting: string[] }>();
+  for (const item of data.personaProposals ?? []) {
+    if (item.status !== 'declined' && item.status !== 'on-remote') continue;
+    for (const branch of item.branches ?? []) {
+      const entry = byBranch.get(branch) ?? { persona: item.persona, declinedFor: [], waiting: [] };
+      (item.status === 'declined' ? entry.declinedFor : entry.waiting).push(item.lessonId);
+      byBranch.set(branch, entry);
+    }
+  }
+  const lessons = (ids: readonly string[]) => `${ids.length === 1 ? 'lesson' : 'lessons'} ${ids.join(' and ')}`;
+  return [...byBranch.entries()].map(([branch, entry]) => {
+    if (entry.declinedFor.length === 0) return `branch ${branch}, another proposal for the ${entry.persona} persona, is on the remote; ${lessons(entry.waiting)} ${entry.waiting.length === 1 ? 'waits' : 'wait'} until it is merged, closed or deleted`;
+    const held = [...entry.declinedFor, ...entry.waiting];
+    return `branch ${branch} is waiting to be checked: it holds back ${lessons(held)}, and it has no open pull request (a person closed it, or opening the pull request failed after the push). Delete it to allow ${held.length === 1 ? 'the lesson' : 'them'} again, or keep it to keep ${held.length === 1 ? 'the lesson' : 'them'} out`;
+  });
 }
 
 /** Only factory-made values: the rule id and the pull request reference. */

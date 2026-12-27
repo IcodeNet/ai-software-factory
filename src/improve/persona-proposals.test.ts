@@ -112,8 +112,9 @@ describe('personaDryRun', () => {
   it('should hold back while another proposal for the same persona is on the remote', async () => {
     const { repo, input } = setup();
     const git = makeMockPersonaGit({ repo, remoteBranches: ['factory-improve/persona-coder/verify-failing-1'] });
+    const [result] = await personaDryRun(input, git);
 
-    expect((await personaDryRun(input, git))[0]?.status).toBe('on-remote');
+    expect({ status: result?.status, branches: result?.branches }).toEqual({ status: 'on-remote', branches: ['factory-improve/persona-coder/verify-failing-1'] });
   });
 
   it('should not propose a lesson that was in the file on the base branch before', async () => {
