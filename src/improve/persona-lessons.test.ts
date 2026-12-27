@@ -10,7 +10,7 @@ import { groupFailures } from './propose';
 const SECTION = '## Lessons from failures';
 const INTRO = 'These lines were added through reviewed pull requests from the improvement report (ADR 0147). Each starts with its lesson id.';
 const REVIEW_LINE = '- [review-rejected-1] Before you finish, compare your change with each acceptance criterion, and name in your summary the part of the change that meets it.';
-const VERIFY_LINE = '- [verify-failing-1] Before you finish, run the checks with the run-verify tool. If a check fails, fix the cause in your change, or say in your summary which check fails and why.';
+const VERIFY_LINE = '- [verify-failing-1] Before you finish, run the checks with the run-verify tool. If a check fails, fix the cause in your change, or say in your summary which check fails and why, never by weakening, skipping or deleting a test or check.';
 const shipped = (id: string) => fs.readFileSync(path.join(defaultPersonasDir(), `${id}.md`), 'utf8');
 
 const temp: string[] = [];
@@ -28,7 +28,7 @@ describe('PERSONA_LESSONS', () => {
   it('should hold exactly the reviewed lines when the table is read', () => {
     expect(PERSONA_LESSONS).toEqual([
       { code: 'REVIEW_REJECTED', persona: 'coder', id: 'review-rejected-1', text: 'Before you finish, compare your change with each acceptance criterion, and name in your summary the part of the change that meets it.', approved: true },
-      { code: 'VERIFY_FAILING', persona: 'coder', id: 'verify-failing-1', text: 'Before you finish, run the checks with the run-verify tool. If a check fails, fix the cause in your change, or say in your summary which check fails and why.', approved: false },
+      { code: 'VERIFY_FAILING', persona: 'coder', id: 'verify-failing-1', text: 'Before you finish, run the checks with the run-verify tool. If a check fails, fix the cause in your change, or say in your summary which check fails and why, never by weakening, skipping or deleting a test or check.', approved: true },
       { code: 'NO_PROGRESS', persona: 'fixer', id: 'no-progress-1', text: 'If the same failure comes back after your fix, look for a different cause instead of repeating the same edit.', approved: false },
     ]);
   });

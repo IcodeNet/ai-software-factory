@@ -43,7 +43,7 @@ Examples of lessons the first table may hold (the words built in step 2 are in `
 | Fault code | What the code means | Persona | Lesson id | Line |
 | --- | --- | --- | --- | --- |
 | `REVIEW_REJECTED` | the reviewer turned the change down | `coder` | `review-rejected-1` | Before you finish, compare your change with each acceptance criterion and name in your summary the part of the change that meets it. |
-| `VERIFY_FAILING` | the checks still failed after every repair attempt | `coder` | `verify-failing-1` | Run the checks with the run-verify tool before you finish, and do not finish while one fails. |
+| `VERIFY_FAILING` | the checks still failed after every repair attempt | `coder` | `verify-failing-1` | Before you finish, run the checks with the run-verify tool. If a check fails, fix the cause in your change, or say in your summary which check fails and why, never by weakening, skipping or deleting a test or check. |
 | `NO_PROGRESS` | the same failure came back after a repair | `fixer` | `no-progress-1` | If the same failure comes back after your fix, look for a different cause instead of repeating the same edit. |
 
 Codes whose cause lies outside the agent's instructions get no lesson, for example `COST_LIMIT_REACHED` (the spending limit was used up), `BASELINE_RED` (the checks failed before the agent changed anything) and `AGENT_NOT_STARTED` (the agent program could not start). They keep the fault's fixed advice, as today.
@@ -147,7 +147,7 @@ The tests are in `src/improve/instruction-loads.test.ts`.
 - **When runs start to count: the later of two dates.** Runs count only when created after the later of the recorded activation (`activationOf`'s `since`) and the date the file last landed on the base branch, from the same first-parent read the cool-down uses. The later of two only ever moves the start later. This closes the gap of step 3a: a reload hidden by a start that wrote no row can make `since` too early, but the line's landing date bounds it, because the file as it is now (lesson included) could not have been loaded before it landed. A file edited locally but never landed has no landing date, so `since` alone applies.
 - **Text.** The section holds only factory-made values: lesson ids, the table's line, fault codes with their fixed meaning, paths, branch names, dates, counts and the evidence runs' ids. A git failure gives one note and the rest of the report as usual.
 - **Off is as before.** Without `personas` in the setting nothing is read or asked, and the report, its JSON and the timer's notice are byte-identical. A setting with an unknown name gives one note and no section.
-- **Approval.** Each lesson has an `approved` flag in the table. The dry run shows an unapproved line marked "(draft wording, awaiting approval)", and step 4 must refuse to open a pull request for it. The owner approved `review-rejected-1` exactly as written on 26 Dec 2026 (16:55 Athens time); `verify-failing-1` and `no-progress-1` stay unapproved until the owner answers.
+- **Approval.** Each lesson has an `approved` flag in the table. The dry run shows an unapproved line marked "(draft wording, awaiting approval)", and step 4 must refuse to open a pull request for it. The owner approved `review-rejected-1` exactly as written on 26 Dec 2026 (16:55 Athens time), and `verify-failing-1` on 27 Dec 2026 (08:49 Athens time) with the added words "never by weakening, skipping or deleting a test or check"; `no-progress-1` stays unapproved until the owner answers.
 
 The tests are in `src/improve/persona-proposals.test.ts` (each rule, the later of two dates both ways, the approval flag, the injection guarantee, and the git questions against a real repository) and `src/cli/commands/improve.test.ts` (off is the same as unset, the section text, a git failure, an unknown target, and model labels not counting).
 
@@ -244,7 +244,7 @@ The reviewer's optional points from #164 are folded in: the settings texts name 
 1. **Should a model's labels count towards persona or workflow proposals?** Default: no, even with `IMPROVE_CLASSIFY_OPEN_PR=true`.
 2. **Is W1 (switch on the plan stage) wanted at all**, given it slows every webhook ticket? **Answered yes by the owner on 26 Dec 2026 (16:05 Athens time)**, on the terms of item 2: only after the matching lesson is active and the code still repeats.
 3. **Cool-down length.** Default: 14 days per target, fixed in code.
-4. **The lesson wording.** `review-rejected-1` **approved by the owner on 26 Dec 2026 (16:55 Athens time)**, exactly as written. `verify-failing-1` and `no-progress-1` are waiting for the owner's answer and stay `approved: false`.
+4. **The lesson wording.** `review-rejected-1` **approved by the owner on 26 Dec 2026 (16:55 Athens time)**, exactly as written. `verify-failing-1` **approved by the owner on 27 Dec 2026 (08:49 Athens time)**, with the added words "never by weakening, skipping or deleting a test or check". `no-progress-1` is waiting for the owner's answer and stays `approved: false`.
 
 ## Not yet verified
 
