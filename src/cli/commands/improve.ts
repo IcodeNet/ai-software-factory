@@ -13,7 +13,7 @@ import { gitProposalVcs, LeftoverBranchError, openProposalPr, ProposalStoppedErr
 import { describeEarlierChange, EARLIER_CHANGE_MAX_DAYS, earlierChanges, type EarlierChange, type SpanCount } from '../../improve/earlier-changes';
 import { goldenOutcomes, goldenSummary } from '../../improve/persona-golden';
 import { lessonIdsIn, PERSONA_LESSONS } from '../../improve/persona-lessons';
-import { gitPersonaQuestions, personaBranch, personaDryRun, PROPOSAL_COOLDOWN_DAYS, publishHistoryProblem, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
+import { gitPersonaQuestions, personaBranch, personaBranchPrefix, personaDryRun, PROPOSAL_COOLDOWN_DAYS, publishHistoryProblem, type PersonaGit, type PersonaProposal } from '../../improve/persona-proposals';
 import { currentGateExpiry, describeGateExpirySource, describeWorkflowChange, MAX_GATE_EXPIRY_HOURS, windowProblem, WORKFLOW_RULES, workflowBranch, workflowDryRun, type WorkflowProposal } from '../../improve/workflow-proposals';
 import { buildProposal, MIN_REPEATS, RULE_CODES, type EvidenceRun, type Proposal } from '../../improve/propose';
 import { runCommand, runOrThrow, type CommandRunner } from '../../lib/run-command';
@@ -519,6 +519,11 @@ async function openPersonaPr(context: CliContext, result: CommandResult<ImproveD
         // The worktree holds the base as just fetched, which the dry run's cached ref may not have caught up with.
         historyProblem: (worktree) => publishHistoryProblem(git, worktree, chosen.file ?? '', lesson.id, deps.now()),
         beforePush: () => options.stillIdle?.() !== false,
+        // One proposal per persona file at a time: another run (typed or timed) may have pushed a different lesson since the dry run looked.
+        beforePushProblem: async () => {
+          const others = (await git.remoteBranches(repoPath, personaBranchPrefix(lesson.persona))).filter((name) => name.startsWith(personaBranchPrefix(lesson.persona)));
+          return others.length > 0 ? `a proposal branch for the ${lesson.persona} persona is on the remote (${others.join(', ')}), and only one proposal per persona file is open at a time` : undefined;
+        },
         title: `Factory improvement: lesson ${lesson.id} for the ${lesson.persona} persona`,
         body: (golden) => personaPrBody(result.data, chosen, golden),
       },
