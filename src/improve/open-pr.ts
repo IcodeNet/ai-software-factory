@@ -123,6 +123,8 @@ export interface PersonaProposalInput {
   historyProblem?: (worktree: string) => Promise<string | undefined>;
   /** Asked just before the push; false stops the run with ProposalStoppedError and nothing is pushed. */
   beforePush?: () => boolean;
+  /** Asked just before the push too, of the remote: another proposal for the same persona there refuses this one. */
+  beforePushProblem?: () => Promise<string | undefined>;
   title: string;
   /** The body, written once the golden replay has run, so it can say what the replay saw. */
   body: (golden: readonly string[]) => string;
@@ -174,7 +176,7 @@ export async function openProposalPr(input: DefinitionProposalInput | PersonaPro
     if (changed.some((name) => name !== input.relativeFile)) throw new Error(`refused: the change touches files other than ${input.relativeFile}: ${changed.join(', ')}`);
     if (!(await vcs.commit(worktree, input.title))) throw new Error(`${input.relativeFile} on the base branch already has ${input.kind === 'persona' ? 'this lesson' : 'these values'}; nothing to propose`);
     if ((input.kind === 'persona' || input.kind === 'workflow') && input.beforePush?.() === false) throw new ProposalStoppedError();
-    const late = input.kind === 'workflow' ? await input.beforePushProblem?.() : undefined;
+    const late = input.kind === 'workflow' || input.kind === 'persona' ? await input.beforePushProblem?.() : undefined;
     if (late !== undefined) throw new Error(`refused: ${late}`);
     await vcs.push(worktree, branch);
     const body = input.kind === 'persona' ? input.body(golden) : input.body;

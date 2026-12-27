@@ -1095,3 +1095,18 @@ describe('improveProposeCommand earlier changes, plain words (review of #165)', 
     ]);
   });
 });
+
+describe('improveProposeCommand one persona proposal at the push (review of #167)', () => {
+  it('should refuse before the push when a branch for another lesson of the same persona appears after the dry run', async () => {
+    const context = contextWithPersonaRuns({ IMPROVE_PROPOSE_TARGETS: 'personas', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
+    const fake = makeMockProposalVcs({ relativeFile: 'personas/coder.md', baseFile: fs.readFileSync(path.join(context.cwd, 'personas', 'coder.md'), 'utf8'), baseDir: context.cwd });
+    const seen: string[][] = [[], ['factory-improve/persona-coder/verify-failing-1']];
+    const git = { ...makeMockPersonaGit({ repo: context.cwd, landedAt: '2026-11-01T00:00:00+00:00' }), remoteBranches: (_repo: string, prefix: string) => Promise.resolve(prefix === 'factory-improve/persona-coder/' ? (seen.shift() ?? []) : []) };
+    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: git, personaGolden: () => Promise.resolve(['gold-1: same']) }));
+
+    expect({ problem: result.problems[0]?.message, pushed: fake.calls.some((call) => call.startsWith('push')) }).toEqual({
+      problem: 'could not open the persona pull request: refused: a proposal branch for the coder persona is on the remote (factory-improve/persona-coder/verify-failing-1), and only one proposal per persona file is open at a time',
+      pushed: false,
+    });
+  });
+});

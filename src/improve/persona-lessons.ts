@@ -30,7 +30,7 @@ export const LESSONS_INTRO = 'These lines were added through reviewed pull reque
 /** Every line here is reviewed in the pull request that adds it; changing one is a code change. */
 export const PERSONA_LESSONS: readonly PersonaLesson[] = [
   { code: 'REVIEW_REJECTED', persona: 'coder', id: 'review-rejected-1', text: 'Before you finish, compare your change with each acceptance criterion, and name in your summary the part of the change that meets it.', approved: true },
-  { code: 'VERIFY_FAILING', persona: 'coder', id: 'verify-failing-1', text: 'Before you finish, run the checks with the run-verify tool. If a check fails, fix the cause in your change, or say in your summary which check fails and why.', approved: false },
+  { code: 'VERIFY_FAILING', persona: 'coder', id: 'verify-failing-1', text: 'Before you finish, run the checks with the run-verify tool. If a check fails, fix the cause in your change, or say in your summary which check fails and why, never by weakening, skipping or deleting a test or check.', approved: true },
   { code: 'NO_PROGRESS', persona: 'fixer', id: 'no-progress-1', text: 'If the same failure comes back after your fix, look for a different cause instead of repeating the same edit.', approved: false },
 ];
 

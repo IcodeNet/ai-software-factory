@@ -186,6 +186,31 @@ describe('openProposalPr for a persona lesson (ADR 0147, step 4)', () => {
   });
 });
 
+describe('openProposalPr for a persona lesson, one proposal per persona at the push (review of #167)', () => {
+  it('should refuse before the push when another proposal for the same persona reached the remote since the dry run', async () => {
+    const coder = fs.readFileSync(path.join(defaultPersonasDir(), 'coder.md'), 'utf8');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'persona-base-'));
+    fs.cpSync(defaultPersonasDir(), path.join(dir, 'personas'), { recursive: true });
+    const fake = makeMockProposalVcs({ relativeFile: 'personas/coder.md', baseFile: coder, baseDir: dir });
+    const input: PersonaProposalInput = {
+      kind: 'persona',
+      relativeFile: 'personas/coder.md',
+      branch: 'factory-improve/persona-coder/review-rejected-1',
+      lessonId: 'review-rejected-1',
+      baseSha256: createHash('sha256').update(coder).digest('hex'),
+      foldersIn: (worktree) => ({ defaultsDir: path.join(worktree, 'personas') }),
+      goldenOutcomes: () => Promise.resolve(['gold-1: same']),
+      beforePushProblem: () => Promise.resolve('a proposal branch for the coder persona is on the remote (factory-improve/persona-coder/verify-failing-1)'),
+      title: 'Factory improvement: lesson review-rejected-1 for the coder persona',
+      body: () => 'body',
+    };
+
+    await expect(openProposalPr(input, fake.vcs)).rejects.toThrow('refused: a proposal branch for the coder persona is on the remote (factory-improve/persona-coder/verify-failing-1)');
+    expect(fake.calls.some((call) => call.startsWith('push'))).toBe(false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
 describe('gitProposalVcs with real git', () => {
   it('should push the commit from a local branch of its own run and remove that branch', async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'proposal-vcs-')));
