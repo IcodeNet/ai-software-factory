@@ -535,3 +535,76 @@ describe('createImproveTick workflow summary (review of #163)', () => {
     expect({ summary: info.mock.calls.find((call) => call[1] === 'timed improvement report ran')?.[0], warned: warn.mock.calls.some((call) => call[1] === 'timed improvement report: a pull request opened but its worktree was left behind') }).toEqual({ summary: { runsRead: 3, repeated: ['AGENT_TIMED_OUT'], changes: [], workflowChanges: ['W2 would-propose'] }, warned: true });
   });
 });
+
+describe('createImproveTick persona summary (review of #168)', () => {
+  it('should name each persona disposition and say which branch is waiting to be checked', async () => {
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const base = report({ changes: false });
+    const lesson = { persona: 'coder', code: 'REVIEW_REJECTED', meaning: 'm', line: 'l', approved: true, detail: 'd' };
+    const personaProposals = [
+      { ...lesson, lessonId: 'review-rejected-1', status: 'declined' as const, branches: ['factory-improve/persona-coder/review-rejected-1'] },
+      { ...lesson, lessonId: 'no-progress-1', persona: 'fixer', status: 'would-propose' as const },
+    ];
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve({ ...base, data: { ...base.data, personaProposals } }), notify: fakeNotify(), logger, workInProgress: idle });
+
+    await tick();
+
+    expect(info.mock.calls.find((call) => call[1] === 'timed improvement report ran')?.[0]).toEqual({
+      runsRead: 3,
+      repeated: ['AGENT_TIMED_OUT'],
+      changes: [],
+      personaChanges: ['review-rejected-1 declined', 'no-progress-1 would-propose'],
+      personaBranchesToCheck: ['branch factory-improve/persona-coder/review-rejected-1 is waiting to be checked: it holds back lesson review-rejected-1, and it has no open pull request (a person closed it, or opening the pull request failed after the push). Delete it to allow the lesson again, or keep it to keep the lesson out'],
+    });
+  });
+});
+
+describe('createImproveTick persona summary for proposal branches on the remote (review of #169)', () => {
+  const lesson = { persona: 'coder', code: 'REVIEW_REJECTED', meaning: 'm', line: 'l', approved: true, detail: 'd', status: 'on-remote' as const };
+  const summaryOf = async (personaProposals: NonNullable<ImproveData['personaProposals']>) => {
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const base = report({ changes: false });
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve({ ...base, data: { ...base.data, personaProposals } }), notify: fakeNotify(), logger, workInProgress: idle });
+    await tick();
+    return info.mock.calls.find((call) => call[1] === 'timed improvement report ran')?.[0] as { personaBranchesToCheck?: string[] } | undefined;
+  };
+
+  it('should name another lesson\'s branch once, make no claim about its pull request and give no delete advice', async () => {
+    const summary = await summaryOf([
+      { ...lesson, lessonId: 'review-rejected-1', branches: ['factory-improve/persona-coder/no-progress-1'] },
+      { ...lesson, lessonId: 'verify-failing-1', code: 'VERIFY_FAILING', branches: ['factory-improve/persona-coder/no-progress-1'] },
+    ]);
+
+    expect(summary).toMatchObject({
+      personaChanges: ['review-rejected-1 on-remote', 'verify-failing-1 on-remote'],
+      personaBranchesToCheck: ['branch factory-improve/persona-coder/no-progress-1, another proposal for the coder persona, is on the remote; lessons review-rejected-1 and verify-failing-1 wait until it is merged, closed or deleted'],
+    });
+  });
+
+  it('should call a lesson\'s own unchecked branch its own, next to another lesson\'s branch', async () => {
+    const summary = await summaryOf([
+      { ...lesson, lessonId: 'verify-failing-1', code: 'VERIFY_FAILING', branches: ['factory-improve/persona-coder/verify-failing-1'] },
+      { ...lesson, lessonId: 'review-rejected-1', branches: ['factory-improve/persona-coder/no-progress-1'] },
+    ]);
+
+    expect(summary?.personaBranchesToCheck).toEqual([
+      'branch factory-improve/persona-coder/verify-failing-1, the proposal branch of lesson verify-failing-1, is on the remote, and the factory could not check whether it has an open pull request; lesson verify-failing-1 waits until it is merged, closed or deleted',
+      'branch factory-improve/persona-coder/no-progress-1, another proposal for the coder persona, is on the remote; lesson review-rejected-1 waits until it is merged, closed or deleted',
+    ]);
+  });
+
+  it('should give each lesson its own relation when one unchecked branch is the own branch of one and another proposal for the other', async () => {
+    const branches = ['factory-improve/persona-coder/verify-failing-1'];
+    const summary = await summaryOf([
+      { ...lesson, lessonId: 'review-rejected-1', branches },
+      { ...lesson, lessonId: 'verify-failing-1', code: 'VERIFY_FAILING', branches },
+    ]);
+
+    expect(summary?.personaBranchesToCheck).toEqual([
+      'branch factory-improve/persona-coder/verify-failing-1, the proposal branch of lesson verify-failing-1, is on the remote, and the factory could not check whether it has an open pull request; for lesson review-rejected-1 it is another proposal for the coder persona; lessons verify-failing-1 and review-rejected-1 wait until it is merged, closed or deleted',
+    ]);
+    expect(summary?.personaBranchesToCheck?.join(' ')).not.toMatch(/[Dd]elete it|no open pull request/);
+  });
+});

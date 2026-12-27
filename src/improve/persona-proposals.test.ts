@@ -98,6 +98,7 @@ describe('personaDryRun', () => {
     const { repo, input } = setup();
     const git = makeMockPersonaGit({ repo, landedAt: '2026-11-01T00:00:00+00:00', remoteBranches: ['factory-improve/persona-coder/review-rejected-1'], openPullRequest: 'none' });
 
+    expect((await personaDryRun(input, git))[0]?.branches).toEqual(['factory-improve/persona-coder/review-rejected-1']);
     expect((await personaDryRun(input, git))[0]?.detail).toBe('branch factory-improve/persona-coder/review-rejected-1 is on the remote with no open pull request: a person closed it, or opening the pull request failed after the push; to allow it again, delete the branch: git push origin --delete factory-improve/persona-coder/review-rejected-1');
   });
 
@@ -111,8 +112,17 @@ describe('personaDryRun', () => {
   it('should hold back while another proposal for the same persona is on the remote', async () => {
     const { repo, input } = setup();
     const git = makeMockPersonaGit({ repo, remoteBranches: ['factory-improve/persona-coder/verify-failing-1'] });
+    const [result] = await personaDryRun(input, git);
 
-    expect((await personaDryRun(input, git))[0]?.status).toBe('on-remote');
+    expect({ status: result?.status, branches: result?.branches }).toEqual({ status: 'on-remote', branches: ['factory-improve/persona-coder/verify-failing-1'] });
+  });
+
+  it('should hold back as on-remote with its own branch when the code host cannot be asked about it', async () => {
+    const { repo, input } = setup();
+    const git = makeMockPersonaGit({ repo, remoteBranches: ['factory-improve/persona-coder/review-rejected-1'], openPullRequest: 'unknown' });
+    const [result] = await personaDryRun(input, git);
+
+    expect({ status: result?.status, branches: result?.branches }).toEqual({ status: 'on-remote', branches: ['factory-improve/persona-coder/review-rejected-1'] });
   });
 
   it('should not propose a lesson that was in the file on the base branch before', async () => {

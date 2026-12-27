@@ -66,6 +66,8 @@ export interface PersonaProposal {
   runs?: EvidenceRun[];
   /** On `would-propose` only: the SHA-256 of the bytes the proposal was built on, so step 4 can refuse a base copy that moved. */
   sha256?: string;
+  /** On `already-proposed`, `declined` and `on-remote`: the proposal branches on the remote for this persona. */
+  branches?: string[];
 }
 
 export interface PersonaDryRunInput {
@@ -146,9 +148,9 @@ export async function personaDryRun(input: PersonaDryRunInput, git: PersonaGit):
     const onRemote = (await git.remoteBranches(definitionRepo, personaBranchPrefix(lesson.persona))).filter((name) => name.startsWith(personaBranchPrefix(lesson.persona)));
     if (onRemote.length > 0) {
       const open = onRemote.includes(branch) ? await git.openPullRequest(definitionRepo, branch) : 'unknown';
-      if (open !== 'none' && open !== 'unknown') results.push(result('already-proposed', `already waiting for review in pull request ${open}`, { file: relative }));
-      else if (open === 'none') results.push(result('declined', `branch ${branch} is on the remote with no open pull request: a person closed it, or opening the pull request failed after the push; to allow it again, delete the branch: git push origin --delete ${branch}`, { file: relative }));
-      else results.push(result('on-remote', `a proposal branch for ${lesson.persona} is on the remote (${onRemote.join(', ')}); it is waiting for review, was closed, or its pull request failed to open after the push, and only one proposal per persona file is open at a time`, { file: relative }));
+      if (open !== 'none' && open !== 'unknown') results.push(result('already-proposed', `already waiting for review in pull request ${open}`, { file: relative, branches: onRemote }));
+      else if (open === 'none') results.push(result('declined', `branch ${branch} is on the remote with no open pull request: a person closed it, or opening the pull request failed after the push; to allow it again, delete the branch: git push origin --delete ${branch}`, { file: relative, branches: [branch] }));
+      else results.push(result('on-remote', `a proposal branch for ${lesson.persona} is on the remote (${onRemote.join(', ')}); it is waiting for review, was closed, or its pull request failed to open after the push, and only one proposal per persona file is open at a time`, { file: relative, branches: onRemote }));
       continue;
     }
     const landed = await git.landedAt(definitionRepo, relative);
