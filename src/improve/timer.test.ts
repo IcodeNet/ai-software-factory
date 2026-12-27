@@ -535,3 +535,27 @@ describe('createImproveTick workflow summary (review of #163)', () => {
     expect({ summary: info.mock.calls.find((call) => call[1] === 'timed improvement report ran')?.[0], warned: warn.mock.calls.some((call) => call[1] === 'timed improvement report: a pull request opened but its worktree was left behind') }).toEqual({ summary: { runsRead: 3, repeated: ['AGENT_TIMED_OUT'], changes: [], workflowChanges: ['W2 would-propose'] }, warned: true });
   });
 });
+
+describe('createImproveTick persona summary (review of #168)', () => {
+  it('should name each persona disposition and say which branch is waiting to be checked', async () => {
+    const logger = makeMockLogger();
+    const info = vi.spyOn(logger, 'info');
+    const base = report({ changes: false });
+    const lesson = { persona: 'coder', code: 'REVIEW_REJECTED', meaning: 'm', line: 'l', approved: true, detail: 'd' };
+    const personaProposals = [
+      { ...lesson, lessonId: 'review-rejected-1', status: 'declined' as const, branches: ['factory-improve/persona-coder/review-rejected-1'] },
+      { ...lesson, lessonId: 'no-progress-1', persona: 'fixer', status: 'would-propose' as const },
+    ];
+    const { tick } = createImproveTick({ hours: 24, openPr: false }, { run: () => Promise.resolve({ ...base, data: { ...base.data, personaProposals } }), notify: fakeNotify(), logger, workInProgress: idle });
+
+    await tick();
+
+    expect(info.mock.calls.find((call) => call[1] === 'timed improvement report ran')?.[0]).toEqual({
+      runsRead: 3,
+      repeated: ['AGENT_TIMED_OUT'],
+      changes: [],
+      personaChanges: ['review-rejected-1 declined', 'no-progress-1 would-propose'],
+      personaBranchesToCheck: ['branch factory-improve/persona-coder/review-rejected-1 is waiting to be checked: it holds back lesson review-rejected-1, and it has no open pull request (a person closed it, or opening the pull request failed after the push). Delete it to allow the lesson again, or keep it to keep the lesson out'],
+    });
+  });
+});

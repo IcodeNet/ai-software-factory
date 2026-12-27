@@ -114,6 +114,16 @@ function personaNotice(opened: { lessonId: string; pullRequest: string }): Notif
   };
 }
 
+/**
+ * A plain sentence for each persona proposal branch that holds a lesson back with no open pull request: a person closed
+ * it, or opening the pull request failed after the push. The factory never reuses or deletes such a branch; a person checks it.
+ */
+function personaBranchesToCheck(data: ImproveData): string[] {
+  return (data.personaProposals ?? [])
+    .filter((item) => item.status === 'declined' || item.status === 'on-remote')
+    .flatMap((item) => (item.branches ?? []).map((branch) => `branch ${branch} is waiting to be checked: it holds back lesson ${item.lessonId}, and it has no open pull request (a person closed it, or opening the pull request failed after the push). Delete it to allow the lesson again, or keep it to keep the lesson out`));
+}
+
 /** Only factory-made values: the rule id and the pull request reference. */
 function workflowNotice(opened: { rule: string; pullRequest: string }): Notification {
   return {
@@ -179,6 +189,9 @@ export function createImproveTick(settings: ImproveTimerSettings, deps: ImproveT
       ...(data.workflowPullRequest === undefined ? {} : { workflowPullRequest: data.workflowPullRequest }),
       // A dry run's workflow changes, as `changes` reports the rule table's: the rule and its outcome only.
       ...(data.workflowProposals === undefined ? {} : { workflowChanges: data.workflowProposals.map((item) => `${item.rule} ${item.status}`) }),
+      // The persona dry run the same way, so a lesson held back tick after tick shows in the log and does not look routine.
+      ...(data.personaProposals === undefined ? {} : { personaChanges: data.personaProposals.map((item) => `${item.lessonId} ${item.status}`) }),
+      ...(personaBranchesToCheck(data).length === 0 ? {} : { personaBranchesToCheck: personaBranchesToCheck(data) }),
     };
     if (data.cleanupWarnings !== undefined) deps.logger.warn({ warnings: data.cleanupWarnings }, 'timed improvement report: a pull request opened but its worktree was left behind');
     // Each pull request is announced on its own: a problem on one path never silences a pull request the other opened.
