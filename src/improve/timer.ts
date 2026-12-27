@@ -5,6 +5,7 @@ import { startPurgeTimer } from '../lib/purge-timer';
 import type { SqliteJobLedger as JobLedgerReader } from '../ledger/job-ledger';
 import type { Logger } from '../logging/logger';
 import type { Notification, NotifyPort } from '../ports/notify';
+import { personaBranchPrefix } from './persona-proposals';
 
 export const IMPROVE_CHANNEL = 'factory-improve';
 const REPORT_COMMAND = `${CLI} improve propose`;
@@ -117,24 +118,33 @@ function personaNotice(opened: { lessonId: string; pullRequest: string }): Notif
 /**
  * One plain sentence per proposal branch that holds a persona lesson back, once per branch however many lessons it
  * holds. `declined` is the lesson's own branch, and the factory checked it has no open pull request: a person closed
- * it, or opening the pull request failed after the push. `on-remote` is another proposal branch for the same persona,
- * whose pull request was not checked and may be waiting for review, so its sentence gives no delete advice.
+ * it, or opening the pull request failed after the push. `on-remote` is either the lesson's own branch whose pull
+ * request the factory could not check (no code host, or the lookup failed), or another lesson's proposal branch for
+ * the same persona. Neither was checked and either may be waiting for review, so their sentences give no delete advice.
  */
 function personaBranchesToCheck(data: ImproveData): string[] {
-  const byBranch = new Map<string, { persona: string; declinedFor: string[]; waiting: string[] }>();
+  const byBranch = new Map<string, { persona: string; declinedFor: string[]; ownUnchecked: string[]; heldByOther: string[] }>();
   for (const item of data.personaProposals ?? []) {
     if (item.status !== 'declined' && item.status !== 'on-remote') continue;
     for (const branch of item.branches ?? []) {
-      const entry = byBranch.get(branch) ?? { persona: item.persona, declinedFor: [], waiting: [] };
-      (item.status === 'declined' ? entry.declinedFor : entry.waiting).push(item.lessonId);
+      const entry = byBranch.get(branch) ?? { persona: item.persona, declinedFor: [], ownUnchecked: [], heldByOther: [] };
+      if (item.status === 'declined') entry.declinedFor.push(item.lessonId);
+      else if (branch === `${personaBranchPrefix(item.persona)}${item.lessonId}`) entry.ownUnchecked.push(item.lessonId);
+      else entry.heldByOther.push(item.lessonId);
       byBranch.set(branch, entry);
     }
   }
   const lessons = (ids: readonly string[]) => `${ids.length === 1 ? 'lesson' : 'lessons'} ${ids.join(' and ')}`;
+  const wait = (ids: readonly string[]) => `${lessons(ids)} ${ids.length === 1 ? 'waits' : 'wait'} until it is merged, closed or deleted`;
   return [...byBranch.entries()].map(([branch, entry]) => {
-    if (entry.declinedFor.length === 0) return `branch ${branch}, another proposal for the ${entry.persona} persona, is on the remote; ${lessons(entry.waiting)} ${entry.waiting.length === 1 ? 'waits' : 'wait'} until it is merged, closed or deleted`;
-    const held = [...entry.declinedFor, ...entry.waiting];
-    return `branch ${branch} is waiting to be checked: it holds back ${lessons(held)}, and it has no open pull request (a person closed it, or opening the pull request failed after the push). Delete it to allow ${held.length === 1 ? 'the lesson' : 'them'} again, or keep it to keep ${held.length === 1 ? 'the lesson' : 'them'} out`;
+    if (entry.declinedFor.length > 0) {
+      const held = [...entry.declinedFor, ...entry.ownUnchecked, ...entry.heldByOther];
+      return `branch ${branch} is waiting to be checked: it holds back ${lessons(held)}, and it has no open pull request (a person closed it, or opening the pull request failed after the push). Delete it to allow ${held.length === 1 ? 'the lesson' : 'them'} again, or keep it to keep ${held.length === 1 ? 'the lesson' : 'them'} out`;
+    }
+    if (entry.ownUnchecked.length === 0) return `branch ${branch}, another proposal for the ${entry.persona} persona, is on the remote; ${wait(entry.heldByOther)}`;
+    const own = `branch ${branch}, the proposal branch of ${lessons(entry.ownUnchecked)}, is on the remote, and the factory could not check whether it has an open pull request`;
+    if (entry.heldByOther.length === 0) return `${own}; ${wait(entry.ownUnchecked)}`;
+    return `${own}; for ${lessons(entry.heldByOther)} it is another proposal for the ${entry.persona} persona; ${wait([...entry.ownUnchecked, ...entry.heldByOther])}`;
   });
 }
 
