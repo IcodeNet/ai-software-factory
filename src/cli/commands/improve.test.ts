@@ -13,6 +13,7 @@ import { makeMockModels } from '../../improve/__mocks__/makeMockModels.mock';
 import { makeMockFileSha256 } from '../../improve/__mocks__/makeMockPersonaFile.mock';
 import { makeMockPersonaGit } from '../../improve/__mocks__/makeMockPersonaGit.mock';
 import { makeMockPersonaRepo } from '../../improve/__mocks__/makeMockPersonaRepo.mock';
+import { makeMockUnapprovedLesson } from '../../improve/__mocks__/makeMockUnapprovedLesson.mock';
 import { makeMockWorkflowRepo } from '../../improve/__mocks__/makeMockWorkflowRepo.mock';
 import { SqliteInstructionLoadStore } from '../../improve/instruction-loads';
 import { addLesson } from '../../improve/persona-lessons';
@@ -643,7 +644,7 @@ describe('improveProposeCommand persona dry run (ADR 0147, step 3b)', () => {
 
   it('should list each lesson with its table line and mark the one not yet approved when personas is named', async () => {
     const context = contextWithPersonaRuns({ IMPROVE_PROPOSE_TARGETS: 'personas' });
-    const result = await improveProposeCommand(context, { openPr: false }, deps({ personaGit: personaGit(context.cwd) }));
+    const result = await makeMockUnapprovedLesson('no-progress-1', () => improveProposeCommand(context, { openPr: false }, deps({ personaGit: personaGit(context.cwd) })));
     const lines = formatText(result).split('\n');
 
     expect(lines.slice(lines.indexOf("Lessons for the agents' instructions (IMPROVE_PROPOSE_TARGETS=personas; a dry run: no file is written and no pull request is opened):"), lines.indexOf("Lessons for the agents' instructions (IMPROVE_PROPOSE_TARGETS=personas; a dry run: no file is written and no pull request is opened):") + 7)).toEqual([
@@ -726,7 +727,7 @@ describe('improveProposeCommand persona pull request (ADR 0147, step 4)', () => 
   it('should open no pull request for a lesson whose wording is not approved, and say why', async () => {
     const context = contextWithPersonaRuns({ IMPROVE_PROPOSE_TARGETS: 'personas', WEBHOOK_SECRET: 'test-not-a-real-webhook-value' });
     const fake = coderFake(context.cwd);
-    const result = await improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden }));
+    const result = await makeMockUnapprovedLesson('no-progress-1', () => improveProposeCommand(context, { openPr: true }, deps({ runner: gitTop(context.cwd), vcsFor: () => fake.vcs, personaGit: personaGit(context.cwd), personaGolden: sameGolden })));
 
     expect({ note: result.data.notes.includes('no pull request for lesson no-progress-1: its wording is not approved yet (approved: false in src/improve/persona-lessons.ts), so the factory will not put it in front of a reviewer'), fixer: fake.calls.some((call) => call.includes('persona-fixer')) }).toEqual({ note: true, fixer: false });
   });

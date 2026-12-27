@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { makeMockPersonaGit } from './__mocks__/makeMockPersonaGit.mock';
 import { makeMockFileSha256 } from './__mocks__/makeMockPersonaFile.mock';
 import { makeMockPersonaRepo, makeMockRejectedJobs } from './__mocks__/makeMockPersonaRepo.mock';
+import { makeMockUnapprovedLesson } from './__mocks__/makeMockUnapprovedLesson.mock';
 import type { InstructionLoad } from './instruction-loads';
 import { addLesson } from './persona-lessons';
 import { runCommand } from '../lib/run-command';
@@ -62,7 +63,7 @@ describe('personaDryRun', () => {
   it('should mark a lesson the owner has not approved when its cause repeats', async () => {
     const jobs = [1, 2, 3].map((n) => ({ id: `job-${n}`, key: `ACME-${n}`, state: 'quarantined' as const, createdAt: '2026-12-10T10:00:00.000Z', result: 'held (NO_PROGRESS): no progress after two repairs', lastError: 'no progress after two repairs' }));
     const { repo, input } = setup({ jobs, persona: 'fixer' });
-    const [result] = await personaDryRun(input, makeMockPersonaGit({ repo, landedAt: '2026-11-01T00:00:00+00:00' }));
+    const [result] = await makeMockUnapprovedLesson('no-progress-1', () => personaDryRun(input, makeMockPersonaGit({ repo, landedAt: '2026-11-01T00:00:00+00:00' })));
 
     expect({ lessonId: result?.lessonId, approved: result?.approved, status: result?.status }).toEqual({ lessonId: 'no-progress-1', approved: false, status: 'would-propose' });
   });
